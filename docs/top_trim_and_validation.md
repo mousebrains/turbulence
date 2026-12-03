@@ -69,22 +69,79 @@ decades of prop-wash epsilon** in the product.
 Raw fall rate stays elevated at depth through genuine ocean turbulence. The
 high-passed residual about a smooth descent settles to a flat background.
 
-> **THE SMOOTHING WINDOW IS NOT A FREE PARAMETER.** The residual is
-> `w − movmean(w, window)`, so the window sets the high-pass corner and is
-> only meaningful *relative to the cast length*. Once it is a large fraction
-> of the cast, the "smooth descent" baseline absorbs the wash and the residual
-> loses the signal it exists to detect.
+> **CORRECTED 2026-12 (issue #284, M18). The window sensitivity this section
+> used to report was mostly a numerical artifact.** The residual is
+> `w − movmean(w, window)`, and the moving mean was zero-padded
+> (`np.convolve(..., mode="same")`): within half a window of BOTH ends of the
+> cast the "smooth descent" fell toward half the fall rate, and the residual
+> grew a ramp that is not in the data. Inside one bin of height `dz` that ramp
+> has a standard deviation of `w·dz/(window·√12)`, about 3× the background at
+> a 6 m window and 9× at 2 m (0.9 dbar/s, 0.5 m bins, background 0.007 dbar/s):
+> a `1/window` signature. A synthetic cast with **no wash at all** was trimmed
+> at 4.0 dbar at the 6 m default; it is now left at `min_depth`. The mean is
+> now normalized by the samples actually inside the window
+> (`top_trim.edge_normalized_mean`).
 
-| group | @2 m | @4 m | @6 m | @10 m |
+Earlier versions of this page gave a table of peak residual ratio against
+window (10.5× → 2.6× on 2019 Pelican, 5.7× → 1.0× on 2022 Point Sur, 3.6× →
+0.8× on 2021 Pelican SN412, from 2 m to 10 m) and concluded that the window
+"absorbs the wash", that at the 6.0 m default "two of five SUNRISE vessel-years
+read as having no prop wash at all", and that the window must be ~10% of the
+cast span. Those numbers were made with the zero-padded mean, and their
+definition and file list were not recorded, so they cannot be regenerated.
+Re-measured, with both smoothers on the same casts:
+
+| group (files, casts, cast span p10/50/90) | @2 m | @4 m | @6 m | @10 m |
 |---|---|---|---|---|
-| 2019 Pelican SN194 (60–67 m casts) | 10.5× | 5.9× | 4.0× | 2.6× |
-| 2022 PointSur SN194 (34 m) | 5.7× | 4.1× | 1.6× | 1.0× |
-| 2021 Pelican SN412 (20 m) | 3.6× | 1.3× | **0.8×** | — |
+| 2019 Pelican SN194 (3, 148, 45/57/68 m) | 9.9 → 14.2× | 12.6 → 18.0× | 14.7 → 19.1× | 15.9 → 19.3× |
+| 2022 PointSur SN194 (3, 158, 18/34/35 m) | 9.6 → **4.1×** | 5.4 → **4.0×** | 4.3 → **4.1×** | 3.4 → **4.1×** |
+| 2021 Pelican SN412 (2, 237, 22/25/28 m) | 3.3 → 2.7× | 2.7 → 2.8× | 2.5 → 2.8× | 2.6 → 2.7× |
+| ARCTERX 2025 Interior SN142 (1, 37, 149/167/177 m) | 6.2 → 7.3× | 6.8 → 7.3× | 7.1 → 7.8× | 7.1 → 7.9× |
+| ARCTERX 2025 Interior SN194 (2, 34, 145/152/171 m) | 9.1 → 8.3× | 7.6 → 8.7× | 7.7 → 8.9× | 8.0 → 9.1× |
+| ARCTERX 2025 Wake SN479 (30, 464, 195/222/230 m) | 9.3 → 10.7× | 10.7 → 11.3× | 10.9 → 11.3× | 10.8 → 11.2× |
 
-At perturb's 6.0 m default, **two of five SUNRISE vessel-years read as having
-no prop wash at all**. At 2 m the wash is plainly there in every one. Roughly
-**10% of the cast span** worked on both ASTRAL (long casts) and SUNRISE
-(short). The caller now warns when the window exceeds 30% of the cast.
+Each cell is *zero-padded → corrected*. Definition: per cast, the standard
+deviation of the residual in 0.5 m bins divided by that cast's own 60%-quantile
+background; the median of that ratio over the casts of the group, bin by bin;
+then its peak over the bins centered 1.0–4.5 m. Casts are perturb's own
+detected descents (`P_min` 0.5, `W_min` 0.3, 7 s), 1,078 in all.
+
+What the corrected column says:
+
+- **The peak ratio hardly depends on the window.** From 2 m to 10 m it moves
+  by under 10% in five of the six groups and by 36% (upward) in the sixth. On
+  the short SUNRISE casts, where the old table fell to 1.0× and 0.8×, it is
+  4.1× and 2.7–2.8× at every window. The fall with window was the `1/window`
+  edge ramp (2022 Point Sur, zero-padded: 9.6× → 3.4×).
+- **No group reads as wash-free at 6 m.** The weakest, 2021 Pelican SN412, has
+  14–17% of casts with no bin above 2× in the top 4.5 m, at every window from
+  2 m to 10 m alike.
+- **The trim depth of the residual voter alone** (defaults: `dz` 0.5,
+  `quantile` 0.6, `noise_factor` 2) has, in the four groups with more than 100
+  casts, the same median at 4, 6 and 10 m windows and one 0.5 dbar bin less at
+  2 m (e.g. Point Sur 3.5 / 4.0 / 4.0 / 4.0 dbar at 2 / 4 / 6 / 10 m). In the
+  two ARCTERX Interior groups (37 and 33 casts) it wanders by up to 1 dbar
+  with no trend (4.5 / 5.0 / 5.0 / 4.5 and 8.0 / 7.5 / 8.5 / 8.0).
+- **The 10%-of-cast-span rule has no remaining evidence** in these data. The
+  caller still warns when the window exceeds 30% of the cast; that threshold
+  was set from the old table and has not been re-derived. Windows up to 40–55%
+  of the span (10 m on the SUNRISE casts) trimmed the same as 4 m here.
+
+Cast by cast, replacing the smoother at the 6 m default moves the residual
+voter's trim depth in 26% of the 1,074 casts that have one (median change
+0.00 dbar, mean +0.05, 5–95% −1.0 to +1.5): 5% of casts on 2019 Pelican, 54% on
+2022 Point Sur (median 3.5 → 4.0 dbar; 10–90% of the change −0.65 to +2.65),
+41% on 2021 Pelican SN412 (median unchanged at 2.5), 22% and 6% on ARCTERX
+Interior SN142 and SN194, 16% on Wake SN479. Both signs occur: the ramp at the
+top is gone (shallower), and on casts shorter than `max_depth` the ramp at the
+BOTTOM no longer inflates the background (deeper). These are the residual voter
+alone; a production recipe combines it with a floor and the attitude voter, and
+that combined effect has not been measured.
+
+A known limit that this correction does not touch: the background is a
+whole-cast 60% quantile, so when wash occupies more than ~40% of the binned
+range (a short cast with deep wash) the background is itself contaminated and
+the voter under-trims, with no warning.
 
 This is the same class of error as the earlier `residual_smooth_sec` →
 `residual_smooth_m` fix: units in seconds meant 12.8 m on a fast-falling
@@ -109,6 +166,10 @@ of 5–6 dbar:
 | tuned residual only (2 m, nf 1.5) | 4.51 | 3.01–6.01 | 7.51 |
 | **inclinometer only** | **5.94** | 5.14–6.95 | 7.72 |
 | inclinometer + tuned residual | 6.50 | 5.50–7.43 | 8.01 |
+
+(The three rows with a residual voter were measured with the zero-padded
+moving mean of §2 and have not been re-measured; the inclinometer row does not
+depend on it.)
 
 The attitude voter lands on target with **no tuning**; the residual voter
 needed its window changed and still came in ~1.5 m shallow.
@@ -278,7 +339,8 @@ variability.
 #### 5.2.1 On a NEW ship or platform, this is the method of first resort
 
 Everything else in §5 needs something you do not yet have. The residual
-voter's window must be scaled to the cast length; its `noise_factor` must be
+voter's window was thought to need scaling to the cast length (§2: not with
+the corrected smoother); its `noise_factor` must be
 scaled to how strong the wash is; a floor needs to know how deep the
 contamination reaches. On a vessel you have worked before you can carry those
 over. **On a new ship you have no prior at all**, and tuning a proxy against
@@ -438,9 +500,10 @@ other method's trim clears `z_vert + margin`.
 ### 5.4 Window-invariance test (catches the analyst, not the data)
 
 Vary the residual smoothing window (2/4/6/10 m). **If the apparent wash depth
-or peak ratio moves with the window, the number is a filter artifact.** A peak
-ratio near 1.0 is evidence about the *window* until the short-window case has
-been checked.
+or peak ratio moves with the window, the number is a filter artifact.** This
+test was right, and what it caught was this package's own smoother: the
+zero-padded moving mean (§2, corrected 2026-12). With the corrected mean the
+peak ratio is nearly window-independent on every group measured.
 
 ---
 
@@ -452,7 +515,7 @@ Four attributions were made and falsified in two days. All four were mine.
 |---|---|
 | "SN412 is the noisy instrument" | pooled instruments within a vessel-year; splitting them showed 2021 Pelican **SN194** also had no peak |
 | "the descent filter is clipping the surface" | descents start at a median **0.17–1.87 m** — it was not |
-| "wash reaches 10–15 m" | came from ratios computed with the suppressing 6 m window against a contaminated background; the real answer is 5–6 m |
+| "wash reaches 10–15 m" | came from ratios computed with the 6 m window against a contaminated background; the real answer is 5–6 m. (The window was blamed for "suppressing" the wash; that part was the zero-padded smoother, §2.) |
 | "the near-surface spike is bubbles / tether snatch" | no evidence; **attitude** explains the universality and the step |
 | "it is a free-fall speed artifact" | at 1 m the VMP is at 0.752 vs 1.040 m/s terminal — worth **3.7×**, against 4.5×10⁵ observed; `eps·U⁴` shows the probe really measured it |
 
@@ -476,7 +539,9 @@ number is not evidence that the code ran.**
 1. **Measure the cast span** (`p10/p50/p90`), do not assume it. A descent
    filter requiring >=8 m span hides short casts; a 10-file sample misled the
    2019 Pelican estimate by a factor of 3 in the other direction.
-2. **Set `residual_smooth_m` to ~10% of the cast span.** Never copy it.
+2. **Check `residual_smooth_m` against the cast span.** The old rule (~10% of
+   the span) came from the zero-padded smoother (§2); with the corrected one,
+   2–10 m windows trim alike on 18–230 m casts. The run still warns above 30%.
 3. **Set `max_depth` to fit inside the cast** — with `quantile: 0.6` the wash
    must be < 40% of the search range.
 4. **Enable `use_inclinometer`** on any VMP (never on a MicroRider), and read

@@ -510,3 +510,38 @@ class TestAttitudeTrimRefusesFrozenChannels:
         z = np.linspace(0.1, 22.0, 1400)
         y = np.clip(20.0 + (85.0 - 20.0) * (z / 4.0), None, 88.0)
         assert attitude_trim_depth(z, y, margin_m=0.0) == pytest.approx(4.0, abs=0.3)
+
+
+class TestEdgeNormalizedMean:
+    """#284 M18: the residual voter's moving mean, without zero padding."""
+
+    def test_constant_stays_constant_to_the_ends(self):
+        from odas_tpw.processing.top_trim import edge_normalized_mean
+
+        x = np.full(500, 0.9)
+        np.testing.assert_allclose(edge_normalized_mean(x, 101), 0.9, rtol=0, atol=1e-12)
+        # the defect: zero padding halves the "mean" at the first and last sample
+        zero_padded = np.convolve(x, np.ones(101) / 101, mode="same")
+        assert zero_padded[0] == pytest.approx(0.9 * 51 / 101)
+        assert zero_padded[-1] == pytest.approx(0.9 * 51 / 101)
+
+    def test_interior_equals_the_plain_moving_mean(self):
+        from odas_tpw.processing.top_trim import edge_normalized_mean
+
+        x = np.random.default_rng(0).standard_normal(400)
+        for k in (7, 64):
+            got = edge_normalized_mean(x, k)
+            plain = np.convolve(x, np.ones(k) / k, mode="same")
+            np.testing.assert_allclose(got[k:-k], plain[k:-k], atol=1e-12)
+            # at the first sample: the mean of the samples that exist
+            assert got[0] == pytest.approx(x[: (k - 1) // 2 + 1].mean())
+
+    def test_degenerate_inputs(self):
+        from odas_tpw.processing.top_trim import edge_normalized_mean
+
+        assert edge_normalized_mean(np.array([]), 5).size == 0
+        np.testing.assert_array_equal(edge_normalized_mean(np.array([2.0, 4.0]), 1), [2.0, 4.0])
+        # a window longer than the record is clipped to the record's length
+        np.testing.assert_allclose(
+            edge_normalized_mean(np.array([2.0, 4.0, 6.0]), 99), [3.0, 4.0, 5.0]
+        )

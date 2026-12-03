@@ -801,6 +801,7 @@ def _adjust_profile_bounds(
         from odas_tpw.processing.top_trim import (
             attitude_trim_depth,
             compute_trim_depth,
+            edge_normalized_mean,
             inclinometer_is_usable,
         )
     if do_bottom:
@@ -892,19 +893,17 @@ def _adjust_profile_bounds(
                         # 12.8 m on Taiwan13, which high-passed the wash away
                         # there and produced a false "no wash" reading.)
                         smooth_m = float(top_trim_cfg.get("residual_smooth_m", 6.0))
-                        # Fixing the units to meters removed the fall-rate
-                        # dependence but NOT the cast-length dependence. The
-                        # residual is w - movmean(w, window), so once the
-                        # window is a large fraction of the cast the "smooth
-                        # descent" baseline absorbs the wash itself and the
-                        # residual loses the signal it exists to detect.
-                        # Measured on SUNRISE (18-24 m casts, ~20 s): the 6.0 m
-                        # default drops the peak residual ratio from 6.1x at a
-                        # 2 m window to 2.3x, and two of five vessel-years read
-                        # as having NO prop wash at all. Warn rather than
-                        # silently under-trim; the caller must shorten the
-                        # window (~10% of cast span worked on ASTRAL and
-                        # SUNRISE both).
+                        # The residual is w - movmean(w, window). A window
+                        # that is a large fraction of the cast was measured to
+                        # lose the wash (SUNRISE: peak residual ratio 6.1x at
+                        # 2 m, 2.3x at 6 m), but with a ZERO-PADDED moving
+                        # mean whose edge ramp has exactly that 1/window
+                        # signature (#284 M18). With the edge-normalized mean
+                        # below, the peak ratio and the trim depth are nearly
+                        # window-independent from 2 to 10 m on 18-230 m casts
+                        # (docs/top_trim_and_validation.md section 2). The
+                        # warning is kept as it was: its 30% rule has not been
+                        # re-derived with the corrected mean.
                         span_m = float(np.nanmax(P_seg_slow) - np.nanmin(P_seg_slow))
                         if span_m > 0 and smooth_m > 0.3 * span_m and not warned_smooth_span:
                             warned_smooth_span = True
@@ -922,8 +921,11 @@ def _adjust_profile_bounds(
                         fall = float(np.median(w_in)) if w_in.size else 0.75
                         k = max(3, round((smooth_m / max(fall, 0.05)) / dt_s))
                         if k < P_seg_slow.size:
-                            ker = np.ones(k) / k
-                            res = w - np.convolve(w, ker, mode="same")
+                            # NOT np.convolve(mode="same"): its zero padding
+                            # drags the baseline toward 0 within k/2 samples of
+                            # both ends of the cast, a manufactured "wash" at
+                            # the surface on a perfectly steady descent.
+                            res = w - edge_normalized_mean(w, k)
                             res_fast = np.repeat(res, ratio)
                             n = len(depth_seg)
                             if len(res_fast) >= n:
