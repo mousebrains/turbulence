@@ -76,6 +76,8 @@ Controls computation of the turbulent kinetic energy dissipation rate (epsilon) 
 | `temperature` | string \| float | `"auto"` | Reference-temperature source for viscosity and `T_mean`. `"auto"` = first plausible of `T1`..`Tn`, `T`, `JAC_T` — implausible channels (railed, drifting, mostly non-finite) are skipped with a warning, and QC evaluates in-water samples (P > 0.5 dbar) when pressure is available; a channel name is honored even when it fails QC (with a warning); a number = constant reference temperature [°C] (ODAS `constant_temp` parity). Recorded in the products as `temperature_source`/`temperature_qc`. (ODAS divergence, deliberate: ODAS uses T1 with no plausibility check and silently substitutes 10 °C when temperature is missing; here a file with no plausible reference temperature errors instead of publishing wrong-viscosity products.) |
 | `conductivity` | string | `"auto"` | Conductivity channel behind `salinity: "measured"`. `"auto"` = `JAC_C` when present (no error otherwise); an explicit name must exist as a slow channel. Recorded as `conductivity_source`. |
 
+`hp_correction`, `e10_model`, `isr_margin` and `isr_log_bias_correction` are recorded as attributes of the same names on every dissipation file, with `HP_cut`; a file without them was made before 2026-12, with the "before 2026-12" values above. `rsi-tpw pipeline` does not take them: it runs on the defaults, refuses a config that sets any of them to another value (exit 2, naming the keys), and records the same attributes on its `L4_epsilon.nc` and `L4_chi_epsilon.nc` (not on `L5_binned.nc` or `L6_combined.nc`, which carry no upstream processing attributes).
+
 ---
 
 ### `chi` — Thermal Variance Dissipation Rate

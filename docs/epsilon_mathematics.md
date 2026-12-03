@@ -90,7 +90,7 @@ a = 1.25e-9 * nu^-3
 b = 5.5e-8 * nu^-5/2          (nu in m^2/s)
 ```
 
-(The typeset eq. 19 prints both constants as "a"; the paper's Fig. 6 labels them.) Against the exact integral of the spectrum above it is within 7% for `nu` from 0.85e-6 to 1.83e-6 m^2/s and epsilon from 1e-9 to 1e-4 W/kg.
+(The typeset eq. 19 prints both constants as "a"; the paper's Fig. 6 labels them.) Against the exact integral of the spectrum above, `e_1/epsilon` runs from 0.92 to 1.06 for `nu` from 0.85e-6 to 1.83e-6 m^2/s and epsilon from 1e-9 to 1e-4 W/kg (101 x 50 grid, numerical quadrature: lowest 0.921 at 5.6e-7 W/kg and `nu` = 1.83e-6, highest 1.058 at 1e-4 W/kg and `nu` = 0.85e-6). At the method switch, 1.5e-5 W/kg, it is 1.01 to 1.04 across those viscosities, so a noise-free spectrum switches at 0.96 to 0.99 of the nominal threshold.
 
 ODAS (`get_diss_odas.m`) uses `e_10 * sqrt(1 + 1.0774e9 * e_10)` at every viscosity. That constant is `a` at `nu = 1.05e-6` m^2/s, so the ODAS estimate over the true value goes roughly as `(nu/1e-6)^1.5`: 0.8 at 28 °C, 1.6 at 10 °C, 2.4 at 0 °C. This package used it until 2026-12 (`e10_model: odas` reproduces it; it is `LUECK_A` in the code).
 
@@ -301,13 +301,13 @@ L2 high-passes the shear with a first-order Butterworth filter run forwards and 
 |H_HP(f)|^2 = [1 + (HP_cut / f)^2]^-2
 ```
 
-which is 0.64 at the first non-zero bin, 0.886 at the second and 0.947 at the third, for every `fft_length`. The spectra are divided by it (their Sec. 3.3.3; the equation there carries no number):
+which is 0.64 at the first non-zero bin, 0.886 at the second and 0.947 at the third, for every `fft_length`. The spectra are divided by it. The paper states this correction in its Sec. 3.3.3, with the response in a displayed equation that carries no number (their eq. 15 is the Goodman coherent-noise formula, not this):
 
 ```
 Phi_corrected(f) = Phi_observed(f) / |H_HP(f)|^2        f > 0
 ```
 
-The response is evaluated from the coefficients L2 filtered with ([`l2.py: hp_power_response`](../src/odas_tpw/scor160/l2.py)), so the two cannot drift apart. The zero-frequency bin is left alone. The same factor goes onto the raw and the Goodman-cleaned spectra: shear and vibration pass through one filter, so every term of the cleaned spectrum carries `|H_HP|^2` once and the coherent-noise removal is unchanged ([`l3.py: hp_spectral_correction`](../src/odas_tpw/scor160/l3.py)).
+The response is evaluated from the coefficients L2 filtered with ([`l2.py: hp_power_response`](../src/odas_tpw/scor160/l2.py)), so the two cannot drift apart. The zero-frequency bin is left alone. The factor is 1.5625 at the first non-zero bin when `HP_cut` is the recommended half of that bin's frequency, which is what `rsi-tpw eps` and perturb always use. An `HP_cut` passed through the API, or read from a benchmark file, can be larger: at `HP_cut` equal to the first bin's frequency the factor there is 4, on a bin the per-segment detrend has already depleted (next subsection). The numbers are not capped; L3 logs one WARNING per call when the first bin's factor exceeds 2, with the factor ([`l3.py: HP_CORRECTION_WARN`](../src/odas_tpw/scor160/l3.py)). The same factor goes onto the raw and the Goodman-cleaned spectra: shear and vibration pass through one filter, so every term of the cleaned spectrum carries `|H_HP|^2` once and the coherent-noise removal is unchanged ([`l3.py: hp_spectral_correction`](../src/odas_tpw/scor160/l3.py)).
 
 ODAS does not apply this correction; the ATOMIX reference spectra do (their low bins over ours were 0.640, 0.886, 0.947, 0.970, 0.981 before it, see [atomix_benchmark.md](atomix_benchmark.md)). Products made before 2026-12 lack it; `hp_correction: false` reproduces them, and the `hp_correction` attribute of a dissipation file says which it is.
 
@@ -338,6 +338,22 @@ Read the table as the estimator's bias under its own model, not as a product bia
 ## 7. Epsilon Estimation: Variance Method
 
 The variance method integrates the shear spectrum directly. It is used when dissipation is moderate — specifically, when the preliminary estimate `e_1 < e_isr_threshold * isr_margin = 1.5e-5 W/kg` — where the spectrum is well-resolved. `isr_margin` is 1.0, no margin, as in Lueck et al. (2024) and ODAS ([`l4.py`](../src/odas_tpw/scor160/l4.py)). Until 2026-12 it was 1.6, a value fitted to the ATOMIX benchmark while `e_1` came from the viscosity-independent ODAS constant (Section 2), which reads 1.2 to 1.9 times high at the benchmark's viscosities; the margin absorbed that. With eq. 19 the method agrees with the reference in every spectrum of the five ODAS-processed benchmark records at a margin of 1.0 ([atomix_benchmark.md](atomix_benchmark.md)). Both estimates are always computed; the margin only affects which one is reported.
+
+### Measured behavior at the switch
+
+Synthetic shear with an exact Nasmyth spectrum through the L2 → L4 chain (0.7 m/s, 10 °C, 1 s FFT, 4 s windows without overlap, two white accelerometers; n = 600 probe-windows per cell, two independent sets of seeds; estimate over truth):
+
+| epsilon [W/kg] | 5e-6 | 1e-5 | 1.5e-5 | 1.9e-5 | 2.4e-5 | 3e-5 | 5e-5 | 1e-4 |
+|---|---|---|---|---|---|---|---|---|
+| before 2026-12, geometric mean | 0.97–0.98 | 0.98 | 0.98 | 0.97–0.98 | 0.94–0.95 | 0.89–0.90 | 0.81–0.82 | 0.78–0.79 |
+| default, geometric mean | 0.98 | 0.99 | 1.02 | 1.03–1.04 | 1.03 | 1.00 | 0.96 | 0.94 |
+| default, median | 0.98 | 0.98 | 0.99 | 0.99–1.00 | 1.00 | 0.98–0.99 | 0.96–0.97 | 0.94–0.95 |
+| default, share reported by the ISR fit | 0.00 | 0.02 | 0.15–0.16 | 0.32–0.36 | 0.57 | 0.75–0.76 | 0.97 | 1.00 |
+| sd of ln, before / default | 0.08 / 0.08 | 0.07–0.08 / 0.10–0.11 | 0.09–0.10 / 0.15–0.16 | 0.11–0.12 / 0.16–0.17 | 0.14–0.16 / 0.18–0.19 | 0.18–0.20 / 0.21–0.22 | 0.25–0.26 / 0.26 | 0.26 / 0.26 |
+
+The step that was there, 0.97 below the switch to about 0.80 above it, is gone. In its place the geometric mean rises to 1.02–1.04 between 1.5e-5 and 2.4e-5 W/kg while the median stays at 0.99–1.00, and the scatter of a single estimate through the switch is larger than before (sd of ln 0.16–0.17 against 0.11–0.12 at 1.9e-5 W/kg). The other layouts run once (2 s FFT at 0.7 m/s, n = 300; no accelerometers, n = 600; 4 s FFT at 0.3 m/s, n = 150) give geometric means of 0.98–1.04 and medians of 0.98–1.01 over the same range. An independent run of the first layout (other seeds, n = 600 per cell) gave geometric means of 1.01–1.04, medians of 0.98–1.00 and an sd of ln of 0.16 against 0.11.
+
+Attributed, and not tested: selection by a hard switch on a noisy `e_1`. Just above the threshold a window is reported by the ISR fit only when its own `e_1` came out high, and the ISR fit, on the lowest bins of the same spectrum, is the noisier estimator (the scatter rows above), so the windows that switch are disproportionately those that read high. A blend of the two estimates across the threshold would test that; none is implemented. The 4 to 6% deficit that remains at 5e-5 to 1e-4 W/kg in this layout is the few-bins residual of the ISR fit described in Section 8.
 
 ### Step 1: Initial estimate from low wavenumbers
 
@@ -493,7 +509,7 @@ E[ln(chi2_d / d)] = psi(d/2) - ln(d/2)          (about -1/d; psi is the digamma 
 
 so the fitted level sits below the true one and epsilon, which goes as the level to the 3/2, is low by `exp(1.5 * (psi(d/2) - ln(d/2)))`: 0.76 at `d` = 5.7, 0.85 at 9.5, 0.89 at 13.3, 0.92 at 19. ODAS has the same fit, so the ATOMIX reference values carry the bias and the benchmark cannot show it.
 
-By default the expectation is subtracted inside the fit (`bias` above), with `d = 1.9 * (num_ffts - n_v)`, the `dof_spec` of the product: `num_ffts` half-overlapped segments, less one per vibration signal removed by Goodman cleaning. The flyer rule then keeps only bins within 0.5 decade of the fitted model, which truncates the same distribution, so in the two refit passes a bin inside that band has the expectation of the truncated distribution subtracted instead. Both numbers come from the chi-squared distribution alone ([`l4.py: isr_log_bias`](../src/odas_tpw/scor160/l4.py)); nothing is fitted to data. `isr_log_bias_correction: false` gives the ODAS fit, and the attribute of the same name on a dissipation file says which it is.
+By default the expectation is subtracted inside the fit (`bias` above), with `d = 1.9 * (num_ffts - n_v)`: the `num_ffts` half-overlapped segments of THAT window, less one per vibration signal removed by Goodman cleaning (never less than one segment). For a regular window this is the `dof_spec` attribute of the product. A near-bed window laid out with `bbl_diss_length` is shorter and uses its own count (3 segments where the regular window has 7 in the SUNRISE bottom-up layout), so its `d` is smaller than the attribute, which describes the regular window only. The flyer rule then keeps only bins within 0.5 decade of the fitted model, which truncates the same distribution, so in the two refit passes a bin inside that band has the expectation of the truncated distribution subtracted instead. Both numbers come from the chi-squared distribution alone ([`l4.py: isr_log_bias`](../src/odas_tpw/scor160/l4.py)); nothing is fitted to data. `isr_log_bias_correction: false` gives the ODAS fit, and the attribute of the same name on a dissipation file says which it is.
 
 A flyer that the 20% cap leaves in the fit keeps the untruncated expectation. For `d` of 5.7 or more, noise puts fewer than 2% of bins outside the band, so a spectrum with more than 20% there does not fit the model, and the correction is held to what noise explains. (Giving such a bin the expectation of the tail it sits in is the right statistics at `d` below 4, but on three real VMP files it multiplied the poorly fitting windows by up to 2.3; as implemented the largest factor there is 1.5.)
 
@@ -511,7 +527,8 @@ What remains:
 
 - **Few bins in the fit.** With 4 to 10 bins (a 0.5 s FFT, or a slow platform) the geometric mean of the corrected fit is 0.87 to 0.99 for `d` of 5.7 to 13.3 (0.72 to 0.89 uncorrected), while its arithmetic mean is 0.99 to 1.03. The fit range is chosen from the same noisy spectrum and the flyer band sits on a noisy level; the uncorrected fit has both effects too.
 - **Through the whole chain** (synthetic shear, L2 → L4, 0.7 m/s, 1 s or 2 s FFT, epsilon 3e-5 to 1e-3 W/kg, `d` = 5.7 to 32, n = 474 to 1590 per case) the corrected fit reads 0.94 to 0.99 (median) against 0.73 to 0.88 before, and the ISR estimate over the variance estimate of the same spectra, the step at the method switch, is 0.95 to 0.99 against 0.75 to 0.89. About 2% of what is left is the detrend loss in the first bin (Section 6), which the fit averages in. With a 0.5 s FFT, or at 0.3 m/s, the fit has few bins and reads 0.83 to 0.95 against 0.57 to 0.78 before (step 0.86 to 0.94 against 0.60 to 0.79).
-- **`d` below about 4** (a 3-segment near-bed window with two accelerometers has `d` = 1.9): at 3.8 the corrected fit reads 0.93 to 0.99 against 0.70 to 0.74; at 1.9 the 20% flyer cap binds and it reads about 0.58 against 0.27. Neither is a measurement to lean on.
+- **`d` below about 4** (a 3-segment near-bed window with two accelerometers has `d` = 1.9): at 3.8 the corrected fit reads 0.93 to 0.99 against 0.70 to 0.74; at 1.9 the 20% flyer cap binds and it reads about 0.58 against 0.27. Neither is a measurement to lean on. With the noise taken from time series through the spectral estimator and Goodman cleaning instead (0.7 m/s, 1 s FFT, 2 s windows, two white accelerometers, 1e-3 W/kg, n = 1200 probe-windows, three seeds), the 3-segment, two-accelerometer window reads 0.61 to 0.63 (geometric mean; medians 0.64 to 0.66) against 0.30 uncorrected: the correction is conservative there by design (previous paragraph) and still leaves the ISR estimate of such a window 35 to 40% low. An independent emulation gave 0.61 to 0.67. Without accelerometers the same 3-segment window (`d` = 5.7) reads 0.95 to 0.96 against 0.79 to 0.80.
+- **The assumed `d` against the estimator's.** In the same time-series runs the effective degrees of freedom of the ISR bins, from `E[ln X] - ln E[X]`, are 9.7 to 10.0 where `1.9 * (7 - 2)` = 9.5 is assumed, 13.4 to 13.7 against 13.3 (7 segments, no accelerometers), 5.8 to 5.9 against 5.7 (3, none) and 1.98 to 2.00 against 1.9 (3, two): within about 5%, the assumed value on the low side, which over-corrects by under 1% for `d` of 5.7 or more (about 5% at 1.9, where the residual above is several times larger).
 - **Quality metrics.** The model now passes through the mean of the spectrum instead of its log-mean. On three VMP-250 files (127 ISR probe-windows, `d` = 9.5) the median `fom` of the ISR windows went from 1.14 to 1.05, `mad` from 0.207 to 0.210, `FM` from 0.816 to 0.828, and the share with `FM > 1.15` from 15% to 19% (n = 127, so 5 windows). Variance-method windows are untouched by this correction.
 
 ### Output

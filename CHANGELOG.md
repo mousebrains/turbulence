@@ -366,6 +366,60 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   "Record framing".
 
 ### Changed
+- **Every epsilon changes: high-pass correction of the shear spectra, the
+  e/e_10 model of Lueck et al. (2024) eq. 19 with no margin on the method
+  switch, and the log bias of the inertial-subrange fit removed (issue #284
+  M1, M2, H5).** (1) L3 divides the shear spectra by the power response of the
+  L2 high-pass, `[1 + (HP_cut/f)^2]^-2` (their Sec. 3.3.3; the equation there
+  carries no number), which had left the first FFT bins at 0.640, 0.886,
+  0.947, 0.970 and 0.981 of the ATOMIX reference; raw and Goodman-cleaned
+  spectra take the same factor. (2) The first estimate `e_1` uses eq. 19 with
+  the window's viscosity instead of the ODAS constant 1.0774e9, which is
+  eq. 19's `a` at `nu` = 1.05e-6 m^2/s only, and the method switches at
+  1.5e-5 W/kg with no margin (it was 1.6, fitted to the benchmark while it
+  absorbed that error). (3) The inertial-subrange fit averages the log of
+  chi-squared spectral estimates and read low by
+  `exp(1.5 (psi(d/2) - ln(d/2)))`, 15% at `d` = 9.5; the expectation is now
+  subtracted inside the fit with `d = 1.9 * (num_ffts - n_v)` of the window
+  itself. On three VMP-250 files (SN479, 30 profiles, 5988 probe-windows,
+  median speed 1.02 m/s, 1 s FFT and 4 s windows) the new epsilon over the
+  old, by decade of the old value (median; 5-95%): 1e-10 to 1e-9 W/kg 1.068
+  (1.034-1.114, n = 117); 1e-9 to 1e-8 1.047 (1.022-1.101, n = 1795); 1e-8 to
+  1e-7 1.018 (1.007-1.044, n = 2227); 1e-7 to 1e-6 1.008 (1.004-1.019,
+  n = 1402); 1e-6 to 1e-5 1.005 (1.003-1.010, n = 282); 1e-5 to 1e-4 1.060
+  (0.860-1.683, n = 72); above 1e-4 1.165 (1.018-1.304, n = 86). The 127
+  windows on the inertial-subrange fit both ways rose by a median 1.159; 27
+  moved from the variance method to the fit. New keys in perturb's `epsilon:`
+  block and rsi-tpw's `[epsilon]`, all in the stage hash, with the values
+  that reproduce earlier products: `hp_correction` (`true`; before, `false`),
+  `e10_model` (`lueck2024`; `odas`), `isr_margin` (`1.0`; `1.6`),
+  `isr_log_bias_correction` (`true`; `false`). With all four at the old
+  values the estimator gives origin/main 27aeaa1's numbers (a stored
+  reference of that commit's output, synthetic spectra and one `.p` file
+  through the whole chain, is a test). Dissipation products record
+  `hp_correction`, `e10_model`, `isr_margin`, `isr_log_bias_correction` and
+  `HP_cut` as attributes; a product without them predates the change.
+  `rsi-tpw pipeline` runs on the new defaults, refuses a config that sets any
+  of the four keys to another value (exit 2, naming them; use `rsi-tpw eps`
+  or perturb), and writes the same attributes to its `L4_epsilon.nc` and
+  `L4_chi_epsilon.nc` (`L5_binned.nc` and `L6_combined.nc` carry no upstream
+  processing attributes, and still do not). A near-bed (`bbl_diss_length`)
+  window is corrected with its own segment count, not the long window's; the
+  `dof_spec` attribute still describes the regular window. L3 logs one
+  WARNING per call when the high-pass factor at the first non-zero bin
+  exceeds 2 (1.5625 at the recommended `HP_cut`, which `rsi-tpw eps` and
+  perturb always use; 4 for an API or benchmark-file `HP_cut` at that bin);
+  nothing is capped. The `scor160-tpw` benchmark CLI compares in the
+  reference's convention (log-bias correction off, which ODAS and the ATOMIX
+  reference values share) unless `--isr-log-bias-correction`. The CI ATOMIX
+  gate reads a log10 RMSD of 0.0144 (was 0.0246) and its bound goes from 0.04
+  to 0.02. Known residuals, measured and documented in
+  `docs/epsilon_mathematics.md`, not corrected: the per-segment detrend and
+  resolution loss at low epsilon; a bump of 1.02-1.04 in the geometric mean
+  (medians 0.99-1.00) between 1.5e-5 and 2.4e-5 W/kg where the 0.97 -> 0.80
+  step used to be (synthetic, n = 600 per cell); and a 3-segment near-bed
+  window with two accelerometers (`d` = 1.9), whose inertial-subrange estimate
+  is still 35-40% low (0.30 of the truth uncorrected).
 - **`speed.method: pressure` on a glider is an error (perturb).** On a glider,
   \|dP/dt\| is the vertical rate, not the flow past the sensors, and it used
   to be accepted with a warning that only the worker logs showed. The RIOT 2026
