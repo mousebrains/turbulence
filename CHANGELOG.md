@@ -388,6 +388,87 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   warns).
 
 ### Fixed
+- **Near-bed (BBL) windows carry their own segment count, degrees of freedom
+  and length (issue #284).** With `bbl_diss_length` set, the near-bed windows
+  are shorter than `diss_length` and average fewer FFT segments (3 instead of
+  7 with a 0.5 s FFT, 2 s regular and 1 s near-bed windows), but every window
+  was given the regular window's count and length.
+  - **FM in BBL windows changes.** It was `((7-2)/(3-2))^(7/18)` = 1.870x too
+    large in that layout (two vibration signals removed); on
+    `tests/data/SN479_0006.p` it is x0.5348 in the 5 BBL windows of each
+    probe. An FM-based QC cut therefore keeps more near-bed windows.
+  - **`epsilonLnSigma` and `chiLnSigma` in BBL windows change**, about x1.30
+    in that layout: the `sigma_ln` model's `L` is now the window's own length,
+    for the epsilon and chi products, `mk_epsilon_mean`/`mk_chi_mean` and
+    every probe-pair consistency test (`probe_ratio_*`, `chi_probe_ratio_*`).
+    The CI-based probe removal uses those sigmas, so `epsilonMean`/`chiMean`
+    can change in a BBL window where it now decides differently; on the sample
+    file neither did.
+  - **A window with no estimate is NaN, not the 1e-15 W/kg floor.** When a
+    window has no more FFT segments than the vibration signals Goodman removes
+    (3 segments, 3 accelerometers) the cleaned spectrum is identically zero.
+    That window, and any spectrum with no positive value, now gives NaN
+    epsilon (and FM, fom, K_max, mad, K_max_ratio, var_resolved) with a
+    warning that names the remedy.
+  - **New variables:** `diss_length_window` and `dof_spec_window` (per
+    window) in the epsilon product, `diss_length_window` in the chi product.
+    The `diss_length` and `dof_spec` attributes remain the regular window's
+    values and the epsilon product says so (`window_metadata`). They are
+    per-window metadata and are in no binned or combo product.
+  - Epsilon and chi themselves, and every regular window, are bit-identical
+    (compared on the sample file before and after, with and without a
+    near-bed group). A product without the new variables is read as before.
+- **`binning.method: time` writes the diss and chi products (perturb; issue
+  #284).** It wrote neither, with exit status 0 and no message:
+  `bin_by_time` looked for a time variable named `t_slow`, `t_fast` or
+  `time`, and perturb's per-profile diss and chi files carry their window time
+  as the coordinate `t` on the dimension `time`. The time axis is now taken
+  from `t_slow`, `t_fast`, `time`, `t`, or a 1-D CF-time variable, preferring
+  one that some data variable shares. A file that cannot be placed (no time
+  coordinate, no finite time, or no variable on the axis) is logged at ERROR
+  and named in a run-summary `notice:` line; the binned product records the
+  names in its `time_bin_skipped_inputs` attribute, so a rerun that finds it
+  up to date repeats the notice. A binning stage (any method) that had
+  per-profile files and wrote no `binned.nc` is now a stage failure: the run
+  exits non-zero instead of reporting success without the product.
+- **The top-trim fall-rate-residual voter's moving mean is no longer
+  zero-padded (perturb; issue #284). Trim depths change.** The residual is
+  `w - movmean(w, window)`, and the zero padding pulled the baseline toward
+  half the fall rate within half a window of both ends of a cast: a ramp of
+  bin standard deviation `w*dz/(window*sqrt(12))`, 3x the background at the
+  6 m default and 9x at 2 m. A steady synthetic cast with no wash was trimmed
+  at 4.0 dbar; it is now left at `min_depth`. The mean is now taken over the
+  samples inside the window (`top_trim.edge_normalized_mean`; exact for a
+  constant, not for a trend). On 1,074 real casts (SUNRISE 2019/2021/2022,
+  ARCTERX 2025) the residual voter's trim depth at the 6 m default changes in
+  26% (median 0.00 dbar, 5-95% -1.0 to +1.5; both signs); the combined effect
+  with a recipe's floor and attitude voter has not been measured. The
+  documented window sensitivity ("6.1x at a 2 m window, 2.3x at 6 m", "~10% of
+  the cast span") carried the artifact's 1/window signature and is withdrawn
+  (`docs/top_trim_and_validation.md` section 2). The warning for a window
+  above 30% of the cast span no longer says the window "absorbs the wash" or
+  advises shortening it; it states the ratio and that the sensitivity there
+  has not been re-measured. The 27 SUNRISE example configs keep their
+  `residual_smooth_m` values, with the comment corrected.
+- **`mr-clocksync` times a file from `PFile.start_time` (issue #284).
+  Offsets against a non-`.p` reference change by one record.** It read the
+  raw header stamp, which is `recsize` (1.0000 s on every file checked) later
+  than `PFile.start_time` and ignores the header's timezone word, so
+  `offset_s` was not "seconds to add to PFile time". Against a `.p` reference
+  with the same `recsize` the difference cancels.
+  - `clock_offsets.csv` has a new `time_base` column (`PFile.start_time`); a
+    CSV without it was written on the old base. `clock_report.txt` opens with
+    what `offset_s` is relative to, its sign, and `hotel.time_offset =
+    -offset_s`.
+  - Cache version 2. `extract` rebuilds older entries, and `solve` refuses a
+    cache that holds any entry of another version (or an unreadable one):
+    it names the files, says to rerun `mr-clocksync extract`, and writes
+    nothing, so one solution never mixes time bases.
+  - Cache reuse compares the requested rate and channel; it compared the
+    stored decimated rate (15.998 Hz) with 16.0, so every entry was rewritten
+    on every run.
+  - Unknown sections and keys in the config are refused, as perturb's are: a
+    mistyped setting used to keep its default silently.
 - **chi's FP07 noise model on generic defaults is no longer silent (issue
   #282).** The noise model takes `e_b`, `b`, `g`, `adc_fs`, `adc_bits`,
   `beta_1` and `t_0` from the thermistor's configuration section and replaced
