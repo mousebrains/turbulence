@@ -485,7 +485,12 @@ python -m pytest tests/test_p_file.py::test_header  # single test
   glider, 1.02-1.15x on a VMP. It reproduces an older product and is left out of the hash and the
   `noise_subtraction` attr. The detection gate and the kB likelihood still use the bins above 2x noise, so
   means over DETECTED windows stay censored (1.05-1.2 at 50% detected) and Method-2 kB still reads high
-  near the floor. Under Method 1 `fom` is now 1 by construction.
+  near the floor (and low where kB reaches K_AA: Method-2 chi 0.74-0.93 on a VMP at epsilon 1e-8, where
+  clipped was closer). Under Method 1 `fom` is now 1 by construction. **K_max is the model band's edge, so
+  the `K_max_ratio >= 0.5` gate on K_T/Gamma is now a cut on chi at a given epsilon**: under Method 1 it
+  drops low-chi windows at epsilon >~ 1e-8 (ARCTERX-2025 VMP: 93 -> 69% eligible at chi 1e-11..1e-10,
+  epsilon 1e-9..1e-8; total 69.4 -> 68.8%). The gate is unchanged. Binned/combo/L5/L6 products carry
+  `noise_subtraction` merged over inputs (`mixed` if they differ; no attr = clipped).
 - **Inclinometers**: on a VMP, `Incl_Y` is capped at 90° with **+90° = pointing
   straight down** (so a falling VMP reads Incl_Y ≈ +90). On an MR, `Incl_Y` is
   approximately pitch and `Incl_X` mostly roll.

@@ -409,9 +409,41 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `mad_shape` are that band's. NOT changed: the detection gate and the
   Method-2 kB likelihood, which still use the bins above 2x noise. So a mean
   over DETECTED windows is still censored high (1.05-1.2 at 50% detected),
-  and Method-2 chi keeps its kB fit's bias (within 7% from 3e-11 up,
-  1.05-1.25 at 1e-11). Under Method 1 `fom` is now 1 by construction (the
-  clip was all that moved it), so it no longer flags noise-dominated windows.
+  and Method-2 chi keeps its kB fit's bias: 0.94-1.07 from 3e-11 to 1e-8 on a
+  glider at 0.4 m/s with 9.5 degrees of freedom and kB well below K_AA
+  (epsilon 1e-10 to 1e-8), 1.05-1.25 at 1e-11, but 0.74 / 0.83 / 0.93 at chi
+  3e-11 / 1e-10 / 3e-10 on a VMP at 0.7 m/s and epsilon 1e-8 (kB 129 against
+  K_AA 126 cpm; clipped read 1.46 / 0.99 / 0.97, closer at the last two),
+  0.40-0.91 at epsilon 1e-7, and 1.12 / 1.22 at 3e-11 with 5.7 / 3.8 degrees
+  of freedom (an independent review's Monte Carlo, n = 2000-4000 per cell,
+  s.e. 0.002-0.006; table in docs/chi_mathematics.md). Its rms error exceeds
+  the clipped estimator's in 12 of that Monte Carlo's 56 cells, all at chi >=
+  1e-9 or with kB at or beyond K_AA. Under Method 1 `fom` is now 1 by
+  construction (the clip was all that moved it), so it no longer flags
+  noise-dominated windows.
+  **The `K_max_ratio >= 0.5` gate on `K_T` / `Gamma` is unchanged in value but
+  now cuts on chi at a given epsilon**, because K_max is the model band's
+  edge: under Method 1 it removes low-chi windows at moderate-to-high epsilon
+  from `K_T` / `Gamma` (not from `chiMean`, where they are marked
+  `chiQCFallback`). Review Monte Carlo, glider 0.4 m/s, eligible clipped ->
+  signed: epsilon 1e-8, chi 1e-11 / 3e-11: 70 -> 0% / 86 -> 0.4%; epsilon
+  1e-7, chi 3e-11 to 3e-10: 68-96 -> 0% (n = 2000). Measured on ARCTERX-2025
+  products recomputed both ways from their stored spectra through the
+  production combine and mixing steps (the clipped pass reproduces the stored
+  chi, flags, K_T and Gamma): all 349 Interior VMP profiles (Method 1, 49,145
+  windows) 69.4 -> 68.8% eligible (-0.6 points; 16-84% over files -0.7 to
+  -0.4), e.g. 95 -> 24% at chi < 1e-11 and epsilon 1e-10 to 1e-9 (n = 322) and
+  93 -> 69% at chi 1e-11 to 1e-10 and epsilon 1e-9 to 1e-8 (n = 916), K_T and
+  Gamma medians x0.993 and x0.997; every 10th chi file of glider osu685
+  (Method 2 as processed, 85,116 windows) 87.9 -> 95.1% (+7.2 points; 3,899
+  windows newly detected), median chiMean x0.57, K_T x0.55, Gamma x0.63 among
+  eligible windows (x0.75 for chiMean over the 74,800 eligible in both); the
+  same glider spectra as Method 1 with the paired shear epsilon (not how they
+  were processed) 87.1 -> 86.4%, with 98 -> 40% at chi 1e-11 to 1e-10 and
+  epsilon 1e-8 to 1e-7 (n = 451). The cells that empty hold few windows in
+  these two sets; a deployment with more low-chi water at high epsilon would
+  lose more. No glider deployment processed with Method 1 was measured. The
+  gate itself is left for a separate change.
   Recomputed from the stored spectra of 10 ARCTERX-2025 VMP profiles (2,794
   probe-windows), new/old chi is 0.75 at 1e-11 to 3e-11, 0.93 at 3e-11 to
   1e-10, 0.98 at 1e-10 to 3e-10 and 1.00 above 1e-9; on 10 osu685 glider files
@@ -420,9 +452,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   statistical bias because its spectra sit 1.2-1.3x the noise model above 2
   kB, which the old band integrated as chi. `noise_subtraction: clipped`
   (perturb `chi.`, rsi-tpw `[chi]`, `chi_noise_subtraction` in `run_pipeline`)
-  reproduces a product made before the change bit for bit and keeps its
-  hash; `signed` is hashed and recorded in the chi file's
-  `noise_subtraction` attribute.
+  reproduces a product made before the change bit for bit and is left out of
+  the configuration hash, as before the key existed; `signed` is hashed and
+  recorded in the `noise_subtraction` attribute of the chi files and of the
+  products aggregated from them: perturb `chi_binned` / `chi_combo` and the
+  `rsi-tpw pipeline` L5 / L6 files carry the inputs' common value, `mixed`
+  where signed and clipped inputs were aggregated, and nothing where all are
+  clipped. A chi product with no such attribute is clipped. A noise model
+  wrong by x% moves a signed chi by about 0.65 x% at chi 1e-11 and 0.2 x% at
+  1e-10 (glider, epsilon 1e-8). Under `signed` the iterative fit's
+  `var_resolved` is over the bins its amplitude and correction use (it used
+  the unrounded `k_l`; clipped is as it was). The viewers (`rsi-tpw ql`,
+  `dl`) recompute chi with the default whatever a product was made with, and
+  now say so in the chi panel's title.
 - **chi's FP07 noise model on generic defaults is no longer silent (issue
   #282).** The noise model takes `e_b`, `b`, `g`, `adc_fs`, `adc_bits`,
   `beta_1` and `t_0` from the thermistor's configuration section and replaced

@@ -191,7 +191,10 @@ K^2/s and 1.8-5x at 3e-11 on a glider (Method 2, 0.3-0.4 m/s), 1.02-1.15x and
 1.06-1.5x on a VMP (Method 1, 0.7-1.05 m/s), on spectra drawn from the model
 itself. Products made before the change carry that bias, and so does any
 product with `chi.noise_subtraction: clipped`; one made after carries the
-attribute `noise_subtraction = "signed"`.
+attribute `noise_subtraction = "signed"`, in the per-profile chi files and in
+the binned and combined products made from them (`mixed` where signed and
+clipped inputs were aggregated). A chi product WITHOUT the attribute is
+clipped.
 
 The signed estimator
 ([chi_mathematics.md](chi_mathematics.md#noise-subtraction-and-the-band-noise_subtraction))
@@ -201,10 +204,64 @@ the windows detected, and 0 for noise (independent bins, n = 2000 per cell);
 0.96-1.00 through the real spectral estimator with Goodman on (n = 1200). What
 remains:
 
-- **Method 2's kB fit is untouched and still reads high near the floor**
-  (1.05-1.15x at chi 3e-11 to 1e-10), so Method-2 chi is within 7% from 3e-11
-  up but 1.05-1.25x at 1e-11, and epsilon_T, which goes as kB^4, is not
-  improved by this change.
+- **Method 2's kB fit is untouched**, and Method-2 chi is only as good as it.
+  The fitted kB still reads high near the floor (1.05-1.15x at chi 3e-11 to
+  1e-10) and low where kB reaches the anti-alias wavenumber K_AA. Mean of
+  estimated over true chi among detected windows, iterative fit, signed
+  (clipped), from an independent review's Monte Carlo on model-consistent
+  spectra (9.5 degrees of freedom, n = 4000 probe-windows per cell, standard
+  error 0.002-0.006):
+
+  | geometry | epsilon (kB / K_AA, cpm) | chi 3e-11 | 1e-10 | 3e-10 | 1e-9 | 1e-8 |
+  |---|---|---|---|---|---|---|
+  | glider 0.4 m/s | 1e-10 (41 / 220) | 1.03 (1.93) | 1.01 (1.18) | 1.01 (1.06) | 1.00 (1.02) | 1.00 (1.00) |
+  | | 1e-9 (72 / 220) | 1.06 (2.98) | 1.06 (1.40) | 1.04 (1.11) | 1.03 (1.04) | 1.01 (1.01) |
+  | | 1e-8 (129 / 220) | 0.94 (5.03) | 0.96 (1.55) | 1.02 (1.12) | 1.06 (1.04) | 1.04 (1.00) |
+  | | 1e-7 (229 / 220) | 0.67 (15.1) | 0.65 (1.84) | 0.72 (0.99) | 0.84 (0.87) | 1.03 (1.00) |
+  | VMP 0.7 m/s | 1e-10 (41 / 126) | 1.04 (1.27) | 1.03 (1.07) | 1.01 (1.03) | 1.01 (1.01) | 1.00 (1.00) |
+  | | 1e-9 (72 / 126) | 1.03 (1.43) | 1.05 (1.14) | 1.06 (1.08) | 1.04 (1.05) | 1.02 (1.02) |
+  | | 1e-8 (129 / 126) | 0.74 (1.46) | 0.83 (0.99) | 0.93 (0.97) | 1.01 (1.01) | 1.06 (1.02) |
+  | | 1e-7 (229 / 126) | 0.40 (2.14) | 0.46 (0.75) | 0.55 (0.63) | 0.68 (0.65) | 0.91 (0.86) |
+
+  So it is within 7% on a glider from chi 3e-11 to 1e-8 with kB well below
+  K_AA (epsilon 1e-10 to 1e-8) and 9.5 degrees of freedom, and nowhere else by
+  right: 0.74-0.93 on a VMP at epsilon 1e-8, where the clipped estimate was
+  closer at chi 1e-10 and 3e-10 (its high bias offset the low kB); 0.40-0.91
+  at epsilon 1e-7; and higher with fewer degrees of freedom (glider, epsilon
+  1e-9: 1.12 / 1.09 / 1.04 at chi 3e-11 / 1e-10 / 1e-9 with 5.7, and 1.22 /
+  1.13 / 1.07 with 3.8; n = 2000). Its rms error exceeds the clipped
+  estimator's in 12 of that Monte Carlo's 56 cells (the review's count), all
+  at chi 1e-9 and above or with kB at or beyond K_AA. At chi 1e-11 it is
+  1.05-1.25x. epsilon_T, which goes as kB^4, is not improved by this change.
+- **The `K_max_ratio >= 0.5` gate on `K_T` and `Gamma` is now a cut on chi at
+  a given epsilon.** K_max is where the model signal at the window's own
+  amplitude falls to a quarter of the noise, so K_max/kB no longer says that
+  some bin far out happened to be high: it says chi is large enough for its
+  epsilon. Under Method 1 the gate removes essentially all low-chi windows at
+  moderate-to-high epsilon from `K_T` / `Gamma` (they are still in `chiMean`,
+  marked `chiQCFallback`). Review Monte Carlo, glider 0.4 m/s, percent of
+  two-probe windows eligible, clipped -> signed (n = 2000): epsilon 1e-8, chi
+  1e-11 / 3e-11: 70 -> 0 / 86 -> 0.4; epsilon 1e-7, chi 3e-11 / 1e-10 / 3e-10:
+  68 -> 0 / 88 -> 0 / 96 -> 0; VMP 0.7 m/s, epsilon 1e-8, chi 3e-11 / 1e-10:
+  74 -> 0 / 86 -> 17. On real ARCTERX-2025 products recomputed both ways from
+  their stored spectra through the production combine and mixing steps, the
+  same cells empty but hold few windows, so the totals barely move: all 349
+  Interior VMP profiles (Method 1, 49,145 windows) 69.4% -> 68.8% eligible
+  (-0.6 points, 16-84% over files -0.7 to -0.4), with 95 -> 24% at chi < 1e-11
+  and epsilon 1e-10 to 1e-9 (n = 322), 90 -> 0% (82) and 93 -> 69% at chi
+  1e-11 to 1e-10 (916) for epsilon 1e-9 to 1e-8; `K_T` median x0.993, `Gamma`
+  median x0.997. Glider osu685 as processed (Method 2, every 10th chi file,
+  85,116 windows): 87.9% -> 95.1% eligible (+7.2 points, +6.9 to +7.5), because
+  3,899 windows are newly detected and fewer fail `fom`; its worst cell is 97
+  -> 91% (chi 1e-10 to 1e-9, epsilon 1e-8 to 1e-7, n = 817). The same glider
+  spectra run as Method 1 with the product's paired shear epsilon, which is
+  not how they were processed: 87.1% -> 86.4%, with 90 -> 1% (n = 100) and 98
+  -> 40% (451) at epsilon 1e-8 to 1e-7 for chi < 1e-11 and 1e-11 to 1e-10.
+  Tables by decade, the method and what was not measured (no glider
+  deployment actually processed with Method 1, no other campaign) are in
+  [chi_mathematics.md](chi_mathematics.md#what-the-k_max_ratio-floor-selects).
+  A deployment with more low-chi water at high epsilon would lose more. The
+  gate and its 0.5 are unchanged in this release.
 - **Censoring.** Only detected windows are reported, and detection favors
   windows whose noise came out high. A mean over detected windows is 1.00-1.02
   where 85% or more are detected, 1.05-1.2 near 50%, 1.2-1.6 at 15-30%. The
@@ -213,8 +270,10 @@ remains:
   any mean near the floor, and read a bin where it is well below 1 as an upper
   limit. The signed values of the non-detections, which an unbiased mean
   needs, are not stored in the products.
-- **The noise model.** A noise model wrong by x% moves a signed chi by up to
-  0.6 x% at 1e-11 and 0.2 x% at 1e-10. On ten ARCTERX-2025 glider files the
+- **The noise model.** A noise model wrong by x% moves a signed chi by about
+  0.65 x% at 1e-11 and 0.2 x% at 1e-10 (true noise 20% above the model: 1.131
+  +- 0.005 and 1.033 +- 0.003; glider, 0.4 m/s, epsilon 1e-8, n = 2000, the
+  review's Monte Carlo; half that at epsilon 1e-9). On ten ARCTERX-2025 glider files the
   spectra sit 1.2-1.3x the noise model above 2 kB; the clipped estimator
   integrated that excess as chi over a band a median 5-6 kB wide, which is
   most of why chi recomputed from those files' stored spectra falls to a
