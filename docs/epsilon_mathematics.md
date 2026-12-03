@@ -80,7 +80,7 @@ Phi_nasmyth(k) = epsilon^(3/4) * nu^(-1/4) * G2(k / k_s)
 - At high wavenumbers (viscous subrange, `20.6 x >> 1`, i.e. from `x ~ 0.05` up): a power-law rolloff, `x^(1/3) / x^3.715 = x^-3.38` (not an exponential)
 - The spectrum contains 95% of total variance below `x = X_95 = 0.1205`, i.e., at wavenumber `K_95 = 0.1205 * k_s`
 
-### LUECK_A constant ([Lueck 2022](bibliography.md#epsilon-shear-probe))
+### LUECK_A constant (ODAS; [Lueck et al. 2024](https://doi.org/10.3389/fmars.2024.1334327), eq. 19)
 
 The relationship between dissipation integrated to 10 cpm (`e_10`) and total dissipation is:
 
@@ -88,7 +88,7 @@ The relationship between dissipation integrated to 10 cpm (`e_10`) and total dis
 e_total = e_10 * sqrt(1 + LUECK_A * e_10)
 ```
 
-where `LUECK_A = 1.0774e9` is derived from the non-dimensional integral of the Nasmyth spectrum.
+where `LUECK_A = 1.0774e9` is the constant of ODAS v4.5.1 (`get_diss_odas.m`: "From Lueck's model for e/e_10"). It is not in Lueck (2022). The published form is [Lueck et al. (2024)](https://doi.org/10.3389/fmars.2024.1334327), eq. 19: `e/e_10 = sqrt(1 + a e_10) + exp(-b e_10) - 1` with `a = 1.25e-9 nu^-3`. The code's fixed value is that `a` at `nu = 1.05e-6 m^2/s`, with no viscosity dependence and without the exponential term ([issue #284](https://github.com/mousebrains/turbulence/issues/284), M2, gives the size of the difference).
 
 ([`nasmyth.py`](../src/odas_tpw/scor160/nasmyth.py), [`l4.py: _estimate_epsilon`](../src/odas_tpw/scor160/l4.py))
 
@@ -555,7 +555,7 @@ The spectral resolution ratio indicates what fraction of the theoretical spectru
 K_max_ratio = K_max / K_95
 ```
 
-where `K_95 = X_95 * (epsilon / nu^3)^(1/4)` is the wavenumber containing 95% of the Nasmyth variance. Values near 1.0 mean most variance is resolved; values below 0.5 mean most variance is extrapolated via the variance correction.
+where `K_95 = X_95 * (epsilon / nu^3)^(1/4)` is the wavenumber containing 95% of the Nasmyth variance. At a ratio of 1 the band holds 95% of the Nasmyth variance by definition. At 0.5 it still holds 77%, and half the variance is resolved at a ratio of about 0.30 (integrating this package's `nasmyth` from zero; the Lueck resolved-variance fit of Section 9 gives 77% and 0.30 as well). A ratio below 0.5 therefore means that more than 23% of the variance, not most of it, comes from the variance correction.
 
 ([`l4.py: _estimate_epsilon`](../src/odas_tpw/scor160/l4.py))
 
@@ -619,8 +619,8 @@ The polynomial is ODAS's fit for 0 <= T <= 20 degrees C. Against this package's 
 
 | Constant | Value | Description | Source |
 |----------|-------|-------------|--------|
-| `LUECK_A` | `1.0774e9` | e/e_10 model constant | [Lueck 2022](https://doi.org/10.1175/JTECH-D-21-0051.1) |
-| `X_95` | `0.1205` | Non-dimensional wavenumber for 95% variance | [Lueck 2022](https://doi.org/10.1175/JTECH-D-21-0051.1) |
+| `LUECK_A` | `1.0774e9` | e/e_10 model constant | ODAS v4.5.1 `get_diss_odas.m`; [Lueck et al. 2024](https://doi.org/10.3389/fmars.2024.1334327) eq. 19 has `1.25e-9 nu^-3` |
+| `X_95` | `0.1205` | Non-dimensional wavenumber for 95% variance | ODAS v4.5.1 `get_diss_odas.m`; [Lueck et al. 2024](https://doi.org/10.3389/fmars.2024.1334327) give 0.12 |
 | Isotropy factor | `7.5` | `15/2 * nu` relates shear variance to epsilon | [Oakey 1982](https://doi.org/10.1175/1520-0485(1982)012%3C0256:DOTROD%3E2.0.CO;2) |
 
 ### Default processing parameters

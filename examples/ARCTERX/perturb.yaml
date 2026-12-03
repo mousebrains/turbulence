@@ -77,7 +77,7 @@ epsilon:
   overlap: null                # = diss_length // 2 (default)
   goodman: true                # coherent-noise removal using Ax/Ay
   f_AA: 98.0                   # anti-alias filter cutoff
-  f_limit: null                # use f_AA
+  f_limit: null                # use 0.9 * f_AA
   fit_order: 3
   despike_thresh: 8
   despike_smooth: 0.5

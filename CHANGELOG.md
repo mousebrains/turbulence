@@ -1261,6 +1261,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `T_0`, which is ~16 °C only with nominal coefficients.
 
 ### Documentation
+- **Statements the 2026-12-03 review found false, corrected (issue #284).**
+  Docs, docstrings, comments, example-config comments and the `perturb init`
+  template's comments; `chi.spectral_qc` gains its reference row and template
+  key, and a test now compares every documented perturb default and every
+  template value with the code. No computed number, default or behavior
+  changed: with `$ODAS_TPW_ENGINE_FINGERPRINT` pinned, all 11 stage hashes of
+  the default config equal those of 27aeaa1. **Unpinned, they all differ.**
+  perturb's engine fingerprint hashes the bytes of every non-plot `.py` under
+  `odas_tpw`, docstrings and comments included, so the next `perturb run`
+  after this change writes new `_NN` directories for every stage and
+  recomputes, with identical numbers.
 - **The Kraichnan constant and published FP07 responses, from the
   literature.** `q_K = 5.26` is a forced, unstratified DNS value; stratified
   estimates run 7.3-9.9, and q is now documented as a second unpriced chi

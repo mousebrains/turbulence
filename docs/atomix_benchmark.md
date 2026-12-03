@@ -374,7 +374,7 @@ contains:
 x_isr = 0.01;           % original value
 x_isr = 2*x_isr;        % test pushing this upward
 ```
-All six ATOMIX benchmark datasets were processed with X_ISR = 0.01
+All six ATOMIX benchmark files (five datasets) were processed with X_ISR = 0.01
 (the original value, before the experimental doubling). This was
 confirmed by the consistent 2x kmax ratio observed across VMP250 ISR
 spectra and Nemo data when using X_ISR = 0.02.
@@ -414,7 +414,7 @@ the MATLAB reference for the same spectra.  The cause is a subtle
 processing difference in the benchmark code version (the stored L3
 spectra are identical, but the internal e_1 computation differs).
 The margin of 1.6 was empirically tuned to maximize method agreement
-across all six benchmark datasets (99.8% overall, 100% for VMP250,
+across all six benchmark files (five datasets; 99.8% overall, 100% for VMP250,
 VMP250_cs, Nemo, and MSS).
 
 **Transparency note:** as with `X_ISR` above, `ISR_MARGIN = 1.6` was tuned on

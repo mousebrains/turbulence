@@ -17,15 +17,19 @@ Python tools for reading Rockland Scientific microprofiler data and computing tu
 
 - **Epsilon (TKE dissipation rate)** from shear probe spectra ([detailed mathematics](docs/epsilon_mathematics.md)), including Goodman coherent noise removal, Nasmyth spectrum fitting, and Macoun & Lueck wavenumber correction.
 
-- **Chi (thermal variance dissipation rate)** from FP07 thermistor spectra ([detailed mathematics](docs/chi_mathematics.md)), including Batchelor/Kraichnan spectrum models, FP07 transfer function correction, and spectral fitting (iterative Peterson & Fer 2014, the default, or MLE).
+- **Chi (thermal variance dissipation rate)** from FP07 thermistor spectra ([detailed mathematics](docs/chi_mathematics.md)), including Batchelor/Kraichnan spectrum models, FP07 transfer function correction, and two ways of setting the Batchelor wavenumber: from shear-probe epsilon (Method 1), or from a fit to the temperature-gradient spectrum itself (Method 2). The default Method-2 fit is this package's iterative variant of the chi-constrained MLE of Peterson & Fer (2014), whose own procedure is a single pass; the alternative is a direct MLE.
 
-The package is organized into six subpackages under `odas_tpw`:
+The package is organized into nine subpackages under `odas_tpw`:
 
 - **rsi** — Rockland Scientific instrument I/O, NetCDF conversion, profiles, epsilon/chi orchestration
 - **chi** — Chi (thermal variance dissipation) calculation
 - **scor160** — ATOMIX shear-probe benchmark processing and shared physics modules
 - **perturb** — Full campaign processing pipeline (trim, merge, calibrate, compute, bin)
 - **processing** — Instrument-agnostic profile processing (top trim, bottom-crash, CT alignment, multi-probe epsilon combining)
+- **dinkum** — Slocum Dinkum binary files to a perturb hotel file
+- **erddap** — An ERDDAP `tabledap` dataset to a perturb hotel file
+- **fp07cal** — Pre-pipeline FP07 in-situ calibration against a CTD
+- **clocksync** — Pre-pipeline per-file clock offsets for a MicroRider
 
 ## Installation
 

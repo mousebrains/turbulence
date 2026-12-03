@@ -506,7 +506,14 @@ The observed spectrum is never divided by `|H|^2`, so `V_resolved` carries the `
 
 ### Quality control
 
-The following checks (not yet enforced as hard filters in the code, but available for post-processing):
+Of the four checks below, the code enforces only the first: the fit returns NaN for a window with too few
+points. The other three are left to post-processing and set nothing to NaN. What the pipelines apply by default
+instead is a *soft* QC on the combined chi, built from the two metrics of [Section 9](#9-quality-control-metrics)
+(perturb: `chi.spectral_qc`, default `true`, on `chiMean`; rsi-tpw: `chi_final`): where at least one probe has
+`fom` within `[1/1.15, 1.15]` and `K_max_ratio >= 0.5`, only such probes are averaged; where none does, all
+probes are kept and the window is marked (`chiQCFallback` / `chi_qc_fallback`), and by default it does not feed
+`K_T` or `Gamma`. No window loses its chi to this QC. A hard per-probe cut exists only as the optional
+`chi.fom_max` (default `null`, no cut).
 
 - At least 6 wavenumber points in the fit range (this package's number: `_iterative_fit` returns NaN when fewer than 6 bins are available; [Peterson & Fer 2014](https://doi.org/10.1016/j.mio.2014.05.002) require at least 5)
 - The model-based correction should not dominate the observed variance: the variance restored by the correction should not exceed the directly observed band-limited variance (correction factor `V_total / V_resolved <~ 2`). This rule is this package's suggestion, not Peterson & Fer's: their text has a high-wavenumber correction only and states no such limit
@@ -574,7 +581,7 @@ Two published treatments of the low-wavenumber end bear on issue #191; they are 
 K_max_ratio = K_max / kB
 ```
 
-where `K_max` is the upper limit of the fit/integration range and `kB` is the Batchelor wavenumber. Values < 0.5 mean the resolved band ends well below the spectral rolloff, so most of the variance is extrapolated through the model-based variance correction and the chi estimate should be treated with caution.
+where `K_max` is the upper limit of the fit/integration range and `kB` is the Batchelor wavenumber. Integrated from zero, the Kraichnan form (`q = 5.26`) holds 77% of its variance below `0.5 kB` and half below `0.30 kB`; the Batchelor form (`q = 3.7`) 79% and `0.31 kB`. A ratio below 0.5 therefore does not mean that most of the *model's* variance lies above the band: it means more than about a fifth does. What is *observed* is less than that, because the FP07 rolloff attenuates the band's upper end, and the variance correction restores both; `var_resolved` (below) is the model fraction for the actual band, lower limit included. 0.5 is the limit the default soft QC uses (`_CHI_K_MAX_RATIO_MIN`).
 
 ### Resolved-variance fraction (`var_resolved`)
 

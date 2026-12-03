@@ -110,7 +110,7 @@ range or when no full order is a plausible curve for the bead (dT/dL within 10% 
 flags a result outside the prior's uncertainty over their common range (runbook §5). Without the
 block its output is byte-identical. With or without it, an exported curve must be NTC with a local
 beta `1/(d(1/T_K)/dL)` within 2723-3416 K over its range (`prior.FP07_BETA_K`, the sheet's
-2995-3105 K, +-10%; a test holds it to the sheet), or the channel is refused (#247).
+2995-3105 K, widened by a factor 1.1 each way: 2995/1.1 to 3105 x 1.1; a test holds it to the sheet), or the channel is refused (#247).
 `fp07-cal registry add` records a fit by inserting text, never re-dumping the hand-edited YAML.
 It takes `first`/`last`/`n_files` from the channel's own `span` in the record (`fp07-cal/2`, #249):
 the TIME THE BEAD WAS ALIVE over every file of the run (the PI's decision; dead = half its 4 s
@@ -299,7 +299,8 @@ Facts that are easy to get wrong:
   scatter of the windows. It is deliberately **not** inflated by reduced χ²:
   a clock that did something non-linear inside a file is reported and flagged
   (χ² > 10), not buried in a wider error bar.
-- **Header word 9 is integer milliseconds.** ODAS MATLAB's `Milli` is
+- **Header word 10 is integer milliseconds** (counting from 1, as TN-051 and
+  ODAS do: `HD(10)`; index 9 in `p_file._H`). ODAS MATLAB's `Milli` is
   *fractional seconds* despite the name (`d.Milli = y(6) - d.Second`). Reading
   one as the other is a factor-of-1000 error in exactly the sub-second term this
   package measures.
@@ -338,7 +339,8 @@ Facts that are easy to get wrong:
   does NOT reconcile the pair: the key excludes `fp07_response`, so SN194's
   fast-response difference stays. ARCTERX-2022 Interior chi_01 (92938ae):
   median ln(chi_T2/chi_T1) -0.33 (n 7663 windows passing QC on both probes,
-  MAD-sd 0.24), -0.40 to -0.26 across K_max_ratio quartiles.
+  MAD-sd 0.24); quartile medians -0.40 to -0.26, the windows ranked by the
+  smaller of the two probes' K_max_ratio (K_max/kB).
 - **Mutually exclusive with `fp07_tau_scale`** (refused at config load).
   Dropping ARCTERX-2022's production tau scales moves absolute chi by their
   geometric mean (~1.4x for SN194).
@@ -489,7 +491,7 @@ python -m pytest tests/test_p_file.py::test_header  # single test
   VMP-6000 at 0.67 m/s vs 8 ms·(U/1 m/s)^−½ on Slocum MicroRiders). They absorb
   q and the fitting method, are all faster than `lueck`, and are not the
   per-bead pair tau in the calibration sheet.
-- **K_max_ratio**: K_max/K_95 (epsilon) or K_max/kB (chi). Values < 0.5 mean most variance is extrapolated.
+- **K_max_ratio**: K_max/K_95 (epsilon) or K_max/kB (chi). At 0.5 the band up to K_max holds 77% of the model's variance (Nasmyth, Kraichnan; Batchelor 79%), not less than half: half is at ~0.30. Those are fractions of the unattenuated model; for chi the FP07 rolloff removes more of what is observed.
 - **Inclinometers**: on a VMP, `Incl_Y` is capped at 90° with **+90° = pointing
   straight down** (so a falling VMP reads Incl_Y ≈ +90). On an MR, `Incl_Y` is
   approximately pitch and `Incl_X` mostly roll.

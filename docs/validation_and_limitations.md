@@ -71,7 +71,8 @@ cover the rest of the chain, is in [atomix_benchmark.md](atomix_benchmark.md).
   with `X_ISR = 0.02` Minas Passage becomes +0.055 / 0.076 (from +0.031 /
   0.031) and the Haro Strait rows 0.049 and 0.043. The bias stays below 0.1 and
   every estimate stays within half a decade either way: the headline does not
-  depend on the tuning, the RMSD column of three rows does.
+  depend on the tuning; the RMSD of four rows (both Haro Strait rows, Faroe
+  Bank Channel and Minas Passage) and the bias of Minas Passage do.
 - **The table tests the estimator, on the benchmark's own spectra.** The
   steps before it (despiking, high-pass filtering, spectra, Goodman) are
   compared end to end, L1 -> L4, for three of the six files only: both Haro
@@ -140,16 +141,19 @@ key excludes `fp07_response`, the two beads' fast-response difference stays:
 in ARCTERX-2022 Interior chi_01 (built on 92938ae, slow path divided out),
 SN194's median ln(chi_T2/chi_T1) is -0.33, a factor 0.72 (7663 windows where
 both probes pass QC, from every fourth of the 536 profile files; MAD-scaled
-spread 0.24), and it runs from -0.40 to -0.26 across quartiles of
-K_max_ratio.
+spread 0.24). Ranking those windows by the smaller of the two probes'
+`K_max_ratio` (K_max/kB) and taking the median in each quartile, it runs from
+-0.40 in the lowest quartile to -0.26 in the highest.
 
 ### No single figure for the absolute systematic
 
 Earlier revisions of this page said "report an absolute systematic of order
 1.5x". That figure was a judgment recorded in
 [issue #179](https://github.com/mousebrains/turbulence/issues/179) for one
-campaign, with no sample size and no method behind it, and it is smaller than
-components this documentation quantifies itself. It is withdrawn, not
+campaign, with no sample size behind it: the issue says it is "inferred from
+the M1/M2 floor rather than measured directly" (Method 2 over Method 1
+plateaus at about 1.4x there). It is also smaller than components this
+documentation quantifies itself. It is withdrawn, not
 replaced: **the components below have not been combined into one validated
 number.** They are not independent (the published shear-anchored time
 constants were fitted at `q = 5.26`, so tau and q trade against each other),
@@ -158,12 +162,12 @@ some are one-sided, and some apply to a subset of products only.
 | Component | Size, as a factor on chi | Applies to | Provenance |
 |---|---|---|---|
 | Kraichnan constant `q` | Method 1: 0.76-0.84x if the water's `q_K` is 3.4, 1.23-1.45x if it is 9.9. Method 2: chi within 3%, epsilon_T x `(5.26/q)^2` | every product | Simulation, [next section](#the-kraichnan-constant-q-is-a-second-systematic). Re-run 2026-12-03 at commit 27aeaa1 with truth chi of 1e-9, 1e-8 and 1e-7 K^2/s: 0.74-0.85x and 1.21-1.48x |
-| FP07 time-constant prefactor (the default's 10 ms) | Analyzing with a tau 1.2x the true one (the fleet's single-pole-equivalent median is 12 ms against the default's 10) raises Method-1 chi 1.16-1.25x; `d ln(chi) / d ln(tau)` is 0.7-1.2 | every product | Synthetic, this revision: scatter-free Kraichnan spectra, 0.7 m/s, epsilon 1e-9 to 1e-7 W/kg, Method 1. The 12 ms and its x1.9 bead-to-bead spread: [fp07_tau_prefactor_PLAN.md](fp07_tau_prefactor_PLAN.md), single-pole family, 1-25 Hz; that plan could not identify the absolute level in situ |
+| FP07 time-constant prefactor (the default's 10 ms) | If a bead's prefactor is 12 ms (the fleet's single-pole-equivalent median), the default's 10 ms under-corrects its rolloff and Method-1 chi reads 0.79-0.85x the true value. The opposite error, an analysis tau 1.2x the true one, reads 1.18-1.26x. `d ln(chi) / d ln(tau)` over that step is 0.9-1.3, largest at the highest epsilon | every product | Synthetic, this revision: scatter-free Kraichnan spectra through a single-pole response, plus the default noise model at 10 degrees C, 0.7 m/s (512 Hz, 256-point FFT), nu 1e-6, tau = prefactor x W^-0.5, 9 cells (epsilon and chi each 1e-9, 1e-8, 1e-7), Method 1 (`_chi_from_epsilon`); the same analysis with the true tau returns 0.998-0.999. The 12 ms and its x1.9 bead-to-bead spread: [fp07_tau_prefactor_PLAN.md](fp07_tau_prefactor_PLAN.md), single-pole family, 1-25 Hz; that plan could not identify the absolute level in situ |
 | Per-instrument tau treatment | Dropping ARCTERX-2022's per-bead tau scales moved SN 194's chi by about 1.4x | products that carry or carried `fp07_tau_scale` | [fp07-pair runbook](fp07pair/runbook.md), section 3; not re-measured here |
 | A bead's slow response path | Uncorrected: `(1-beta)^-2` low at the plateau, 1.30x at beta 0.124 (1.21-1.32x for beta 0.09-0.13) | T2005 (corrected by `fp07_slow_response`); untested on the bead it is corrected to | Above; arithmetic on the fitted beta |
 | Low-wavenumber variance the model does not describe | Dropping FFT bin 1 lowered Method-1 chi by a median ln 0.30 (1.35x) on SUNRISE 2022 Point Sur, 0.17 on SUNRISE 2019, 0.09 on CASPER-West, 0.02 on Taiwan 2017 and 0.01 on ARCTERX-2025 Interior. The excess that made bin 1 matter is still in the band above it, in the direction of chi too high | Method 1 mostly | [chi_mathematics.md](chi_mathematics.md#lowest-usable-bin-first_bin) (2 files per set; not re-measured here); [issue #191](https://github.com/mousebrains/turbulence/issues/191) |
 | Bias near the noise floor | chi too high: mean estimated/true over windows passing the default QC of 1.02-1.09 at a true chi of 1e-10 K^2/s, 1.12-1.40 at 3e-11 and 1.5-2.3 at 1e-11 | low-chi windows, every product | Synthetic, this revision: VMP geometry (0.7 m/s, 256-point FFTs, 7 segments), Method 1, epsilon 1e-9 and 1e-8, n = 1500 windows per cell. [Issue #284](https://github.com/mousebrains/turbulence/issues/284) (H1) reports larger factors for a glider under Method 2 (not re-run here) |
-| Noise-model level | The model floor is about 2x too low where an in-situ FP07 fit absorbs a gain error (Taiwan 2013 husker, Tanaka 2015); the effect on chi is not quantified | those deployments | [Issue #273](https://github.com/mousebrains/turbulence/issues/273); not re-measured here |
+| Noise-model level | Where an in-situ FP07 fit absorbs a gain error the model floor is too low: observed/model over 60-100 Hz in the quietest decile of windows is 2.25 (T1) and 4.16 (T2, which also reads 2.23 against the earlier model, so about half of it is something else) on Taiwan 2013 husker and 1.19-1.41 on the three Tanaka 2015 deployments, and Method-2 chi near the floor is biased high. At the change that introduced it (#245), husker's combined `chiMean` went x1.89, with 21% of its T2 windows failing the K_max_ratio gate (fitted kB up ~1.56x); Tanaka 2015 `chiMean` went x1.27-1.44 | those deployments | All numbers from [issue #273](https://github.com/mousebrains/turbulence/issues/273) (up to 400 chi files per deployment, the same spectra under both models); not re-measured here. The issue does not say which statistic of `chiMean` the factors are |
 
 What the table leaves out, because no size is established: the FP07 response
 family (single against double pole, which a T1/T2 pair cannot tell apart) and

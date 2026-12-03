@@ -10,8 +10,10 @@ import warnings
 import numpy as np
 import numpy.typing as npt
 
-# Lueck (2022), J. Atmos. Oceanic Technol., 39(9), 1259-1271,
-# https://doi.org/10.1175/JTECH-D-21-0051.1
+# Both constants are ODAS v4.5.1's (get_diss_odas.m), not Lueck (2022)'s.
+# Published form: Lueck et al. (2024), https://doi.org/10.3389/fmars.2024.1334327,
+# eq. 19, e/e_10 = sqrt(1 + a e_10) + exp(-b e_10) - 1 with a = 1.25e-9 nu^-3
+# (1.0774e9 is that a at nu = 1.05e-6 m^2/s), and k_95 = 0.12 (e/nu^3)^(1/4).
 LUECK_A = 1.0774e9  # e/e_10 model constant
 X_95 = 0.1205  # non-dimensional wavenumber for 95% variance
 

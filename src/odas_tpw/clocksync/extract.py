@@ -36,7 +36,8 @@ def pfile_start(path: str | Path) -> float:
     """Epoch seconds of a ``.p`` file's header stamp, milliseconds included.
 
     The 128-byte binary header carries the date; the embedded INI config does
-    not.  Word 9 is integer milliseconds 0-999 --- note this is *not* the same
+    not.  Word 10 (counting from 1, as TN-051 and ODAS do; index 9 in
+    ``p_file._H``) is integer milliseconds 0-999 --- note this is *not* the same
     as ODAS MATLAB's ``Milli``, which ``odas_p2mat.m`` writes as fractional
     seconds (``d.Milli = y(6) - d.Second``) despite the name.  Reading one as
     the other is a factor-of-1000 error in the very sub-second term this

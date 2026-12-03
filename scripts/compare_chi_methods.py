@@ -262,8 +262,8 @@ methods across {n_files} VMP .p files ({n_rows} window-probe observations).
 
 | Method | Description | kB source | Chi estimation |
 |:-------|:------------|:----------|:---------------|
-| **M1** | Dillon & Caldwell 1980 | Shear epsilon | Noise-subtracted band integral x model variance correction, kB fixed |
-| **M2-Iter** | after Peterson & Fer 2014 (the iteration is this package's) | MLE grid | Noise-subtracted integration + model tail |
+| **M1** | Dillon & Caldwell 1980 | Shear epsilon | Band integral x model correction, kB fixed |
+| **M2-Iter** | after Peterson & Fer 2014 (iterated) | MLE grid | Band integral + model tail |
 | **M2-MLE** | Ruddick et al. 2000 | MLE grid search | Variance correction with fitted kB |
 
 ## Spectrum Models

@@ -19,12 +19,10 @@ from odas_tpw.perturb.config import DEFAULTS, generate_template
 
 REFERENCE = Path(__file__).resolve().parents[1] / "docs" / "perturb" / "configuration.md"
 
-# Keys another change owns. `chi.spectral_qc` gets its reference row and its
-# template key with the chi QC-conditioning fix of #284; drop it from both sets
-# once that is merged.
-PENDING_REFERENCE = {"chi.spectral_qc"}
+# No key is exempt from the reference.
+PENDING_REFERENCE: set[str] = set()
 # `files.config_dir` is stamped at load, never written by a user.
-NOT_IN_TEMPLATE = {"chi.spectral_qc", "files.config_dir"}
+NOT_IN_TEMPLATE = {"files.config_dir"}
 
 
 def _reference_sections() -> dict[str, str]:
@@ -77,27 +75,153 @@ def test_reference_default_of_gps_time_col_is_the_codes():
     assert row.split("|")[3].strip() == "`null`"
 
 
-def test_template_names_every_default_key(tmp_path):
-    text = generate_template(tmp_path / "config.yaml").read_text(encoding="utf-8")
-    # Section bodies: from a top-level "name:" line (commented out or not) to
-    # the next one.
-    bodies: dict[str, list[str]] = {}
-    current: str | None = None
-    for line in text.splitlines():
-        m = re.match(r"^(?:# ?)?(\w+):\s*(?:#.*)?$", line)
-        if m and m.group(1) in DEFAULTS:
-            current = m.group(1)
-            bodies[current] = []
-        elif current is not None:
-            bodies[current].append(line)
-    missing = []
+# Rows whose Default cell is not a value: `hotel.max_gap` is required and has
+# no default to state.
+NO_STATED_DEFAULT = {"hotel.max_gap"}
+# Sections whose table has no Default column (key | type | description).
+NO_DEFAULT_COLUMN = {"netcdf"}
+
+
+def _same(doc: object, code: object) -> bool:
+    """Equal, and a bool only ever equal to a bool (YAML's 1 is not true)."""
+    if isinstance(doc, bool) or isinstance(code, bool):
+        return isinstance(doc, bool) and isinstance(code, bool) and doc == code
+    return doc == code
+
+
+def _stated_defaults(sections: dict[str, str]) -> dict[str, str]:
+    """``section.key`` -> the text of its Default cell, for one-key rows."""
+    stated: dict[str, str] = {}
+    for sec, body in sections.items():
+        for line in body.splitlines():
+            if not line.startswith("|"):
+                continue
+            cells = [c.strip() for c in re.split(r"(?<!\\)\|", line)[1:-1]]
+            if len(cells) < 4:
+                continue
+            m = re.fullmatch(r"`(\w+)`", cells[0])
+            if m and m.group(1) in DEFAULTS.get(sec, {}):
+                stated.setdefault(f"{sec}.{m.group(1)}", cells[2])
+    return stated
+
+
+def _default_mismatches(sections: dict[str, str]) -> tuple[list[str], list[str]]:
+    """(rows whose stated default is not the code's, keys that were not compared)."""
+    stated = _stated_defaults(sections)
+    wrong: list[str] = []
+    unchecked: list[str] = []
+    for sec, key in _default_keys():
+        name = f"{sec}.{key}"
+        code = DEFAULTS[sec][key]
+        cell = stated.get(name)
+        m = re.fullmatch(r"`([^`]*)`", cell) if cell is not None else None
+        if m is None:
+            unchecked.append(name)
+            continue
+        text = m.group(1)
+        if text.endswith("…"):
+            # A truncated number (`2.7718…`): the digits shown must be the code's.
+            if not repr(code).startswith(text[:-1]):
+                wrong.append(f"{name}: documented {text}, code {code!r}")
+            continue
+        doc = yaml.safe_load(text)
+        if isinstance(doc, str) and not text.startswith(('"', "'")):
+            # YAML 1.1 reads a bare `1e-13` as a string.
+            try:
+                doc = float(doc)
+            except ValueError:
+                wrong.append(f"{name}: documented default {text} is not a value")
+                continue
+        if not _same(doc, code):
+            wrong.append(f"{name}: documented {text}, code {code!r}")
+    return wrong, unchecked
+
+
+def test_reference_states_the_codes_default_for_every_key():
+    """Every row with a Default cell states the default the code has."""
+    wrong, unchecked = _default_mismatches(_reference_sections())
+    assert not wrong, f"docs/perturb/configuration.md states a default the code lacks: {wrong}"
+    allowed = NO_STATED_DEFAULT | {
+        f"{sec}.{key}" for sec, key in _default_keys() if sec in NO_DEFAULT_COLUMN
+    }
+    assert set(unchecked) == allowed, (
+        "keys whose documented default could not be compared with the code "
+        f"(no one-key row with a backticked Default cell): {sorted(set(unchecked) - allowed)}; "
+        f"allow-listed but now comparable: {sorted(allowed - set(unchecked))}"
+    )
+
+
+def test_a_wrong_documented_default_is_caught():
+    """The comparison is not vacuous: a changed cell, a bool as 1, a lost row."""
+    sections = _reference_sections()
+    row = "| `time_col` | string | `null` |"
+    assert row in sections["gps"]
+    wrong, _ = _default_mismatches(
+        {**sections, "gps": sections["gps"].replace(row, '| `time_col` | string | `"t"` |')}
+    )
+    assert [w.split(":")[0] for w in wrong] == ["gps.time_col"]
+    row = "| `spectral_qc` | bool | `true` |"
+    assert row in sections["chi"]
+    wrong, _ = _default_mismatches(
+        {**sections, "chi": sections["chi"].replace(row, "| `spectral_qc` | bool | `1` |")}
+    )
+    assert [w.split(":")[0] for w in wrong] == ["chi.spectral_qc"]
+    _, unchecked = _default_mismatches(
+        {**sections, "chi": sections["chi"].replace(row, "| `spectral_qc` | bool | on |")}
+    )
+    assert "chi.spectral_qc" in unchecked
+
+
+def test_no_default_is_a_nested_mapping_with_keys():
+    """Nested keys would need their own rows; today no default has any.
+
+    The user-keyed mappings (``hotel.channels``, ``qc.rules``, ...) default to
+    empty, so the per-key checks above cover every default there is.
+    """
+    nested = [
+        f"{sec}.{key}" for sec, key in _default_keys()
+        if isinstance(DEFAULTS[sec][key], dict) and DEFAULTS[sec][key]
+    ]
+    assert not nested, f"defaults with nested keys the reference tests do not walk: {nested}"
+
+
+def _template_problems(text: str) -> list[str]:
+    """Default keys the template does not carry as a live key with the default.
+
+    The template is parsed as YAML, so only a real ``key: value`` line counts:
+    a comment that happens to read ``# key: ...`` does not, and neither does a
+    key under the wrong section.
+    """
+    loaded = yaml.safe_load(text) or {}
+    problems = []
     for sec, key in _default_keys():
         if f"{sec}.{key}" in NOT_IN_TEMPLATE:
             continue
-        body = "\n".join(bodies.get(sec, []))
-        if not re.search(rf"^\s*(?:#\s*)?{re.escape(key)}:", body, re.M):
-            missing.append(f"{sec}.{key}")
-    assert not missing, f"DEFAULTS keys absent from the `perturb init` template: {missing}"
+        section = loaded.get(sec)
+        if not isinstance(section, dict) or key not in section:
+            problems.append(f"{sec}.{key}: absent")
+        elif not _same(section[key], DEFAULTS[sec][key]):
+            problems.append(f"{sec}.{key}: {section[key]!r}, default {DEFAULTS[sec][key]!r}")
+    return problems
+
+
+def test_template_names_every_default_key(tmp_path):
+    text = generate_template(tmp_path / "config.yaml").read_text(encoding="utf-8")
+    problems = _template_problems(text)
+    assert not problems, (
+        f"DEFAULTS keys absent from the `perturb init` template, or off their default: {problems}"
+    )
+
+
+def test_a_template_key_in_prose_only_is_caught(tmp_path):
+    """A key that survives only inside a comment, or with another value, fails."""
+    text = generate_template(tmp_path / "config.yaml").read_text(encoding="utf-8")
+    line = "  spectral_qc: true       # soft QC on chiMean"
+    assert text.count(line) == 1
+    prose = text.replace(line, "  # spectral_qc: true is the default soft QC on chiMean")
+    assert _template_problems(prose) == ["chi.spectral_qc: absent"]
+    changed = text.replace(line, "  spectral_qc: false      # soft QC on chiMean")
+    assert _template_problems(changed) == ["chi.spectral_qc: False, default True"]
 
 
 @pytest.mark.parametrize(

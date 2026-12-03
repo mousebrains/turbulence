@@ -142,7 +142,8 @@ netcdf:
 # sh1 (M1369) IS DEAD in both 2015 deployments: raw sh1 has a standard
 # deviation of ~3 counts (electronics noise only) against ~320 on sh2, its
 # epsilon sits at 1e-13..1e-11 W/kg and FM > 1.15 on 100% of windows. Keyed on
-# the DIRECTORY NAME of the .P files (an unmatched key is silently ignored).
+# the DIRECTORY NAME of the .P files (an unmatched key is not applied: a
+# run-start WARNING and a run-summary notice name it).
 instruments:
   microrider:
     exclude_shear_probes: ["sh1"]

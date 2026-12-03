@@ -170,7 +170,8 @@ quantised to 62.5 ms per window with no error bar at all.
 - **Gaps stay gaps.** Holes longer than `max_gap` are NaN, and a window that is
   more than 20% empty is skipped rather than filled.
 - ODAS MATLAB's `Milli` is **fractional seconds** (`d.Milli = y(6) - d.Second`),
-  despite the name; the `.p` header word 9 is **integer milliseconds**. Reading
+  despite the name; the `.p` header word 10 (counting from 1, as TN-051 and ODAS do;
+  index 9 in `rsi/p_file.py`) is **integer milliseconds**. Reading
   one as the other is a factor-of-1000 error in exactly the sub-second term
   this tool exists to measure.
 

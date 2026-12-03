@@ -79,9 +79,13 @@ t-statistic is 10, which a significance test alone would have called
 this deployment (table at the top) order 3 is within 1.15-1.22x of order 2 on
 T1, and *better* than order 2 on T2 (12.8 against 15.0 mK, and 9.3 against
 10.6 mK), where order 3 is the order the tool selected and the sheet records.
-What carries over is the method, not the verdict on `beta_3`: on two other
-deployments in the sheet order 3's held-out error is 1.9x and 2.1x order 2's
-(18.5 against 9.7 mK, 33.4 against 16.1 mK).
+What carries over is the method, not the verdict on `beta_3`. Over the 23
+entries of the sheet (`microstructure_sensors/fp07_calibrations.yaml`, every
+entry carries `held_out_by_order_mK`; this deployment's two included), order
+3's held-out error is larger than order 2's in 16 and smaller in 7. The ratio
+order 3 / order 2 runs from 0.74 to 4.20, median 1.39: no fixed order is right
+for every bead and range, which is the case for choosing it per fit on
+held-out error.
 
 Note this contradicts the plan's original order-1 default, which was reasoned
 for a narrow-range (<8 °C) glider deployment. With 24 °C of range the quadratic

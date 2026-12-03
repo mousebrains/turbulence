@@ -495,7 +495,8 @@ pair: because the key excludes `fp07_response` (below), SN194's fast-response
 difference is left in. In the ARCTERX-2022 Interior product (chi_01, built on
 92938ae) SN194's median ln(chi_T2/chi_T1) is still -0.33 with the slow path
 divided out (n = 7663 windows where both probes pass QC, every fourth profile
-file; MAD-sd 0.24; -0.40 to -0.26 across quartiles of K_max_ratio). The key:
+file; MAD-sd 0.24; quartile medians -0.40 (lowest) to -0.26 (highest), the
+windows ranked by the smaller of the two probes' K_max_ratio). The key:
 
 ```yaml
 instruments:

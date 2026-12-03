@@ -486,7 +486,7 @@ class TestQcChiFinal:
         assert pytest.approx(1.15) == _CHI_FOM_LIMIT
 
     def test_low_k_max_ratio_probe_excluded(self):
-        """A probe with K_max_ratio below 0.5 (mostly extrapolated) is dropped."""
+        """A probe with K_max_ratio below 0.5 (the QC floor) is dropped."""
         from odas_tpw.rsi.pipeline import _qc_chi_final
 
         chi = np.array([[1e-8], [1e-6]])
