@@ -906,6 +906,12 @@ def _process_profile(
         binned.attrs["profile_number"] = prof_num
         binned.attrs["source_file"] = p_path.name
         binned.attrs["bin_size"] = bin_size
+        # How the binned chi's noise was subtracted, by the L4 chi file's rule:
+        # absent means clipped (the estimator before the key, issue #284).
+        if chi_primary is not None and have_chi:
+            noise_subtraction = getattr(chi_primary, "noise_subtraction", None)
+            if noise_subtraction is not None and noise_subtraction != "clipped":
+                binned.attrs["noise_subtraction"] = str(noise_subtraction)
 
         stamp_provenance(binned.attrs, "binning (L5)", inherit=False)
         binned.to_netcdf(prof_dir / "L5_binned.nc")

@@ -142,8 +142,14 @@ def mk_chi_mean(
     # probes are all restored (no window is ever dropped), mirroring
     # `_compute_chi_final`'s fallback.  The K_max_ratio floor is NOT inert for
     # 2-probe Method-1 data: the probes share the epsilon-derived kB, but each
-    # probe's K_max is the top of its OWN band above 2x its noise
-    # (chi._chi_from_epsilon), so one probe can pass while the other fails.  That
+    # probe has its OWN K_max (chi._chi_from_epsilon), so one probe can pass
+    # while the other fails.  Under chi.noise_subtraction "clipped" K_max is the
+    # last bin of that probe's spectrum above 2x its noise.  Under "signed" (the
+    # default, issue #284) it is the last bin where the model signal, at that
+    # probe's own matched-filter amplitude, is a quarter of its noise: K_max/kB
+    # is then a function of the probe's chi relative to epsilon, and the floor
+    # removes low-chi windows at moderate-to-high epsilon from K_T / Gamma
+    # (docs/chi_mathematics.md, "What the K_max_ratio floor selects").  That
     # window's chiMean is then the passing probe's chi alone instead of the
     # geometric mean of both, which matters wherever the probes disagree in
     # level.  In the float64 rebuild of #278 the passing set changed in 0.76% of

@@ -8,13 +8,15 @@ Reference: Code/bin_by_real.m, Code/profile2binned.m, Code/diss2binned.m,
 import functools
 import logging
 import re
+from collections.abc import Iterable, Mapping
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import xarray as xr
 
-from odas_tpw._version_info import INPUTS_ATTR, SOFTWARE_ATTR, input_versions
+from odas_tpw._version_info import INPUTS_ATTR, SOFTWARE_ATTR, input_versions, merged_input_attr
 from odas_tpw.perturb.logging_setup import stage_log
 
 logger = logging.getLogger(__name__)
@@ -320,6 +322,29 @@ _PRESERVE_DATAVAR_ATTRS: frozenset[str] = frozenset(
     {"calibration", "flag_meanings", "flag_masks", "stratification"}
 )
 
+# Global attributes of the per-profile inputs that say HOW a number was made
+# and must therefore reach the binned and combo products (issue #284 review).
+# Each is merged with _version_info.merged_input_attr: the inputs' common
+# value, "mixed" when they disagree or only some carry it, nothing when none
+# does.
+#
+# noise_subtraction: how the noise model was subtracted in the chi amplitude
+# (chi.chi.NOISE_SUBTRACTION). Per-profile chi files carry it only when it is
+# not "clipped", the estimator before the key existed, so a product WITHOUT the
+# attribute -- made before the change, or with chi.noise_subtraction: clipped --
+# is clipped, and "mixed" means signed and clipped inputs were aggregated.
+MERGED_GLOBAL_ATTRS: tuple[str, ...] = ("noise_subtraction",)
+
+# What a binning worker reads from each input's global attributes.
+_INPUT_GLOBAL_ATTRS: tuple[str, ...] = (SOFTWARE_ATTR, INPUTS_ATTR, *MERGED_GLOBAL_ATTRS)
+
+
+def _merge_global_attrs(input_attrs: Iterable[Mapping[str, Any]]) -> dict[str, str]:
+    """The :data:`MERGED_GLOBAL_ATTRS` of an aggregate of *input_attrs*."""
+    inputs = list(input_attrs)
+    merged = {name: merged_input_attr(inputs, name) for name in MERGED_GLOBAL_ATTRS}
+    return {name: value for name, value in merged.items() if value is not None}
+
 
 def _load_profile_snapshot(profile_file: Path) -> dict | None:
     """Read a profile NC once and return a snapshot for binning.
@@ -438,7 +463,7 @@ def _load_profile_snapshot(profile_file: Path) -> dict | None:
             if preserved:
                 var_attrs[str(vname)] = preserved
         # Which code wrote this input, for the aggregate's INPUTS_ATTR.
-        provenance = {a: ds.getncattr(a) for a in (SOFTWARE_ATTR, INPUTS_ATTR) if a in ds.ncattrs()}
+        provenance = {a: ds.getncattr(a) for a in _INPUT_GLOBAL_ATTRS if a in ds.ncattrs()}
     finally:
         ds.close()
 
@@ -772,9 +797,11 @@ def bin_by_depth(
             "coordinate_kind": coordinate,
         }
     )
-    ds_out.attrs[INPUTS_ATTR] = input_versions(
+    contributing = [
         res.get("provenance", {}) for res in results if res["vars"] or res["scalars"]
-    )
+    ]
+    ds_out.attrs[INPUTS_ATTR] = input_versions(contributing)
+    ds_out.attrs.update(_merge_global_attrs(contributing))
     return ds_out
 
 
@@ -812,7 +839,7 @@ def bin_by_time(
     for f in profile_files:
         with stage_log(log_dir, _source_stem(f)):
             with xr.open_dataset(f) as ds:
-                provenance = {a: ds.attrs[a] for a in (SOFTWARE_ATTR, INPUTS_ATTR) if a in ds.attrs}
+                provenance = {a: ds.attrs[a] for a in _INPUT_GLOBAL_ATTRS if a in ds.attrs}
                 # Use the time coordinate
                 for time_name in ("t_slow", "t_fast", "time"):
                     if time_name in ds:
@@ -890,6 +917,7 @@ def bin_by_time(
         return xr.Dataset()
     out = xr.concat(all_binned, dim="time")
     out.attrs[INPUTS_ATTR] = input_versions(inputs)
+    out.attrs.update(_merge_global_attrs(inputs))
     return out
 
 

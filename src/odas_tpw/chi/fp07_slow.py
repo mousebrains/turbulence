@@ -24,7 +24,11 @@ noise spectrum is unattenuated electronics noise, so ``S/e = H2*B + N/e`` is
 exact, and here ``1/e <= (1 - beta)^-2`` (~1.3) and nearly flat, so the
 large-``1/e``-at-the-noise-floor hazard ``fp07_pair.signal_weighted`` exists for
 does not arise. Dividing S and N by one e keeps each bin's S/N, so the detection
-gate, the band and K_max are unchanged; chi rises by ~1/e over the band.
+gate (bins above 2x noise) is unchanged. Under ``noise_subtraction: clipped`` the
+band and K_max are read off those same bins and are unchanged too. Under
+``signed`` (the default, issue #284) the MODEL sets the band's upper edge against
+the divided noise, so K_max is unchanged or one bin lower. Where the band is the
+same, chi rises by a weighted mean of 1/e over it.
 
 What it rests on, and what it needs:
 

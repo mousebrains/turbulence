@@ -23,6 +23,10 @@ from odas_tpw.chi.fp07 import fp07_tau, fp07_transfer, gradT_noise
 
 FS, NU, KAP, F_AA, DOF = 512.0, 1.2e-6, 1.44e-7, 0.9 * 98.0, 9.5
 
+# Every pytest.approx on a chi-scale value below passes abs=0: pytest's default
+# absolute tolerance is 1e-12, which is 1% of chi = 1e-10 K^2/s and would
+# swallow the differences these tests exist to see.
+
 
 def _grid(nfft: int, W: float):
     F = np.arange(nfft // 2 + 1) * FS / nfft
@@ -181,12 +185,12 @@ class TestBandIsTheModels:
         assert b.K_max == K[i] and b.K_max > 1.5 * a.K_max
         a, b = res["signed"]
         assert b.K_max == a.K_max
-        assert b.chi == pytest.approx(a.chi, rel=1e-12)
+        assert b.chi == pytest.approx(a.chi, rel=1e-12, abs=0)
 
     def test_recovers_a_noise_free_model_spectrum(self):
         K, H2, N, tau, kB, S = self._clean()
         r = _method1(S, K, self.EPS, N, H2, tau, self.W)
-        assert r.chi == pytest.approx(self.CHI, rel=2e-3)
+        assert r.chi == pytest.approx(self.CHI, rel=2e-3, abs=0)
         assert r.kB == pytest.approx(kB)
 
     @pytest.mark.parametrize("name", ["method1", "mle", "iterative"])
@@ -215,20 +219,44 @@ class TestBandIsTheModels:
         k_lo = float(K[band][0])
         corr = C._variance_correction(r.kB, r.K_max, self.W, tau, fp07_transfer, gf, K_min=k_lo)
         want = 6 * KAP * np.trapezoid((S - N)[band], K[band]) * corr
-        assert r.chi == pytest.approx(want, rel=1e-12)
-        assert r.K_max_ratio == pytest.approx(r.K_max / r.kB, rel=1e-12)
-        if name == "iterative":
-            k_lo = k_min  # its V_f is over [k_l, K_max], k_l not rounded to a bin
+        assert r.chi == pytest.approx(want, rel=1e-12, abs=0)
+        assert r.K_max_ratio == pytest.approx(r.K_max / r.kB, rel=1e-12, abs=0)
         vf = C._batchelor_resolved_fraction(r.kB, r.K_max, gf, K_min=k_lo)
-        assert r.var_resolved == pytest.approx(vf, rel=1e-12)
+        assert r.var_resolved == pytest.approx(vf, rel=1e-12, abs=0)
         # fom and mad_shape: the same band (the iterative fit's from bin
         # FIRST_BIN, below k_l), against model x H2 + noise
         fb = (K[C.FIRST_BIN] <= K) & (r.K_max >= K) if name == "iterative" else band
         model = r.spec_batch * H2 + N
         assert r.fom == pytest.approx(
-            np.trapezoid(S[fb], K[fb]) / np.trapezoid(model[fb], K[fb]), rel=1e-12
+            np.trapezoid(S[fb], K[fb]) / np.trapezoid(model[fb], K[fb]), rel=1e-12, abs=0
         )
-        assert r.mad_shape == pytest.approx(C._shape_mad(S[fb], model[fb]), rel=1e-12)
+        assert r.mad_shape == pytest.approx(C._shape_mad(S[fb], model[fb]), rel=1e-12, abs=0)
+
+
+def test_iterative_var_resolved_is_over_the_bins_chi_used():
+    """k_l = 3 k_star generally falls between two bins. The signed amplitude
+    and its correction start at the first bin at or above it, and so does
+    var_resolved (it used k_l itself, a slightly wider band than chi's)."""
+    W, eps = 0.4, 1e-8
+    K, H2, N, tau, _kB, obs = _draws(512, W, eps, 1e-9, 1, 290)
+    r = _iterative(obs[0], K, N, H2, tau, W)
+    k_l = 3 * 0.04 * r.kB * np.sqrt(KAP / NU)
+    lo = int(np.searchsorted(K, k_l))
+    assert K[lo - 1] < k_l < K[lo] and lo > C.FIRST_BIN  # between bins, above the floor
+    gf = functools.partial(kraichnan_grad, kappa_T=KAP)
+    band = slice(lo, int(np.searchsorted(K, r.K_max)) + 1)
+    corr = C._variance_correction(r.kB, r.K_max, W, tau, fp07_transfer, gf, K_min=float(K[lo]))
+    want = 6 * KAP * np.trapezoid((obs[0] - N)[band], K[band]) * corr
+    assert r.chi == pytest.approx(want, rel=1e-12, abs=0)
+    vf = C._batchelor_resolved_fraction(r.kB, r.K_max, gf, K_min=float(K[lo]))
+    assert r.var_resolved == pytest.approx(vf, rel=1e-12, abs=0)
+    assert vf != C._batchelor_resolved_fraction(r.kB, r.K_max, gf, K_min=k_l)
+    # clipped keeps k_l itself, as on main
+    old = _iterative(obs[0], K, N, H2, tau, W, noise_subtraction="clipped")
+    k_l_old = 3 * 0.04 * old.kB * np.sqrt(KAP / NU)
+    assert old.var_resolved == pytest.approx(
+        C._batchelor_resolved_fraction(old.kB, old.K_max, gf, K_min=k_l_old), rel=1e-12, abs=0
+    )
 
 
 # --- a detected window whose signed estimate is not positive --------------------------
@@ -283,7 +311,7 @@ class TestNonPositiveIsNaN:
         res = _run("epsilon", l3, l4)
         assert np.isnan(res.chi[0, 0])
         assert np.isfinite(res.chi[1, 0])
-        assert res.chi_final[0] == pytest.approx(res.chi[1, 0], rel=1e-12)
+        assert res.chi_final[0] == pytest.approx(res.chi[1, 0], rel=1e-12, abs=0)
 
 
 # --- the option ------------------------------------------------------------------------
@@ -408,3 +436,196 @@ def test_product_attr_written_only_when_not_clipped():
     assert "noise_subtraction" not in old.attrs
     np.testing.assert_array_equal(new["spec_gradT"].values, old["spec_gradT"].values)
     assert not np.array_equal(new["chi"].values, old["chi"].values, equal_nan=True)
+
+
+# --- the config key reaches the estimator through the rsi-tpw CLIs --------------------
+
+
+def _rsi_tpw(monkeypatch, tmp_path, command, value, target):
+    """Run ``rsi-tpw <command>`` on a placeholder file with *target* (the
+    function that would do the work) replaced by a recorder; its keywords."""
+    import sys
+
+    import odas_tpw.rsi.cli as cli
+
+    calls: list[dict] = []
+    module, name = target
+
+    def record(*_args, **kw):
+        calls.append(kw)
+        return [tmp_path / "x.nc"]  # "produced output", or rsi-tpw chi exits 1
+
+    monkeypatch.setattr(module, name, record)
+    p = tmp_path / "x.p"
+    p.write_bytes(b"")
+    argv = ["rsi-tpw"]
+    if value is not None:
+        cfg = tmp_path / "config.yaml"
+        cfg.write_text(f"chi:\n  noise_subtraction: {value}\n", encoding="utf-8")
+        argv += ["-c", str(cfg)]
+    monkeypatch.setattr(sys, "argv", [*argv, command, str(p), "-o", str(tmp_path / "out")])
+    cli.main()
+    assert len(calls) == 1
+    return calls[0]
+
+
+@pytest.mark.parametrize(("value", "want"), [(None, "signed"), ("signed", "signed"),
+                                             ("clipped", "clipped")])
+def test_rsi_tpw_chi_passes_the_key(monkeypatch, tmp_path, value, want):
+    """``rsi-tpw chi``: [chi] noise_subtraction is a keyword of compute_chi_file.
+    The estimator's own default is signed, so only "clipped" shows a dropped key."""
+    import odas_tpw.rsi.chi_io as chi_io
+
+    kw = _rsi_tpw(monkeypatch, tmp_path, "chi", value, (chi_io, "compute_chi_file"))
+    assert kw["noise_subtraction"] == want
+
+
+@pytest.mark.parametrize(("value", "want"), [(None, "signed"), ("signed", "signed"),
+                                             ("clipped", "clipped")])
+def test_rsi_tpw_pipeline_passes_the_key(monkeypatch, tmp_path, value, want):
+    """``rsi-tpw pipeline``: it is run_pipeline's chi_noise_subtraction."""
+    import odas_tpw.rsi.pipeline as pipeline
+
+    kw = _rsi_tpw(monkeypatch, tmp_path, "pipeline", value, (pipeline, "run_pipeline"))
+    assert kw["chi_noise_subtraction"] == want
+
+
+def test_band_edge_is_a_quarter_of_the_noise():
+    """The documented numbers (bias, rms, noise sensitivity, the K_T/Gamma gate
+    table) are for an edge at model signal = 0.25 x noise; pin the constant and
+    that the band ends where it says."""
+    assert C._BAND_SIGNAL_TO_NOISE == 0.25
+    W, eps, chi = 0.7, 1e-9, 1e-10
+    K, H2, N, tau = _grid(256, W)
+    kB = float(batchelor_kB(eps, NU, KAP))
+    B = kraichnan_grad(K, kB, chi, KAP) * H2
+    r = _method1(B + N, K, eps, N, H2, tau, W)
+    ratio = B / N
+    last = int(np.flatnonzero((ratio >= 0.25) & (F_AA / W >= K))[-1])
+    assert r.K_max == K[last]
+    # an edge at 1 (the mutant) would stop well short of it
+    assert ratio[last] < 0.5 and ratio[last + 1] < 0.25
+
+
+# --- noise_subtraction reaches the binned and combined products ------------------------
+
+
+@pytest.mark.parametrize(
+    ("values", "want"),
+    [
+        (["signed", "signed"], "signed"),
+        ([None, None], None),  # all clipped, or all older than the key: still no attribute
+        (["signed", None], "mixed"),  # an input without it is clipped
+        (["signed", "mixed"], "mixed"),
+        (["mixed"], "mixed"),
+        ([], None),
+    ],
+)
+def test_merged_input_attr(values, want):
+    from odas_tpw._version_info import merged_input_attr
+
+    attrs = [{} if v is None else {"noise_subtraction": v} for v in values]
+    assert merged_input_attr(attrs, "noise_subtraction") == want
+
+
+def _chi_profile(path, noise_subtraction, time_axis=False):
+    n = 6
+    coords = (
+        {"t_slow": ("t_slow", np.arange(float(n)))}
+        if time_axis
+        else {"depth": ("time", np.arange(float(n)))}
+    )
+    dim = "t_slow" if time_axis else "time"
+    ds = xr.Dataset({"chiMean": ([dim], np.full(n, 1e-9))}, coords=coords)
+    if noise_subtraction is not None:
+        ds.attrs["noise_subtraction"] = noise_subtraction
+    ds.to_netcdf(path)
+    return path
+
+
+@pytest.mark.parametrize(
+    ("values", "want"),
+    [(["signed", "signed"], "signed"), ([None, None], None), (["signed", None], "mixed")],
+)
+@pytest.mark.parametrize("method", ["depth", "time"])
+def test_perturb_binned_and_combo_carry_it(tmp_path, values, want, method):
+    """chi_binned and chi_combo: the per-profile files' common value, "mixed"
+    when signed and clipped (no attribute) inputs are aggregated, and no
+    attribute when every input is clipped."""
+    from odas_tpw.perturb.binning import bin_chi
+    from odas_tpw.perturb.combo import make_combo
+    from odas_tpw.perturb.netcdf_schema import CHI_SCHEMA
+    from odas_tpw.perturb.pipeline import _write_binned_or_clear
+
+    files = [
+        _chi_profile(tmp_path / f"p{i}.nc", v, time_axis=method == "time")
+        for i, v in enumerate(values)
+    ]
+    binned = bin_chi(files, 2.0, "mean", method)
+    assert binned.attrs.get("noise_subtraction") == want
+    (tmp_path / "binned").mkdir()
+    _write_binned_or_clear(binned, tmp_path / "binned")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        out = make_combo(tmp_path / "binned", tmp_path / "combo", CHI_SCHEMA, method=method)
+    with xr.open_dataset(out, decode_times=False) as ds:
+        assert ds.attrs.get("noise_subtraction") == want
+
+
+def test_perturb_combo_merges_rather_than_keeping_its_first_input(tmp_path):
+    from odas_tpw.perturb.combo import make_combo
+    from odas_tpw.perturb.netcdf_schema import CHI_SCHEMA
+
+    (tmp_path / "binned").mkdir()
+    for name, ns in (("a", "signed"), ("b", None)):
+        ds = xr.Dataset(
+            {"chiMean": (["bin", "profile"], np.full((3, 1), 1e-9))},
+            coords={"bin": np.arange(3.0), "profile": np.arange(1, dtype=np.int32)},
+            attrs={} if ns is None else {"noise_subtraction": ns},
+        )
+        ds.to_netcdf(tmp_path / "binned" / f"{name}.nc")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        out = make_combo(tmp_path / "binned", tmp_path / "combo", CHI_SCHEMA)
+    with xr.open_dataset(out, decode_times=False) as ds:
+        assert ds.attrs["noise_subtraction"] == "mixed"
+
+
+def test_rsi_l6_carries_it():
+    from odas_tpw.rsi.combine import combine_profiles
+
+    def l5(ns, var="chi"):
+        ds = xr.Dataset({var: (["depth_bin"], np.ones(3))}, coords={"depth_bin": np.arange(3.0)})
+        if ns is not None:
+            ds.attrs["noise_subtraction"] = ns
+        return ds
+
+    assert combine_profiles([l5("signed"), l5("signed")]).attrs["noise_subtraction"] == "signed"
+    assert combine_profiles([l5("signed"), l5(None)]).attrs["noise_subtraction"] == "mixed"
+    assert "noise_subtraction" not in combine_profiles([l5(None), l5(None)]).attrs
+    # a profile that binned no chi says nothing about chi
+    both = combine_profiles([l5("signed"), l5(None, var="epsilon")])
+    assert both.attrs["noise_subtraction"] == "signed"
+
+
+@pytest.mark.parametrize(("ns", "want"), [("signed", "signed"), ("clipped", None)])
+def test_rsi_pipeline_l5_and_l6_carry_it(tmp_path, ns, want):
+    from tests.test_chi_first_bin import P_FILE
+
+    if not P_FILE.exists():
+        pytest.skip("SN479 fixture missing")
+    from odas_tpw.rsi.pipeline import run_pipeline
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        run_pipeline(
+            [P_FILE], tmp_path, fft_length=256, chi_fft_length=256, chi_noise_subtraction=ns
+        )
+    found = {"L4": 0, "L5": 0, "L6": 0}
+    for path in tmp_path.rglob("*.nc"):
+        level = path.name[:2]
+        if path.name.startswith(("L4_chi", "L5_binned", "L6_combined")):
+            with xr.open_dataset(path, decode_times=False) as ds:
+                assert ds.attrs.get("noise_subtraction") == want, path
+            found[level] += 1
+    assert all(found.values()), found

@@ -5,6 +5,8 @@ from __future__ import annotations
 import numpy as np
 import xarray as xr
 
+from odas_tpw._version_info import merged_input_attr
+
 # Sub-bin tolerance (dbar) for collapsing ULP-distinct-but-equal bin centers.
 # Far below any real bin spacing (>= ~0.1 dbar) yet far above float ULP noise
 # (~1e-11 dbar at 100 dbar), so genuine bins stay distinct while accumulation
@@ -109,6 +111,15 @@ def combine_profiles(
     # Conventions/featureType on combined product).
     result.attrs["Conventions"] = "CF-1.13, ACDD-1.3"
     result.attrs["featureType"] = "profile"
+
+    # How chi's noise was subtracted (issue #284), over the profiles that hold
+    # chi: their common value, "mixed" when they differ or only some say, and
+    # nothing when none says -- which, as in the L4/L5 files, means clipped.
+    noise_subtraction = merged_input_attr(
+        (ds.attrs for ds in binned_datasets if "chi" in ds.data_vars), "noise_subtraction"
+    )
+    if noise_subtraction is not None:
+        result.attrs["noise_subtraction"] = noise_subtraction
 
     # Attach metadata
     if profile_metadata:

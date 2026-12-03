@@ -468,10 +468,13 @@ def validate_noise_subtraction(value: object, where: str = "chi.noise_subtractio
 # 1.00 on model-consistent spectra); it sets the variance and how much of the
 # spectrum is measured instead of modeled. 0.25 is within 2% of the smallest rms
 # error of any edge tried at every chi and epsilon (VMP and glider geometry), and
-# a noise model
-# wrong by x% moves chi by less than 0.6x% down to chi = 1e-11 K^2/s. An edge
-# at 1 (the clipped estimator's "observed > 2x noise", in expectation) stops
-# lower, at K_max/kB below 0.5 for many weak windows, with no gain in accuracy.
+# a noise model wrong by x% moves chi by about 0.65x% at chi = 1e-11 K^2/s and
+# 0.2x% at 1e-10 (glider, epsilon 1e-8; half that at 1e-9). An edge at 1 (the
+# clipped estimator's "observed > 2x noise", in expectation) stops lower, at
+# K_max/kB below 0.5 for many weak windows, with no gain in accuracy. Even at
+# 0.25 the band's K_max/kB is a function of chi relative to epsilon, so the
+# K_max_ratio >= 0.5 gate on K_T/Gamma cuts on chi (docs/chi_mathematics.md,
+# "What the K_max_ratio floor selects"). tests/test_chi_noise_floor.py pins it.
 _BAND_SIGNAL_TO_NOISE = 0.25
 
 
@@ -715,7 +718,9 @@ def _chi_from_epsilon(
         warnings.warn(f"kB={kB:.1f} < 1 cpm; epsilon too low for chi estimation", stacklevel=2)
         return ChiEpsilonResult(np.nan, kB, np.nan, np.zeros_like(K), np.nan, np.nan)
 
-    # Find integration limit: where observed meets noise
+    # Upper limit of the usable band. The integration limit below it is set
+    # further down: clipped, the last bin of this window above 2x noise;
+    # signed, the last bin where the MODEL signal is a quarter of the noise.
     K_AA = f_AA / speed
 
     # Signal-presence gate.  A window whose gradient spectrum never rises above
@@ -777,9 +782,13 @@ def _chi_from_epsilon(
     # ln(d/2)) < ln E[obs] (Jensen).  The variance integral is unbiased in linear
     # space, and it is the SAME estimator Method 2 already uses (_mle_fit_kB /
     # _iterative_fit), so the two methods now share one amplitude form.  A
-    # Monte-Carlo bias test (test_chi) pins the ~1% high/moderate-SNR bias; the
-    # residual near-detection-floor overshoot is a pre-existing property of the
-    # above-2x-noise band selection, not of this estimator.  (issue #104 U3-C1.)
+    # Monte-Carlo bias test (test_chi) pins the ~1% high/moderate-SNR bias.
+    # (issue #104 U3-C1.)  Near the detection floor the CLIPPED form of it
+    # overshoots (1.5x at chi = 1e-11 on a VMP): that is the estimator's own
+    # doing, half from setting negative differences to zero and half from
+    # taking the band from this window's bins above 2x noise (issue #284 H1).
+    # The SIGNED form (the default) does neither and is unbiased there given
+    # kB (tests/test_chi_noise_floor.py).
     s = spec_obs[band]
     nv = noise_K[band]
 
@@ -1301,20 +1310,28 @@ def _iterative_fit(
     if np.isfinite(kB_best) and kB_best >= 1:
         k_star = 0.04 * kB_best * np.sqrt(kappa_T / nu)
         k_l_final = max(k_first, 3 * k_star)
+        # Lower edge of V_f. Clipped: k_l itself, which generally falls between
+        # two bins, while its integral and correction use the bins at or above
+        # it and K_min = k_l (left as it was: clipped reproduces main).
+        k_min_vf = k_l_final
         if signed:
             # The final band and amplitude at the final kB. Its sign decides:
             # a result <= 0 is NaN, never an earlier iteration's value.
             amp = _amplitude(kB_best, k_l_final)
             if amp.hi >= 0:
                 k_u = float(K[amp.hi])
+                # Signed: the first BIN at or above k_l, where the amplitude's
+                # integral and its correction start (_signed_amplitude's lo),
+                # so chi, the correction and V_f share one band.
+                k_min_vf = float(K[int(np.searchsorted(K, k_l_final, side="left"))])
                 band_has_signal = bool(amp.chi > 0)
                 if band_has_signal:
                     chi_obs = amp.chi
                 else:
                     warnings.warn(_SIGNED_NONPOSITIVE, stacklevel=2)
-        # Batchelor V_f over the final [k_l_final, k_u] band (eq (18); U4-F1).
+        # Batchelor V_f over the final [k_min_vf, k_u] band (eq (18); U4-F1).
         var_resolved_val = _batchelor_resolved_fraction(
-            kB_best, k_u, grad_func, K_min=k_l_final
+            kB_best, k_u, grad_func, K_min=k_min_vf
         )
         mask_final = (k_l_final <= K) & (k_u >= K)
         if not signed and np.sum(mask_final) >= 3:
