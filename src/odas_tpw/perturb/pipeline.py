@@ -125,8 +125,9 @@ class PipelineResult:
     The two buckets carry that distinction:
 
     *stage_errors* — a product the config asked for was NOT written (a combo or
-    a merge that raised, or a per-profile stage that produced an EMPTY product
-    directory while profiles existed).  The run did not deliver, so the CLI
+    a merge that raised, a per-profile stage that produced an EMPTY product
+    directory while profiles existed, or a binning stage that had per-profile
+    files and wrote no ``binned.nc``).  The run did not deliver, so the CLI
     exits non-zero.
 
     That second case matters because the two buckets are not as separable as
@@ -5119,9 +5120,10 @@ def _time_bin_skipped_notices(skipped: dict[str, list[str]]) -> list[str]:
     """Run-summary lines for per-profile files time binning left out (#284 M17).
 
     *skipped* maps a stage (``profiles``/``diss``/``chi``) to the files
-    :func:`odas_tpw.perturb.binning.bin_by_time` dropped because they had no
-    usable time coordinate. Before this notice such a file vanished from the
-    binned product and the combo with no message at all.
+    :func:`odas_tpw.perturb.binning.bin_by_time` could not place: no time
+    coordinate, no finite time, or no variable on the time axis. Before this
+    notice such a file vanished from the binned product and the combo with no
+    message at all.
     """
     lines = []
     for stage, names in skipped.items():
@@ -5129,10 +5131,64 @@ def _time_bin_skipped_notices(skipped: dict[str, list[str]]) -> list[str]:
             continue
         shown = ", ".join(names[:5]) + (f", ... ({len(names)} in all)" if len(names) > 5 else "")
         lines.append(
-            f"binning: {len(names)} {stage} file(s) had no usable time coordinate and "
+            f"binning: {len(names)} {stage} file(s) could not be placed on a time axis "
+            f"(no time coordinate, no finite time, or no variable on it) and "
             f"are NOT in the time-binned {stage} product: {shown}"
         )
     return lines
+
+
+def _recorded_time_bin_skipped(nc_path: Path) -> list[str]:
+    """The inputs a time-binned product says it left out (empty when none).
+
+    :func:`odas_tpw.perturb.binning.bin_by_time` stores them in the product's
+    ``time_bin_skipped_inputs`` attribute. A run that finds the product up to
+    date bins nothing, so this is how its notice recurs: the product was
+    written with the manifest of ALL its inputs, the dropped ones included,
+    and without the record the first run would be the only one to say so.
+    """
+    from odas_tpw.perturb.binning import TIME_BIN_SKIPPED_ATTR
+
+    try:
+        import xarray as xr
+
+        with xr.open_dataset(nc_path) as ds:
+            raw = ds.attrs.get(TIME_BIN_SKIPPED_ATTR)
+        names = json.loads(str(raw)) if raw is not None else []
+    except (OSError, ValueError, KeyError):
+        return []
+    return [str(n) for n in names] if isinstance(names, list) else []
+
+
+def _missing_binned_stage_errors(
+    binned: dict[str, tuple[Path | None, int]], skipped: dict[str, list[str]]
+) -> list[str]:
+    """Stage errors for a binned product that was asked for and NOT written.
+
+    *binned* maps a stage (``profiles``/``diss``/``chi``) to its binned
+    directory and the number of per-profile files it was given. Per-profile
+    files existed, the binning stage ran, and ``binned.nc`` is not there: the
+    run did not deliver that product, which is what ``PipelineResult.ok``
+    reports. Time binning that could place none of its inputs was the case
+    found (#284 M17): every file was logged and noticed, and the run still
+    returned ok with no binned diss or chi product. *skipped* (stage -> the
+    files time binning dropped) names the cause when that is it.
+    """
+    errors = []
+    for stage, (out_dir, n_inputs) in binned.items():
+        if out_dir is None or not n_inputs or (out_dir / "binned.nc").exists():
+            continue
+        n_skipped = len(skipped.get(stage, []))
+        cause = (
+            f"{n_skipped} could not be placed on a time axis (see the notices)"
+            if n_skipped
+            else "the binning produced no data; see the logs in that directory"
+        )
+        errors.append(
+            f"{out_dir.name}: {n_inputs} per-profile {stage} file(s) exist but "
+            f"binned.nc was not written; {cause}"
+        )
+    return errors
 
 
 def _stratification_notices(outcomes: dict[str, dict], sort: str = _DEFAULT_SORT) -> list[str]:
@@ -5662,6 +5718,7 @@ def run_pipeline(config: dict, p_files: list[Path] | None = None) -> PipelineRes
         manifest = _inputs_manifest(prof_ncs, file_cachekeys, volatile_cfg=binning_volatile)
         if not force and _output_is_current(prof_binned_dir / "binned.nc", manifest):
             logger.info("Binning profiles... up to date (skipped)")
+            time_bin_skipped["profiles"] = _recorded_time_bin_skipped(prof_binned_dir / "binned.nc")
         else:
             logger.info("Binning profiles...")
             if bin_method in VERTICAL_BIN_METHODS:
@@ -5689,6 +5746,7 @@ def run_pipeline(config: dict, p_files: list[Path] | None = None) -> PipelineRes
         manifest = _inputs_manifest(diss_ncs, file_cachekeys, volatile_cfg=binning_volatile)
         if not force and _output_is_current(diss_binned_dir / "binned.nc", manifest):
             logger.info("Binning dissipation... up to date (skipped)")
+            time_bin_skipped["diss"] = _recorded_time_bin_skipped(diss_binned_dir / "binned.nc")
         else:
             logger.info("Binning dissipation...")
             ds = bin_diss(
@@ -5707,6 +5765,7 @@ def run_pipeline(config: dict, p_files: list[Path] | None = None) -> PipelineRes
         manifest = _inputs_manifest(chi_ncs, file_cachekeys, volatile_cfg=binning_volatile)
         if not force and _output_is_current(chi_binned_dir / "binned.nc", manifest):
             logger.info("Binning chi... up to date (skipped)")
+            time_bin_skipped["chi"] = _recorded_time_bin_skipped(chi_binned_dir / "binned.nc")
         else:
             logger.info("Binning chi...")
             ds = bin_chi(
@@ -5721,10 +5780,20 @@ def run_pipeline(config: dict, p_files: list[Path] | None = None) -> PipelineRes
             )
             _write_binned_or_clear(ds, chi_binned_dir, manifest)
 
-    # A per-profile file that time binning could not place (#284 M17).
+    # A per-profile file that time binning could not place (#284 M17). On a
+    # run that found the product up to date the names come from the product.
     for line in _time_bin_skipped_notices(time_bin_skipped):
         logger.error("%s", line)
         outcome.notices.append(line)
+    # ... and a binned product that was not written at all is a failed stage.
+    outcome.stage_errors += _missing_binned_stage_errors(
+        {
+            "profiles": (prof_binned_dir, len(prof_ncs)),
+            "diss": (diss_binned_dir, len(diss_ncs)),
+            "chi": (chi_binned_dir, len(chi_ncs)),
+        },
+        time_bin_skipped,
+    )
 
     # Combo assembly
     outcome.stage_errors += _run_combo(

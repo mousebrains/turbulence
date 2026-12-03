@@ -442,6 +442,76 @@ class TestTimeBinningFindsTheTimeAxis:
         out = bin_diss([tmp_path / "d.nc"], bin_width=10.0, method="time")
         assert out.sizes["time"] == 4
 
+    def test_a_time_axis_nothing_sits_on_is_an_error_and_is_reported(self, tmp_path, caplog):
+        """A time axis was found, but no variable has its length: not silent."""
+        ds = _diss_layout({}, np.arange(20)).assign(epsilonMean=(["obs"], np.ones(30)))
+        ds.to_netcdf(tmp_path / "offaxis.nc")
+        _diss_layout({"epsilonMean": np.ones(40)}, np.arange(40)).to_netcdf(tmp_path / "ok.nc")
+        skipped: list[str] = []
+        with caplog.at_level("ERROR", logger="odas_tpw.perturb.binning"):
+            out = bin_diss(
+                [tmp_path / "offaxis.nc", tmp_path / "ok.nc"],
+                bin_width=10.0,
+                method="time",
+                skipped=skipped,
+            )
+        assert out.sizes["time"] == 4  # the placeable file is still binned
+        assert skipped == ["offaxis.nc"]
+        assert any(
+            r.levelname == "ERROR" and "offaxis.nc" in r.getMessage() for r in caplog.records
+        )
+        # the product itself records what is not in it (read back by a rerun
+        # that finds it up to date), and survives a NetCDF round trip
+        import json
+
+        from odas_tpw.perturb.binning import TIME_BIN_SKIPPED_ATTR
+        from odas_tpw.perturb.pipeline import _recorded_time_bin_skipped
+
+        assert json.loads(out.attrs[TIME_BIN_SKIPPED_ATTR]) == ["offaxis.nc"]
+        out.to_netcdf(tmp_path / "binned.nc")
+        assert _recorded_time_bin_skipped(tmp_path / "binned.nc") == ["offaxis.nc"]
+        # nothing dropped: no attribute, and nothing to report
+        clean = bin_diss([tmp_path / "ok.nc"], bin_width=10.0, method="time")
+        assert TIME_BIN_SKIPPED_ATTR not in clean.attrs
+        clean.to_netcdf(tmp_path / "clean.nc")
+        assert _recorded_time_bin_skipped(tmp_path / "clean.nc") == []
+        assert _recorded_time_bin_skipped(tmp_path / "absent.nc") == []
+
+    def test_the_fallback_prefers_a_time_axis_the_data_share(self, tmp_path):
+        """Two CF-time variables: the first found is not the data's axis."""
+        n = 40
+        day = np.datetime64("2025-01-14T00:00:00", "ns")
+        ds = xr.Dataset(
+            {"epsilonMean": (["obs"], np.arange(n, dtype=float))},
+            coords={
+                "clock": (["tick"], day + np.arange(7).astype("timedelta64[h]")),
+                "when": (["obs"], day + np.arange(n).astype("timedelta64[s]")),
+            },
+        )
+        ds.to_netcdf(tmp_path / "d.nc")
+        with xr.open_dataset(tmp_path / "d.nc") as back:  # the premise: found first
+            assert next(n for n, v in back.variables.items() if v.dtype.kind == "M") == "clock"
+        skipped: list[str] = []
+        out = bin_diss([tmp_path / "d.nc"], bin_width=10.0, method="time", skipped=skipped)
+        assert skipped == []
+        assert out.sizes["time"] == 4
+        np.testing.assert_allclose(out["epsilonMean"].values[0], np.arange(10).mean())
+
+    def test_missing_binned_product_is_a_stage_error(self, tmp_path):
+        from odas_tpw.perturb.pipeline import _missing_binned_stage_errors
+
+        there, gone = tmp_path / "diss_binned_00", tmp_path / "chi_binned_00"
+        there.mkdir()
+        gone.mkdir()
+        (there / "binned.nc").write_bytes(b"x")
+        errors = _missing_binned_stage_errors(
+            {"profiles": (None, 0), "diss": (there, 3), "chi": (gone, 3)},
+            {"chi": ["a.nc", "b.nc", "c.nc"]},
+        )
+        (line,) = errors
+        assert "chi_binned_00" in line and "binned.nc was not written" in line
+        assert "3 could not be placed on a time axis" in line
+
     def test_perturb_products_are_time_binned(self, tmp_path):
         """A real perturb run: its own diss and chi files must reach the bins."""
         from odas_tpw.perturb.config import load_config
@@ -472,6 +542,61 @@ class TestTimeBinningFindsTheTimeAxis:
                 want = np.nanmean(d[name].values[t < 5.0])
                 np.testing.assert_allclose(b[name].values[0], want, rtol=1e-10)
             assert (tmp_path / "out" / f"{stage}_combo_00" / "combo.nc").exists()
+
+    def test_unplaceable_files_fail_the_run_or_keep_being_reported(self, tmp_path, monkeypatch):
+        """A real perturb run whose time binning cannot place a diss file.
+
+        (a) none placed: no binned diss product, so the run is NOT ok;
+        (c) one of two placed: the product is written, and a rerun that finds
+        it up to date repeats the notice instead of going quiet.
+        """
+        from odas_tpw.perturb import binning
+        from odas_tpw.perturb.config import load_config
+        from odas_tpw.perturb.pipeline import run_pipeline
+
+        p_file = Path(__file__).parent / "data" / "SN479_0006.p"
+        if not p_file.exists():
+            pytest.skip("Test data not available")
+        cfg_path = tmp_path / "c.yaml"
+        cfg_path.write_text(
+            f"files:\n  output_root: {(tmp_path / 'out').as_posix()}\n"
+            "binning:\n  method: time\n  width: 5.0\n"
+            "chi:\n  enable: true\nparallel:\n  jobs: 1\n",
+            encoding="utf-8",
+        )
+        config = load_config(cfg_path)
+        binned = tmp_path / "out" / "diss_binned_00" / "binned.nc"
+        real = binning._find_time_values
+
+        # (a) every diss file unplaceable
+        monkeypatch.setattr(
+            binning,
+            "_find_time_values",
+            lambda ds: None if "epsilonMean" in ds else real(ds),
+        )
+        outcome = run_pipeline(config, p_files=[p_file])
+        assert not binned.exists()
+        assert (tmp_path / "out" / "chi_binned_00" / "binned.nc").exists()
+        assert not outcome.ok
+        (err,) = [e for e in outcome.stage_errors if "diss_binned_00" in e]
+        assert "binned.nc was not written" in err
+        assert [n for n in outcome.notices if "NOT in the time-binned diss product" in n]
+        assert not [e for e in outcome.stage_errors if "chi_binned" in e]
+        monkeypatch.setattr(binning, "_find_time_values", real)
+
+        # (c) a second diss file with no time axis beside the real one
+        xr.Dataset({"epsilonMean": (["obs"], np.ones(8))}).to_netcdf(
+            tmp_path / "out" / "diss_00" / "data__SN479_0006_prof002.nc"
+        )
+        written: list[int] = []
+        for rerun in (False, True):
+            outcome = run_pipeline(config, p_files=[p_file])
+            assert outcome.ok, outcome.stage_errors
+            assert binned.exists()
+            (line,) = [n for n in outcome.notices if "NOT in the time-binned diss product" in n]
+            assert "data__SN479_0006_prof002.nc" in line, f"rerun={rerun}"
+            written.append(binned.stat().st_mtime_ns)
+        assert written[0] == written[1]  # the rerun found it up to date: not re-binned
 
 
 class TestBinDiss:
