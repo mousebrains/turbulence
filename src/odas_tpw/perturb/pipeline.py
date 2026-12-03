@@ -5118,6 +5118,26 @@ def _slow_response_notices(
     return lines
 
 
+def _time_bin_skipped_notices(skipped: dict[str, list[str]]) -> list[str]:
+    """Run-summary lines for per-profile files time binning left out (#284 M17).
+
+    *skipped* maps a stage (``profiles``/``diss``/``chi``) to the files
+    :func:`odas_tpw.perturb.binning.bin_by_time` dropped because they had no
+    usable time coordinate. Before this notice such a file vanished from the
+    binned product and the combo with no message at all.
+    """
+    lines = []
+    for stage, names in skipped.items():
+        if not names:
+            continue
+        shown = ", ".join(names[:5]) + (f", ... ({len(names)} in all)" if len(names) > 5 else "")
+        lines.append(
+            f"binning: {len(names)} {stage} file(s) had no usable time coordinate and "
+            f"are NOT in the time-binned {stage} product: {shown}"
+        )
+    return lines
+
+
 def _stratification_notices(outcomes: dict[str, dict], sort: str = _DEFAULT_SORT) -> list[str]:
     """Run-summary lines for the background stratification.
 
@@ -5638,6 +5658,8 @@ def run_pipeline(config: dict, p_files: list[Path] | None = None) -> PipelineRes
     # competing for the same cores) and cost more than it saves.
 
     binning_volatile = {"diagnostics": diagnostics} if diagnostics else None
+    # stage -> per-profile files bin_by_time dropped for want of a time axis
+    time_bin_skipped: dict[str, list[str]] = {}
 
     if prof_ncs and prof_binned_dir is not None:
         manifest = _inputs_manifest(prof_ncs, file_cachekeys, volatile_cfg=binning_volatile)
@@ -5657,7 +5679,12 @@ def run_pipeline(config: dict, p_files: list[Path] | None = None) -> PipelineRes
                 )
             else:
                 ds = bin_by_time(
-                    prof_ncs, bin_width, aggregation, diagnostics, log_dir=prof_binned_dir
+                    prof_ncs,
+                    bin_width,
+                    aggregation,
+                    diagnostics,
+                    log_dir=prof_binned_dir,
+                    skipped=time_bin_skipped.setdefault("profiles", []),
                 )
             _write_binned_or_clear(ds, prof_binned_dir, manifest)
 
@@ -5675,6 +5702,7 @@ def run_pipeline(config: dict, p_files: list[Path] | None = None) -> PipelineRes
                 diagnostics,
                 log_dir=diss_binned_dir,
                 jobs=jobs,
+                skipped=time_bin_skipped.setdefault("diss", []),
             )
             _write_binned_or_clear(ds, diss_binned_dir, manifest)
 
@@ -5692,8 +5720,14 @@ def run_pipeline(config: dict, p_files: list[Path] | None = None) -> PipelineRes
                 diagnostics,
                 log_dir=chi_binned_dir,
                 jobs=jobs,
+                skipped=time_bin_skipped.setdefault("chi", []),
             )
             _write_binned_or_clear(ds, chi_binned_dir, manifest)
+
+    # A per-profile file that time binning could not place (#284 M17).
+    for line in _time_bin_skipped_notices(time_bin_skipped):
+        logger.error("%s", line)
+        outcome.notices.append(line)
 
     # Combo assembly
     outcome.stage_errors += _run_combo(

@@ -778,18 +778,49 @@ def bin_by_depth(
     return ds_out
 
 
+# Names a per-profile product gives its time axis, in order of preference:
+# profile files (t_slow before t_fast: the binned variables are the slow ones),
+# a plain ``time`` variable, then the diss/chi layout (``t`` on dim ``time``).
+_TIME_NAMES = ("t_slow", "t_fast", "time", "t")
+
+
+def _find_time_values(ds: xr.Dataset) -> np.ndarray | None:
+    """The time axis of a per-profile product, or None when it has none.
+
+    A variable or coordinate named in :data:`_TIME_NAMES` wins; failing that,
+    the first 1-D variable that xarray decoded from CF time units
+    (``... since ...``), whatever it is called.
+    """
+    for name in _TIME_NAMES:
+        if name in ds.variables and ds[name].ndim == 1:
+            return np.asarray(ds[name].values)
+    for var in ds.variables.values():
+        if var.ndim == 1 and var.dtype.kind == "M":
+            return np.asarray(var.values)
+    return None
+
+
 def bin_by_time(
     profile_files: list[Path],
     bin_width: float = 1.0,
     aggregation: str = "mean",
     diagnostics: bool = False,
     log_dir: Path | None = None,
+    skipped: list[str] | None = None,
 ) -> xr.Dataset:
     """Bin per-profile NetCDFs by time.
 
     Returns a concatenated dataset along a time dimension.
 
     See :func:`bin_by_depth` for the meaning of *log_dir*.
+
+    The time axis of a file is found by :func:`_find_time_values`: perturb's
+    profile files carry ``t_slow``/``t_fast``, its diss and chi files carry
+    ``t`` on the dimension ``time`` (#284 M17: ``t`` was not looked for, so
+    ``binning.method: time`` wrote no diss or chi product, silently). A file
+    with no usable time coordinate is dropped with an ERROR-level log, and its
+    name is appended to *skipped* when a list is given, so the caller can put
+    it in the run summary.
 
     .. note::
        Unlike :func:`bin_by_depth`, the *diagnostics* outputs
@@ -814,28 +845,28 @@ def bin_by_time(
             with xr.open_dataset(f) as ds:
                 provenance = {a: ds.attrs[a] for a in (SOFTWARE_ATTR, INPUTS_ATTR) if a in ds.attrs}
                 # Use the time coordinate
-                for time_name in ("t_slow", "t_fast", "time"):
-                    if time_name in ds:
-                        t_raw = ds[time_name].values
-                        break
-                else:
-                    if diagnostics:
-                        logger.warning(
-                            "bin_by_time: %s has no time coordinate "
-                            "(t_slow/t_fast/time); dropping it from the binned output",
-                            f.name,
-                        )
+                t_raw = _find_time_values(ds)
+                if t_raw is None:
+                    logger.error(
+                        "bin_by_time: %s has no time coordinate (%s, or a 1-D "
+                        "variable with CF time units); it is NOT in the binned output",
+                        f.name,
+                        "/".join(_TIME_NAMES),
+                    )
+                    if skipped is not None:
+                        skipped.append(f.name)
                     continue
 
                 t = _time_to_seconds(t_raw)
                 finite_t = np.isfinite(t)
                 if not finite_t.any():
-                    if diagnostics:
-                        logger.warning(
-                            "bin_by_time: %s has no finite times; dropping it from "
-                            "the binned output",
-                            f.name,
-                        )
+                    logger.error(
+                        "bin_by_time: %s has no finite times; it is NOT in the "
+                        "binned output",
+                        f.name,
+                    )
+                    if skipped is not None:
+                        skipped.append(f.name)
                     continue
                 t_min = float(np.nanmin(t[finite_t]))
                 t_max = float(np.nanmax(t[finite_t]))
@@ -901,13 +932,17 @@ def bin_diss(
     diagnostics: bool = False,
     log_dir: Path | None = None,
     jobs: int = 1,
+    skipped: list[str] | None = None,
 ) -> xr.Dataset:
     """Bin dissipation estimates by depth or time.
 
     Handles per-probe (e_1, e_2) and combined (epsilonMean) variables.
+    *skipped* is :func:`bin_by_time`'s (time binning only).
     """
     if method not in VERTICAL_BIN_METHODS:
-        return bin_by_time(diss_files, bin_width, aggregation, diagnostics, log_dir=log_dir)
+        return bin_by_time(
+            diss_files, bin_width, aggregation, diagnostics, log_dir=log_dir, skipped=skipped
+        )
     return bin_by_depth(
         diss_files,
         bin_width,
@@ -927,10 +962,13 @@ def bin_chi(
     diagnostics: bool = False,
     log_dir: Path | None = None,
     jobs: int = 1,
+    skipped: list[str] | None = None,
 ) -> xr.Dataset:
-    """Bin chi estimates by depth or time."""
+    """Bin chi estimates by depth or time (*skipped*: see :func:`bin_by_time`)."""
     if method not in VERTICAL_BIN_METHODS:
-        return bin_by_time(chi_files, bin_width, aggregation, diagnostics, log_dir=log_dir)
+        return bin_by_time(
+            chi_files, bin_width, aggregation, diagnostics, log_dir=log_dir, skipped=skipped
+        )
     return bin_by_depth(
         chi_files,
         bin_width,
