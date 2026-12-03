@@ -161,6 +161,33 @@ quantised to 62.5 ms per window with no error bar at all.
   them with the reference. Positive means the target clock is slow. Pinned by
   `tests/test_clocksync.py::test_sign_and_accuracy`, because a sign error is
   invisible in every summary statistic.
+- **A target's timestamps are `PFile`'s**: sample *n* of a file is at
+  `PFile.start_time + n/fs`, where `start_time` is the header stamp with the
+  header's timezone word applied, **minus one record** (`recsize`, 1.0 s unless
+  the `[root]` section says otherwise; the stamp marks the end of record 0).
+  That is the time base of `rsi-tpw` and perturb, and `mr-clocksync` calls the
+  same code. `offset_s` in `clock_offsets.csv` is therefore "seconds to add to
+  PFile time", and within a file
+  `t_reference = t + offset_s + rate_s_per_s * (t - t_start)`.
+  Every row says so in its `time_base` column (`PFile.start_time`).
+  **A `clock_offsets.csv` without that column was written before 2026-12**, when
+  this tool read the raw header stamp itself: its times are one record
+  (1.0000 s on every file checked) later, so against a reference that is not
+  itself a `.p` file its offsets are 1 s smaller than these. Against a `.p`
+  reference with the same `recsize` the difference cancels. Cache entries from
+  before the change are rebuilt by `extract` (cache version 2).
+- **For perturb's `hotel.time_offset` the sign flips.** That setting is added
+  to the *hotel* timestamps to put them on the *instrument's* clock; here the
+  instrument is the target and the hotel file is on the reference clock, so
+  `hotel.time_offset = -offset_s`
+  (`tests/test_clocksync.py::test_offset_sign_for_perturb_hotel_time_offset`
+  runs it through perturb's merge). **But `hotel.time_offset` is one number
+  per run** (or per channel): it cannot carry a per-file offset, nor a rate.
+  On a deployment whose offset jumps between files and drifts inside them
+  (Bank Seaspider: 43 to 149 s between files, 33 s/day within), one scalar is
+  right for at most one file. Nothing in this package reads `clock_offsets.csv`
+  yet; apply it per file outside perturb (`report.apply_corrections`, or
+  corrected copies of the `.p` files).
 - **The reference is never resampled onto the target.** The target is decimated
   down onto the reference's own grid — the `fp07cal` convention: match
   bandwidth to the thing you trust, and invent nothing.
@@ -170,7 +197,9 @@ quantised to 62.5 ms per window with no error bar at all.
 - **Gaps stay gaps.** Holes longer than `max_gap` are NaN, and a window that is
   more than 20% empty is skipped rather than filled.
 - ODAS MATLAB's `Milli` is **fractional seconds** (`d.Milli = y(6) - d.Second`),
-  despite the name; the `.p` header word 9 is **integer milliseconds**. Reading
+  despite the name; the `.p` header's **word 10** (TN-051's 1-based numbering,
+  as in `docs/rsi-tpw/odas_file_format.md`; index 9 in `p_file._H`) is
+  **integer milliseconds**. Reading
   one as the other is a factor-of-1000 error in exactly the sub-second term
   this tool exists to measure.
 

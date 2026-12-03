@@ -10,8 +10,8 @@ minutes --- tolerable once, wasteful every time.  Each source file reduces to a
 The cache is **per source file and resumable**.  A run that dies halfway leaves
 every finished file usable and picks up where it stopped, which is the rule for
 anything longer than about ten minutes.  A cache entry is reused only when it
-is newer than its source and carries a matching decimation rate, so changing
-``rate`` in the config invalidates exactly what it should.
+is newer than its source and was made for the same requested rate and channel,
+so changing ``rate`` in the config invalidates exactly what it should.
 
 Decimation is an anti-aliased FIR resample, not a stride.  Plain subsampling of
 a 128 Hz record to 16 Hz would fold everything from 8 to 64 Hz back into the
@@ -20,7 +20,6 @@ band, and some of that lands on top of the swell.
 
 from __future__ import annotations
 
-import datetime as dt
 import warnings
 from pathlib import Path
 
@@ -29,29 +28,45 @@ from scipy.signal import decimate
 
 from odas_tpw.clocksync.series import PressureSeries
 
-CACHE_VERSION = 1
+# 2: the time base is PFile.start_time (#284 M21). Version-1 entries put a
+# file's first sample one record (``recsize``, 1.0 s) later, on the raw header
+# stamp, and are rebuilt.
+CACHE_VERSION = 2
+
+
+def _start_epoch(pf) -> float:
+    """Epoch seconds of an open ``PFile``'s first sample: ``PFile.start_time``.
+
+    The ONE definition of when a ``.p`` file starts, shared with perturb
+    (``perturb/hotel.py`` puts the hotel on ``pf.start_time``) and every other
+    reader: the header stamp, with the header's timezone word applied, MINUS
+    the record duration ``recsize`` (the stamp marks the END of record 0; see
+    ``PFile``).  Nothing here repeats that arithmetic.  Until #284 M21 this
+    module read the raw stamp itself, so a clocksync time was ``recsize``
+    (1.0000 s on every file checked) later than ``PFile``'s for the same
+    sample, and blind to a non-zero timezone word.
+
+    The stamp's sub-second term is the header's 10th word (TN-051's 1-based
+    numbering, as in ``docs/rsi-tpw/odas_file_format.md``; index 9 in
+    ``p_file._H``), integer milliseconds 0-999 --- *not* ODAS MATLAB's
+    ``Milli``, which ``odas_p2mat.m`` writes as fractional seconds
+    (``d.Milli = y(6) - d.Second``) despite the name.  Reading one as the other
+    is a factor-of-1000 error in the very sub-second term this package exists
+    to measure.
+    """
+    return float(pf.start_time.timestamp())
 
 
 def pfile_start(path: str | Path) -> float:
-    """Epoch seconds of a ``.p`` file's header stamp, milliseconds included.
+    """Epoch seconds of a ``.p`` file's first sample (``PFile.start_time``).
 
-    The 128-byte binary header carries the date; the embedded INI config does
-    not.  Word 9 is integer milliseconds 0-999 --- note this is *not* the same
-    as ODAS MATLAB's ``Milli``, which ``odas_p2mat.m`` writes as fractional
-    seconds (``d.Milli = y(6) - d.Second``) despite the name.  Reading one as
-    the other is a factor-of-1000 error in the very sub-second term this
-    package exists to measure.
+    Opens the file with ``PFile``; see :func:`_start_epoch`.
     """
-    from odas_tpw.rsi.p_file import HEADER_BYTES, _detect_endian, _parse_header
+    from odas_tpw.rsi.p_file import PFile
 
-    with open(path, "rb") as fh:
-        raw = fh.read(HEADER_BYTES)
-    h = _parse_header(raw, _detect_endian(raw, path))
-    base = dt.datetime(
-        h["year"], h["month"], h["day"], h["hour"], h["minute"], h["second"],
-        tzinfo=dt.UTC,
-    )
-    return float(base.timestamp()) + float(h["millisecond"]) / 1000.0
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return _start_epoch(PFile(str(path)))
 
 
 def read_pfile_pressure(
@@ -68,7 +83,7 @@ def read_pfile_pressure(
         raise KeyError(f"{path.name}: no '{channel}' channel")
     p = np.asarray(pf.channels[channel], dtype=np.float64)
     fs = float(pf.fs_slow) if p.size == pf.t_slow.size else float(pf.fs_fast)
-    t0 = pfile_start(path)
+    t0 = _start_epoch(pf)
     if rate and rate < fs:
         q = round(fs / rate)
         if q > 1:
@@ -93,7 +108,12 @@ def extract_file(src: Path, cache_dir: Path, rate: float, channel: str = "P",
             with np.load(out) as z:
                 if (
                     int(z["version"]) == CACHE_VERSION
-                    and float(z["fs"]) == rate
+                    # The rate REQUESTED, not the one that resulted: the stored
+                    # fs is fs_slow / q (15.998294 Hz on a 63.99 Hz VMP), which
+                    # never equals 16.0, so every entry used to be rewritten
+                    # on every run.
+                    and float(z["rate"]) == float(rate)
+                    and str(z["channel"]) == channel
                     and float(z["mtime"]) >= src.stat().st_mtime
                 ):
                     return out
@@ -112,6 +132,8 @@ def extract_file(src: Path, cache_dir: Path, rate: float, channel: str = "P",
             version=CACHE_VERSION,
             t0=s.t[0] if s.t.size else np.nan,
             fs=s.fs,
+            rate=float(rate),
+            channel=channel,
             # float32 for pressure only: 0.001 dbar in 20 needs 15 bits, so this
             # is lossless at the instrument's resolution.  The time base is NOT
             # stored per sample -- it is regenerated from t0 and fs in float64,
