@@ -140,6 +140,7 @@ def pfile_to_l1data(
     # plausibility QC, else the resolved reference temperature (a railed JAC_T
     # must not silently poison the measured salinity).
     salinity_fast = np.array([])
+    salinity_slow = np.array([])
     c_chan = resolve_conductivity_channel(pf.channels, n_slow_full, conductivity, context=ctx)
     if c_chan is not None:
         import gsw
@@ -164,6 +165,7 @@ def pfile_to_l1data(
             sp_slow = gsw.SP_from_C(
                 pf.channels[c_chan][s_slow : e_slow + 1], pair_slice, P_slow_slice
             )
+            salinity_slow = np.asarray(sp_slow, dtype=np.float64)
             salinity_fast = np.interp(t_fast, t_slow, sp_slow)
 
     # Profiling speed
@@ -319,6 +321,8 @@ def pfile_to_l1data(
         pres_slow=P_slow_slice,
         temp=temp,
         fs_slow=pf.fs_slow,
+        temp_slow=np.asarray(T_slow_slice, dtype=np.float64),
+        salinity_slow=salinity_slow,
         temp_fast=temp_fast,
         diff_gains=diff_gains,
         salinity=salinity_fast,

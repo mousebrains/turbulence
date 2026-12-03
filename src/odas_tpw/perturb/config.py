@@ -1901,9 +1901,14 @@ stratification:
                           # per-sample noise is measured in the data; the length
                           # grows as the gradient weakens), so sensor noise is
                           # not sorted into a gradient: sorting the raw 64 Hz
-                          # samples of a 2 mK JAC_T inflated dT/dz 1.1x at
-                          # 1e-2 K/m and 1.8x at 3e-3 K/m on a 2-s window.
-                          # sample = the raw samples, as before.
+                          # samples of a 2 mK JAC_T over a 2-s window inflated
+                          # dT/dz 1.11x at 1e-2 K/m and 1.73x at 3e-3 K/m at a
+                          # fall speed of 0.67 m/s (1.05x and 1.45x at 1 m/s).
+                          # sample = the raw samples, as before. A ct.T_name
+                          # with no sample noise (a hotel temperature
+                          # interpolated onto the instrument's grid) has
+                          # nothing to resolve and gets NaN standard errors
+                          # (se_void), so set significance: 0 for one.
   significance: 3.0       # K_T and Gamma are NaN where |dTdz| < this x dTdz_se,
                           # Gamma and K_rho where N2 < this x N2_se (the standard
                           # errors stored beside N2 and dTdz): a gradient not

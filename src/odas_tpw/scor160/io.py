@@ -54,6 +54,14 @@ class L1Data:
     roll: np.ndarray = field(default_factory=lambda: np.array([]))
     temp: np.ndarray = field(default_factory=lambda: np.array([]))
     fs_slow: float = 0.0
+    # The reference temperature and practical salinity as the instrument
+    # sampled them, on time_slow (empty when the source has no slow series).
+    # ``temp`` and ``salinity`` are these interpolated onto the fast grid, which
+    # suits a per-window mean (viscosity) but not the background stratification:
+    # an interpolated series carries no sample noise to measure and counts
+    # each slow sample several times (processing.mixing.sample_independence).
+    temp_slow: np.ndarray = field(default_factory=lambda: np.array([]))
+    salinity_slow: np.ndarray = field(default_factory=lambda: np.array([]))
 
     # Optional fast-rate FP07 temperature (for chi computation)
     temp_fast: np.ndarray = field(default_factory=lambda: np.zeros((0, 0)))

@@ -119,6 +119,69 @@ def _resolve_salinity(
     return salinity, False
 
 
+def resolve_stratification_options(
+    sort_resolution: str | None, significance: float | None
+) -> tuple[str, float]:
+    """Validated ``(sort_resolution, significance)``; None takes the library default.
+
+    Raises ValueError on a resolution outside
+    :data:`odas_tpw.processing.mixing.SORT_RESOLUTIONS` or a significance that
+    is not a finite number >= 0 (0 = no gate).
+    """
+    from odas_tpw.processing.mixing import (
+        DEFAULT_SIGNIFICANCE,
+        DEFAULT_SORT_RESOLUTION,
+        SORT_RESOLUTIONS,
+    )
+
+    if sort_resolution is None:
+        sort_resolution = DEFAULT_SORT_RESOLUTION
+    if sort_resolution not in SORT_RESOLUTIONS:
+        raise ValueError(
+            f"sort_resolution={sort_resolution!r}: expected one of {list(SORT_RESOLUTIONS)}"
+        )
+    if significance is None:
+        significance = DEFAULT_SIGNIFICANCE
+    if (
+        isinstance(significance, bool)
+        or not isinstance(significance, (int, float))
+        or not np.isfinite(significance)
+        or significance < 0
+    ):
+        raise ValueError(f"significance={significance!r}: expected a finite number >= 0")
+    return sort_resolution, float(significance)
+
+
+def _stratification_inputs(
+    l1: L1Data, salinity: float | np.ndarray | None, sort_resolution: str = "noise"
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, float | np.ndarray | None]:
+    """``(t, P, T, S)`` for the background stratification of one profile.
+
+    The slow-rate series as the instrument sampled them when L1 carries them
+    (``time_slow``/``pres_slow``/``temp_slow``, and ``salinity_slow`` when
+    *salinity* is L1's measured fast series). A salinity supplied on the fast
+    grid is read at the slow sample times.
+
+    The fast-grid series (L1's interpolation of the slow channels) are
+    returned instead under ``sort_resolution="sample"``, which exists to
+    reproduce products made before 2026-12 and those sorted that grid, and
+    when L1 has no slow series. The stratification functions void the
+    standard errors of an interpolated input, so neither case reports any.
+    """
+    n_slow = l1.time_slow.size
+    if sort_resolution == "sample" or not (
+        n_slow > 1 and l1.pres_slow.size == n_slow and l1.temp_slow.size == n_slow
+    ):
+        return l1.time, l1.pres, l1.temp, salinity
+    S: float | np.ndarray | None = salinity
+    if isinstance(salinity, np.ndarray):
+        if salinity is l1.salinity and l1.salinity_slow.size == n_slow:
+            S = l1.salinity_slow
+        elif salinity.size == l1.n_time:
+            S = np.interp(l1.time_slow, l1.time, salinity)
+    return l1.time_slow, l1.pres_slow, l1.temp_slow, S
+
+
 def _epsilon_window_salinity(
     salinity: float | np.ndarray | None,
     sample_time: np.ndarray,
@@ -187,6 +250,9 @@ def run_pipeline(
     bin_size: float = 1.0,
     # Output
     goodman: bool = True,
+    # Background stratification and the mixing coefficients
+    sort_resolution: str | None = None,
+    significance: float | None = None,
 ) -> Path:
     """Run the full processing pipeline.
 
@@ -225,6 +291,16 @@ def run_pipeline(
         Lowest FFT bin chi uses, DC = bin 0 (``[chi] first_bin``;
         :data:`odas_tpw.chi.chi.FIRST_BIN`, issue #191). 1 reproduces a
         product from before bin 1 was dropped.
+    sort_resolution : {"noise", "sample"} or None
+        What the temperature sort of the background stratification orders
+        (``[stratification] sort_resolution``; None =
+        :data:`odas_tpw.processing.mixing.DEFAULT_SORT_RESOLUTION`).
+        ``"sample"`` sorts the raw samples.
+    significance : float or None
+        K_T/Gamma need ``|dTdz| >= significance * dTdz_se`` and Gamma/K_rho
+        ``N2 >= significance * N2_se`` (``[stratification] significance``;
+        None = :data:`odas_tpw.processing.mixing.DEFAULT_SIGNIFICANCE`; 0 = no
+        gate).
     (all other params documented in plan)
 
     Returns
@@ -244,6 +320,7 @@ def run_pipeline(
         speed_method = "pressure"
     chi_first_bin = validate_first_bin(chi_first_bin, where="chi_first_bin")
     check_first_bin_fits(chi_first_bin, chi_fft_length // 2 + 1, where="chi_first_bin")
+    sort_resolution, significance = resolve_stratification_options(sort_resolution, significance)
 
     if diss_length is None:
         diss_length = 4 * fft_length
@@ -308,6 +385,8 @@ def run_pipeline(
                 compute_chi_fit=compute_chi_fit,
                 bin_size=bin_size,
                 goodman=goodman,
+                sort_resolution=sort_resolution,
+                significance=significance,
             )
         except (OSError, ValueError, RuntimeError) as e:
             logger.error(f"{p_path.name}: ERROR: {e}")
@@ -351,6 +430,8 @@ def _pipeline_one_file(
     compute_chi_fit: bool,
     bin_size: float,
     goodman: bool,
+    sort_resolution: str = "noise",
+    significance: float = 3.0,
 ) -> None:
     """Process one .P file (run_pipeline's per-file body)."""
     from odas_tpw.rsi.helpers import (
@@ -447,6 +528,7 @@ def _pipeline_one_file(
 
     all_binned = []
     profile_metadata = []
+    se_notes: list[str] = []  # one WARNING per file for void standard errors
 
     for prof_idx, (s_slow, e_slow) in enumerate(profiles):
         prof_num = prof_idx + 1
@@ -504,6 +586,9 @@ def _pipeline_one_file(
             compute_chi_epsilon=compute_chi_epsilon,
             compute_chi_fit=compute_chi_fit,
             bin_size=bin_size,
+            sort_resolution=sort_resolution,
+            significance=significance,
+            se_notes=se_notes,
         )
 
         if binned is not None:
@@ -558,6 +643,9 @@ def _process_profile(
     compute_chi_epsilon: bool,
     compute_chi_fit: bool,
     bin_size: float,
+    sort_resolution: str = "noise",
+    significance: float = 3.0,
+    se_notes: list[str] | None = None,
 ) -> xr.Dataset | None:
     """Process a single profile: L1→L2→L3→L4→chi→binning→NetCDF."""
     s_slow, e_slow = prof_slice
@@ -692,9 +780,7 @@ def _process_profile(
     if chi_primary is not None and chi_primary.n_spectra > 0 and l1.temp.size == l1.n_time:
         try:
             from odas_tpw.processing.mixing import (
-                DEFAULT_SIGNIFICANCE,
                 DEFAULT_SORT,
-                DEFAULT_SORT_RESOLUTION,
                 kappa_summary,
                 kappa_warning,
                 mixing_coefficients,
@@ -705,15 +791,49 @@ def _process_profile(
             # Same salinity as chi viscosity (resolved once, above): measured
             # JAC C/T > user-supplied > 35 PSU.
             half_w = 0.5 * chi_diss_length / l1.fs_fast
+            # The instrument's own slow samples, not L1's fast-grid
+            # interpolation of them: an interpolated series has no sample
+            # noise for the sort to resolve and counts each slow sample
+            # fs_fast/fs_slow times in the standard errors (#284 H3).
+            # sort_resolution "sample" keeps the fast grid, as before 2026-12.
+            strat_t, strat_P, strat_T, strat_S = _stratification_inputs(
+                l1, chi_salinity, sort_resolution
+            )
             strat = sorted_stratification(
                 chi_primary.time,
                 half_w,
-                l1.time,
-                l1.pres,
-                l1.temp,
-                S=chi_salinity,
+                strat_t,
+                strat_P,
+                strat_T,
+                S=strat_S,
                 sort=DEFAULT_SORT,
+                resolution=sort_resolution,
             )
+            n2_se_attr: dict[str, str] = {}
+            dtdz_se_attr: dict[str, str] = {}
+            if strat.dTdz_se_note:
+                dtdz_se_attr["se_void"] = strat.dTdz_se_note
+            if strat.N2_se_note:
+                n2_se_attr["se_void"] = strat.N2_se_note
+                if se_notes is not None:
+                    if not se_notes:
+                        logger.warning(
+                            "%s: N2_se and/or dTdz_se are NaN (%s). %s%s",
+                            p_path.name,
+                            strat.N2_se_note,
+                            "The significance gate passes nothing for them: K_T, Gamma "
+                            "and K_rho are NaN."
+                            if significance > 0
+                            else "The significance gate is off, so the coefficients "
+                            "are not gated.",
+                            " sort_resolution: sample sorts the fast-grid interpolation "
+                            "of the slow channels, as before 2026-12, and that grid "
+                            "gives no standard errors; use it with significance: 0."
+                            if sort_resolution == "sample"
+                            else " The temperature sort had no noise to resolve and "
+                            "ordered the raw samples.",
+                        )
+                    se_notes.append(strat.N2_se_note)
             # Does the salinity scramble the density order? Only defined for a
             # per-sample salinity: with a constant one the two orders coincide.
             kappa_attrs: dict[str, float] = {}
@@ -749,9 +869,8 @@ def _process_profile(
             chi_for_mixing = _qc_chi_final(
                 chi_primary.chi, chi_primary.fom, chi_primary.K_max_ratio
             )
-            # The library defaults: the temperature sort orders a key at the
-            # sensor's noise-limited resolution, and the coefficients need a
-            # gradient DEFAULT_SIGNIFICANCE standard errors from zero (#284 H3).
+            # The coefficients need a gradient `significance` standard errors
+            # from zero (#284 H3; 0 = no gate).
             mix = mixing_coefficients(
                 eps_on_chi,
                 chi_for_mixing,
@@ -759,12 +878,30 @@ def _process_profile(
                 strat.dTdz,
                 N2_se=strat.N2_se,
                 dTdz_se=strat.dTdz_se,
-                significance=DEFAULT_SIGNIFICANCE,
+                significance=significance,
             )
-            sig_T = f" or |dT/dz| < {DEFAULT_SIGNIFICANCE:g} x dTdz_se"
-            sig_N = f" or N2 < {DEFAULT_SIGNIFICANCE:g} x N2_se"
-            sig_attr = {"significance": float(DEFAULT_SIGNIFICANCE)}
-            res_attr = {"sort_resolution": DEFAULT_SORT_RESOLUTION}
+            sig_T = sig_N = ""
+            if significance > 0:
+                sig_T = f" or |dT/dz| < {significance:g} x dTdz_se"
+                sig_N = f" or N2 < {significance:g} x N2_se"
+            sig_attr = {"significance": float(significance)}
+            res_attr = {"sort_resolution": sort_resolution}
+            res_note = (
+                " The sort orders a key averaged to the sensor's noise-limited "
+                "vertical resolution."
+                if sort_resolution == "noise"
+                else " The sort orders the raw samples."
+            )
+            grid_note = (
+                " From the instrument's slow-rate samples."
+                if strat_t is not l1.time
+                else " From the slow channels interpolated onto the fast grid"
+                + (
+                    ", as before 2026-12 (sort_resolution = sample)."
+                    if sort_resolution == "sample"
+                    else " (no slow series available)."
+                )
+            )
             if measured_sal:
                 sal_note = "practical salinity from JAC_C/JAC_T/P (TEOS-10)"
             elif salinity is None:
@@ -786,9 +923,11 @@ def _process_profile(
                             "its parcels by conservative temperature; each keeps "
                             "its own salinity, so N2 is not forced positive "
                             f"(salinity noise makes some windows negative); {sal_note}."
+                            f"{res_note}{grid_note}"
                         ),
                         **kappa_attrs,
                         **res_attr,
+                        **n2_se_attr,
                     },
                 ),
                 "N2_se": (
@@ -797,6 +936,7 @@ def _process_profile(
                         "units": "s-2",
                         "long_name": "standard error of N2 (one sigma)",
                         **res_attr,
+                        **n2_se_attr,
                     },
                 ),
                 "dTdz_se": (
@@ -805,6 +945,7 @@ def _process_profile(
                         "units": "K m-1",
                         "long_name": "standard error of dTdz (one sigma)",
                         **res_attr,
+                        **dtdz_se_attr,
                     },
                 ),
                 "dTdz": (
@@ -816,11 +957,11 @@ def _process_profile(
                             "Least-squares slope of the temperature-sorted "
                             "conservative temperature vs depth over each chi "
                             "window (along the trend of a fit over five "
-                            "windows; as measured where that is unresolved). The "
-                            "sort orders a key averaged to the sensor's "
-                            "noise-limited vertical resolution."
+                            "windows; as measured where that is unresolved)."
+                            f"{res_note}{grid_note}"
                         ),
                         **res_attr,
+                        **dtdz_se_attr,
                     },
                 ),
                 "K_T": (

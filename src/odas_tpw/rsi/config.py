@@ -83,6 +83,18 @@ DEFAULTS: dict[str, dict] = {
         # unset, dropped from the canonical view like fp07_response.
         "fp07_slow_response": None,
     },
+    # Background stratification and the mixing coefficients of `rsi-tpw
+    # pipeline` (the only command that computes them). Its own section, so no
+    # epsilon or chi output-directory hash depends on it.
+    "stratification": {
+        # What the temperature sort orders: "noise" (a key averaged to the
+        # sensor's noise-limited resolution) or "sample" (the raw samples, as
+        # before 2026-12). processing.mixing.SORT_RESOLUTIONS.
+        "sort_resolution": "noise",
+        # K_T/Gamma need |dTdz| >= this x dTdz_se, Gamma/K_rho N2 >= this x
+        # N2_se; 0 = no gate (as before 2026-12).
+        "significance": 3.0,
+    },
 }
 
 # chi keys whose unset (None) value is left out of the canonical view, so the
@@ -133,6 +145,16 @@ class _RsiConfigManager(ConfigManager):
             fft = chi.get("fft_length") or DEFAULTS["chi"]["fft_length"]
             if isinstance(fft, int) and not isinstance(fft, bool) and fft > 0:
                 check_first_bin_fits(first_bin, fft // 2 + 1, where="[chi] first_bin")
+        strat = config.get("stratification") or {}
+        if strat:
+            from odas_tpw.rsi.pipeline import resolve_stratification_options
+
+            try:
+                resolve_stratification_options(
+                    strat.get("sort_resolution"), strat.get("significance")
+                )
+            except ValueError as exc:
+                raise ValueError(f"[stratification] {exc}") from None
         slow = (config.get("chi") or {}).get("fp07_slow_response")
         if slow is not None:
             from odas_tpw.chi.fp07_slow import parse_slow_response
@@ -246,6 +268,18 @@ chi:
                         #           first: "2021-06-29T18:00:00Z",
                         #           last: "2022-06-20T08:30:00Z"}
                         # Calibrated temperature only. See chi/fp07_slow.py
+
+stratification:         # rsi-tpw pipeline only: background N2/dTdz and K_T/Gamma/K_rho
+  sort_resolution: noise  # what the temperature sort orders: noise = a key
+                        # box-car averaged to the sensor's noise-limited
+                        # vertical resolution, so sensor noise is not sorted
+                        # into a gradient; sample = the raw samples (products
+                        # made before 2026-12)
+  significance: 3.0     # K_T and Gamma are NaN where |dTdz| < this x dTdz_se,
+                        # Gamma and K_rho where N2 < this x N2_se; 0 = no gate
+                        # (products made before 2026-12). Near the threshold
+                        # the surviving values are biased low: see
+                        # docs/mixing_efficiency.md
 """
 
 

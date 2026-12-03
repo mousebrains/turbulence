@@ -99,6 +99,83 @@ near-floor-$N^2$ artifact, or contaminated near-surface windows whose
 epsilon is itself spurious. The number of masked windows is reported via a
 warning.
 
+### What the significance gate does to a mean
+
+The gate tests a noisy estimate of the denominator, so it does not only remove
+windows: it selects them. Near the threshold a window passes when noise made
+its gradient read large, and a large gradient gives a small `K_T` and `K_rho`.
+The values that survive are therefore biased LOW. Without the gate the same
+windows give a mean that is heavy-tailed and HIGH, set by the few whose
+gradient read near zero. The gate trades the second for the first: a tighter
+distribution with a low bias near the threshold.
+
+Monte Carlo, 2,000 windows per row (linear profile, 2 mK of white noise at
+64 Hz, 1 m/s, 2-s windows, fixed salinity, default sort; the standard error of
+each gated mean is at most 0.01). Each ratio is the estimate over the truth,
+$K_T \propto (\partial T/\partial z)^{-2}$ and $K_\rho \propto 1/N^2$:
+
+| True $\lvert\partial T/\partial z\rvert$ / `dTdz_se` | `K_T` windows kept | kept: mean | kept: median | no gate: mean | no gate: median |
+|---:|---:|---:|---:|---:|---:|
+| 0 (mixed layer) | 0.3% | | | | |
+| 1.5 | 6% | 0.20 | 0.21 | 2.2 | 0.88 |
+| 2.4 | 29% | 0.49 | 0.49 | 2.2 | 0.99 |
+| 3.0 | 51% | 0.69 | 0.67 | 1.7 | 0.99 |
+| 3.4 | 64% | 0.80 | 0.77 | 1.5 | 1.00 |
+| 3.9 | 79% | 0.93 | 0.87 | 1.3 | 1.00 |
+| 4.2 | 86% | 0.99 | 0.92 | 1.3 | 1.00 |
+| 4.8 | 97% | 1.08 | 0.98 | 1.15 | 1.00 |
+| 6.3 | 100% | 1.07 | 0.99 | 1.08 | 0.99 |
+| 8.2 | 100% | 1.04 | 0.99 | 1.04 | 0.99 |
+| 12 | 100% | 1.02 | 1.00 | 1.02 | 1.00 |
+
+| True $N^2$ / `N2_se` | `K_rho` windows kept | kept: mean | kept: median | no gate: mean | no gate: median |
+|---:|---:|---:|---:|---:|---:|
+| 0 (mixed layer) | 0.3% | | | | |
+| 1.3 | 4% | 0.39 | 0.40 | 2.7 | 0.93 |
+| 2.1 | 21% | 0.63 | 0.63 | 2.1 | 0.98 |
+| 2.7 | 38% | 0.75 | 0.76 | 1.3 | 0.99 |
+| 3.0 | 48% | 0.82 | 0.81 | 1.4 | 1.00 |
+| 3.4 | 63% | 0.88 | 0.87 | 1.4 | 1.00 |
+| 3.6 | 72% | 0.93 | 0.92 | 1.1 | 1.01 |
+| 4.2 | 87% | 0.98 | 0.97 | 1.06 | 1.00 |
+| 5.5 | 99% | 1.02 | 0.99 | 1.03 | 0.99 |
+| 7.1 | 100% | 1.02 | 0.99 | 1.02 | 0.99 |
+| 10 | 100% | 1.01 | 1.00 | 1.01 | 1.00 |
+
+The "no gate" columns apply only the absolute floors (and no upper bound on
+the coefficient); their means are not stable numbers, a longer run moves them.
+Above about 5 standard errors the two agree, and the mean is high by the few
+percent that the convexity of $1/x^2$ gives any unbiased gradient.
+
+What follows for use:
+
+- A bin or cast mean of `K_T` or `K_rho` in weakly stratified water is a mean
+  over the windows that passed, not over the water. It is conditional on
+  passing, and where only part of a bin passes it is low by the table's
+  factor for those windows.
+- Report the retained fraction with any such mean. With
+  `binning.diagnostics: true` a depth-binned product carries `n_samples` (the
+  windows in the bin) and `K_T_n`, `K_rho_n`, `Gamma_n` (those with a finite
+  value), and `chiMean_n` and `dTdz_n` to separate the gate from windows that
+  had no chi or no gradient (checked on a binned chi product: `K_T_n` summed
+  to the 30 finite `K_T` of its 99 windows, `n_samples` to 99). Time-binned products have no such counts;
+  there, and for `rsi-tpw pipeline`, count the finite values in the per-profile
+  files (`np.isfinite(ds.K_T)` against `np.isfinite(ds.dTdz)`), or compare each
+  window's `abs(dTdz) / dTdz_se` and `N2 / N2_se` with the gate directly: both
+  are stored.
+- The median of the kept values is biased the same way; only the ungated
+  median is unbiased (0.88-1.00 in every row), which is an argument for
+  `significance: 0` with medians, and for the default with means.
+
+The standard errors themselves have a scope, given in the
+[configuration reference](perturb/configuration.md#what-the-standard-errors-cover):
+honest for white sensor noise, too small for red noise and for a window lying
+inside one overturn. They are NaN, and the gate then passes nothing, for an
+input with no measurable sample noise, such as a hotel temperature
+interpolated onto the instrument's grid
+([details](perturb/configuration.md#inputs-without-sample-noise)).
+
+
 `K_T` and `Gamma` carry their **own** upper ceilings for the same reason,
 gated per variable rather than wherever `K_rho` is masked (they blow up in
 different regimes): `K_T` above `K_T_max` (default $10$ m$^2$ s$^{-1}$; a weak

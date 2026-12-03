@@ -7,6 +7,58 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **Standard errors of the background stratification, and what they gate
+  (`N2_se`, `dTdz_se`; `stratification.sort_resolution`,
+  `stratification.significance`; issue #284).** Every stratification window
+  now reports one-sigma standard errors beside `N2` and `dTdz`, in the
+  profile, diss, chi, binned and combo products of perturb and in
+  `L4_chi_epsilon.nc` and the binned products of `rsi-tpw pipeline`:
+  `dTdz_se = s / sqrt(Sxx)` of the fitted line and `N2_se` the same for the
+  two half-means of the buoyancy variable, with `s` the residual scatter, not
+  less than the sensor noise measured in the data from second differences. In
+  binned and combo products each is the bin mean of the per-window errors, not
+  the error of the bin mean. Two new keys, in perturb's `stratification:`
+  block and, for `rsi-tpw pipeline`, in a new `stratification:` section of the
+  rsi-tpw config and as `--sort-resolution` / `--significance`
+  (`run_pipeline(sort_resolution=, significance=)`):
+  `sort_resolution` (`noise`, the default, or `sample`) and `significance`
+  (default 3; 0 = no gate). `sort_resolution: sample` with `significance: 0`
+  is what the code did before, and reproduces earlier `N2`, `dTdz`, `K_T`,
+  `Gamma` and `K_rho` bit for bit on both paths (the library functions perturb
+  calls: 7,560 arrays, 186,078 values, of a 540-case fuzz against main; `rsi-tpw pipeline`: 49 chi windows of
+  `tests/data/SN479_0006.p`). In perturb those two values also leave the
+  config part of the stage signature as it was; the defaults do not, so
+  earlier products are recomputed. New attributes: `sort_resolution` on `N2`,
+  `dTdz` and their errors where the gradient was temperature-sorted (not under
+  `sort: density` or `none`), `significance` on `K_T`, `Gamma` and `K_rho`,
+  and `se_void` where a standard error is NaN throughout (below). Scope of the
+  errors, from a Monte Carlo (400 windows per configuration): honest for white
+  sensor noise on a linear profile (z-score standard deviation 0.89-1.06 over
+  100 configurations), honest to too large on a staircase or on overturns
+  smaller than the window (0.24-1.08), too SMALL by 4.2-8.5x for AR(1) red
+  noise with phi = 0.9, and too small (z sd 3.6-26) for a window lying inside
+  one overturn. An FP07 `dTdz_se` is the mean of the per-probe errors, not
+  their quadrature sum over n: the probes share the water's misfit to a line.
+- **`processing.mixing.sample_independence`: no standard error from a series
+  that has no sample noise (issue #284).** The noise-resolved sort and the
+  standard errors read the sensor noise from sample-to-sample differences and
+  count each sample once. A slow channel interpolated onto a faster grid, a
+  low-passed, held or coarsely quantized one has neither property: 8x linear
+  interpolation of a 2 mK JAC_T reads 1e-15 K of noise and claims 8 times the
+  data. The stratification functions now return NaN standard errors for such
+  an input (temperature: both; a per-sample salinity: `N2_se`), which fail the
+  significance gate; the products carry the reason in `se_void`, each file
+  logs one WARNING, and perturb's run summary lists the files. This is what a
+  glider configuration meets: `ct.T_name: sci_water_temp` is a hotel CTD
+  record interpolated onto the MicroRider's 64 Hz grid, so with the default
+  `significance: 3` its `K_T`, `Gamma` and `K_rho` are NaN until
+  `significance: 0` is set (the ungated coefficients of earlier products) or,
+  for `K_T`, `dTdz_source: fp07`. On 465 VMP-250 casts the test refuses the
+  JAC_T in none, a slow FP07 channel in 8 of 930 and a fast one averaged to
+  64 Hz in 24 of 930, and every interpolated, pchip, held or 0.25-Nyquist
+  low-passed copy of the JAC_T in 29 of 29 files. It does not catch a
+  low-pass at 0.5 Nyquist or above (0.25 for ideal white noise), nor red
+  noise.
 - **`speed.em_scale`: a gain factor on the EM flowmeter speed (perturb,
   `speed.method: em`).** Speed = `em_scale * |U_EM|`, applied before the
   coverage and gap checks, interpolation, smoothing and the `speed_cutout`
@@ -366,6 +418,50 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   "Record framing".
 
 ### Changed
+- **The temperature sort no longer orders sensor noise, and `K_T`, `Gamma`
+  and `K_rho` need a gradient distinguishable from zero (issue #284).** A sort
+  turns white noise into a monotonic ramp: sorting the raw 64 Hz samples of a
+  2 mK JAC_T over a 2-s window inflated dT/dz, and N2 with it, by 1.11x at
+  1e-2 K/m and 1.73x at 3e-3 K/m at a fall speed of 0.67 m/s, and by 1.05x and
+  1.45x at 1.0 m/s (linear synthetic profile, 600 windows each). The sort now
+  orders a key box-car averaged over the smallest number of samples m at which
+  the trend's change reaches twice the noise of their mean,
+  m = ceil((2 sigma / (|trend| dz))^(2/3)), with sigma measured in the data,
+  and places the measured samples in that key's order. On 17 ARCTERX-2025
+  Interior casts (2,395 chi windows of 2 s) the raw-sample sort had put N2
+  1.50x the unsorted value where N2 is 1e-5 to 3e-5 s-2 (19% of windows) and
+  dT/dz 1.12-1.18x where it is 3e-3 to 1e-2 K/m (22%); the new sort gives
+  1.03 and 1.00-1.03, and `K_rho` and `K_T` in those classes were 0.72-0.81x
+  and 0.70-0.79x of what they are now. Above 1e-4 s-2 and 3e-2 K/m nothing
+  moves (under 0.5%). What is left is low, never high: where the box-car
+  approaches the Thorpe scale an overturn is only partly sorted out (0.88 of
+  the noise-free sorted gradient at 0.6 m/s, 2 s, 1e-2 K/m, 5 mK, with a
+  0.21-m box-car against a 0.33-m Thorpe scale; within 3% in 108 of 116
+  overturn configurations of a Monte Carlo, high in none). The 1e-4 K/m and
+  1e-9 s-2 floors are below the noise of a 2-s window's slope (2.9e-4 K/m) and
+  N2 (6e-6 s-2), so mixed layers had been given diffusivities made of noise;
+  the coefficients are now NaN where `|dTdz| < significance x dTdz_se`
+  (`K_T`, `Gamma`) or `N2 < significance x N2_se` (`Gamma`, `K_rho`). On the
+  same casts that removes 4% of the `K_T` windows (82% of the summed `K_T`),
+  27% of the `K_rho` windows (99% of the summed `K_rho`) and 18% of the
+  `Gamma` windows. The gate selects on a noisy denominator, so the values that
+  survive it are biased LOW near the threshold: at a true gradient of 3
+  standard errors 51% of `K_T` windows pass with a mean 0.69 of the truth
+  (`K_rho`: 48% and 0.82), under 10% low from about 4 standard errors up,
+  while the ungated mean is heavy-tailed and 1.3-2.2x HIGH there (2,000
+  windows per row; table in `docs/mixing_efficiency.md`). A bin mean in weakly
+  stratified water is a mean over the windows that passed: compare `K_T_n`
+  with `n_samples` (`binning.diagnostics: true`).
+- **`rsi-tpw pipeline` computes its background stratification from the
+  instrument's slow-rate samples (issue #284).** It used the slow temperature,
+  salinity and pressure as interpolated onto the 512 Hz grid, on which the new
+  sort is inert and a fitted line counts each slow sample 8 times. `N2`,
+  `dTdz` and the three coefficients now come from the slow samples themselves
+  (on `tests/data/SN479_0006.p`, a strongly stratified cast: `N2` 0.982-1.009
+  and `dTdz` 0.996-1.004 of the earlier values over 49 windows, every window
+  changed). `--sort-resolution sample` keeps the interpolated grid, to
+  reproduce an earlier product; that grid gives no standard errors, so it
+  needs `--significance 0`.
 - **`speed.method: pressure` on a glider is an error (perturb).** On a glider,
   \|dP/dt\| is the vertical rate, not the flow past the sensors, and it used
   to be accepted with a warning that only the worker logs showed. The RIOT 2026

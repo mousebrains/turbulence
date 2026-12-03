@@ -326,6 +326,8 @@ _PRESERVE_DATAVAR_ATTRS: frozenset[str] = frozenset(
         # stratification.significance on K_T/Gamma/K_rho (same first-file caveat).
         "sort_resolution",
         "significance",
+        # why a standard error is NaN throughout (processing.mixing.sample_independence)
+        "se_void",
     }
 )
 

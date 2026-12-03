@@ -187,8 +187,11 @@ TSORT_SNR = 2.0
 
 # What the temperature sort orders (issue #284 H3). A sort turns white sensor
 # noise into a monotonic ramp: sorting the raw 64 Hz samples of a JAC_T (2 mK
-# per sample) inflated dT/dz 1.10x at 1e-2 K/m and 1.78x at 3e-3 K/m on a 2-s
-# window. "noise" (the default since 2026-12) sorts on the temperature
+# per sample) on a 2-s window inflated dT/dz 1.11x at 1e-2 K/m and 1.73x at
+# 3e-3 K/m at a fall speed of 0.67 m/s, and 1.05x and 1.45x at 1.0 m/s (the
+# faster the profiler, the larger the temperature step per sample against the
+# same noise; linear synthetic profile, mean of 600 windows each, standard
+# error <= 0.013). "noise" (the default since 2026-12) sorts on the temperature
 # box-car averaged over the smallest number of samples m at which the trend's
 # change across them, |trend| * m * dz, reaches TSORT_RESOLVE_SNR times the
 # noise of their mean, sigma / sqrt(m):
@@ -197,12 +200,71 @@ TSORT_SNR = 2.0
 # trend from _trend. The measured samples are placed in that key's order, so
 # an overturn larger than m samples is still sorted out, and a smaller one --
 # which this sensor cannot tell from noise -- stays as measured. Fewer than two
-# such lengths in the window keep the measured order. m = 1 (a quiet sensor or
+# such lengths in the window keep the measured order (reached by windows of a
+# few samples, e.g. 9 samples of a 4 Hz record; at 129 samples the trend gate
+# of _trend has already kept the measured order). m = 1 (a quiet sensor or
 # a strong gradient) is the plain sample sort. "sample" always sorts the raw
 # samples, as products made before 2026-12 did.
+# What is left (Monte Carlo of sinusoidal overturns in a linear gradient with
+# white noise, 0.15-1 m/s, 1- to 4-s windows, 3e-4 to 3e-2 K/m, 0.5-5 mK,
+# 400 windows per configuration; the 116 configurations where >= 95% of windows
+# pass the 3-sigma gate): the median dT/dz is within 3% of the noise-free
+# sorted field in 108, never high, and low in 8. In 7 of those the sort did
+# not run (the trend is unresolved, or the window lies inside the overturn), so
+# the value is the measured-order one, as it was with the raw-sample sort
+# (0.77-0.95). In the other the box-car (22 samples, 0.21 m at 0.6 m/s) is
+# near the Thorpe scale (0.33 m; 1e-2 K/m, 5 mK): 0.88 +- 0.01, where the
+# raw-sample sort read 0.92 and the measured order 0.77. On the same 116 the
+# raw-sample sort is within 3% in 48 and high in 60 (up to 1.75x).
 SORT_RESOLUTIONS = ("noise", "sample")
 DEFAULT_SORT_RESOLUTION = "noise"
 TSORT_RESOLVE_SNR = 2.0
+
+# When a series carries no measurable sample-to-sample noise (see
+# sample_independence). The noise-resolved sort and the standard errors both
+# read the sensor noise from second differences and count every sample as an
+# independent draw. A slow channel interpolated onto a faster grid, or a
+# low-passed one, has neither property: its second differences are ~0 (8x
+# linear interpolation of a 2 mK JAC_T reads 1e-15 K), the sort key length is
+# 1, and a line fitted to k-times interpolated samples claims k times the data.
+# Three statistics of the finite samples in measured order:
+#   R     = sigma(second differences) / sigma(first differences), both
+#           MAD-based and scaled to a white noise's (sqrt(6), sqrt(2)): 1 for
+#           white noise, 0.82 for a random walk, -> 0 for a smooth series;
+#   rho   = lag-1 autocorrelation of the second differences: -2/3 for white
+#           noise, ~0 for a linear interpolation, > 0 for a low-pass;
+#   held  = fraction of first differences that are exactly zero.
+# A series is refused when held > SE_MAX_HELD, or when R < SE_MIN_NOISE_RATIO
+# and rho > SE_MAX_D2_RHO (small second differences that are not white noise
+# either: a quiet sensor on strong smooth structure has a small R but
+# rho = -0.62, its noise IS what the second differences hold, and it passes).
+# Measured on 29 VMP-250 .p files of one campaign (2026-12; each file's record
+# from its first to its last descending sample, one value per file, min-max):
+# JAC_T R 0.78-0.94, rho -0.66 to -0.64, held 0.10-0.12; the slow FP07 channels
+# R 0.50-0.82, rho -0.47 to -0.26; an FP07 box-car averaged to 64 Hz R
+# 0.46-0.75, rho -0.32 to -0.10; JAC_C R 0.95-1.02. The same JAC_T linearly
+# interpolated 8x, 2x, or from 1 Hz: R 0.000, rho 0.00; pchip from 1 Hz: R
+# 0.007-0.016, rho +0.98; a 2nd-order low-pass at 0.25 Nyquist: R 0.21-0.30,
+# rho +0.68 to +0.80; held two samples: held 0.55; rounded to 10 mK (five times
+# its noise): held 0.71. Verdicts on those files: every degraded copy above is
+# refused in 29 of 29, and JAC_T, JAC_C and their salinity in 0 of 29. Per
+# detected cast (465 casts of 11-245 s): JAC_T 0 of 465, a slow FP07 channel 8
+# of 930, an FP07 box-car averaged to 64 Hz 24 of 930 -- casts where the bead
+# resolves real structure at 64 Hz, so its samples are not independent draws
+# either. NOT caught: a low-pass at 0.5 Nyquist or above (R 0.48-0.56, inside
+# the FP07s' range; the errors are then low by up to ~sqrt(2)), or at 0.25
+# Nyquist of ideal white noise (R 0.39, 0 of 20 seeds; 0.2 and below 20 of 20:
+# the JAC_T's own response is what put its copy under the threshold), a 1.5x
+# resampling, and red noise that is rough at the sample scale (an AR(1) series
+# with phi = 0.9: R 0.83, rho -0.50). Refused though its errors are honest: a
+# sensor quantized at twice its noise in a mixed layer (held 0.53; z-score sd
+# 0.94). At five times its noise the errors are wrong by orders of magnitude.
+# A noise-free synthetic curve is refused too: it cannot be told from a pchip
+# record, and has no noise to measure (test fixtures need sensor noise).
+SE_MIN_NOISE_RATIO = 0.35
+SE_MAX_D2_RHO = -0.5
+SE_MAX_HELD = 0.5
+SE_MIN_SAMPLES = 64  # fewer finite second differences give no verdict
 
 
 class StratificationResult(NamedTuple):
@@ -220,6 +282,11 @@ class StratificationResult(NamedTuple):
     # the value is, and from window_stratification, which does not compute them.
     N2_se: np.ndarray
     dTdz_se: np.ndarray
+    # Why a standard error is NaN throughout (sample_independence), "" when it
+    # stands. N2's names the temperature and/or the salinity, dTdz's the
+    # temperature.
+    N2_se_note: str = ""
+    dTdz_se_note: str = ""
 
 
 class ProfileStratification(NamedTuple):
@@ -232,6 +299,8 @@ class ProfileStratification(NamedTuple):
     dTdz_rho: np.ndarray  # density-order dT/dz for sort_kappa (NaN when not voting)
     N2_se: np.ndarray  # one-sigma standard error of N2 [s^-2]
     dTdz_se: np.ndarray  # one-sigma standard error of dTdz [K/m]
+    N2_se_note: str = ""  # why N2_se is all NaN ("" when it stands)
+    dTdz_se_note: str = ""  # why dTdz_se is all NaN ("" when it stands)
 
 
 class MixingResult(NamedTuple):
@@ -435,7 +504,12 @@ def sorted_stratification(
     vertical resolution, so sensor noise is not ordered into a gradient;
     ``"sample"`` the raw samples, as before 2026-12. It does not touch the
     other sorts or the sort_kappa gradients. ``N2_se`` and ``dTdz_se`` are
-    one-sigma standard errors (:func:`_stable_window`).
+    one-sigma standard errors (:func:`_stable_window`). They are NaN
+    throughout, with the reason in ``N2_se_note`` / ``dTdz_se_note``, when *T*
+    (both) or a per-sample *S* (``N2_se``) carries no measurable
+    sample-to-sample noise
+    (:func:`sample_independence`): pass the sensor's own samples, never a
+    series interpolated onto a faster grid.
     """
     _check_sort(sort)
     _check_resolution(resolution)
@@ -516,8 +590,16 @@ def sorted_stratification(
             want_kappa=want_kappa, key=key, kappa_direction=trend_dir,
         )
 
+    # Standard errors count every sample as an independent draw: void them for
+    # an input that has no measurable sample noise (sample_independence).
+    n2_note, dtdz_note = _se_notes(T, S_arr)
+    if n2_note:
+        N2_se[:] = np.nan
+    if dtdz_note:
+        dTdz_se[:] = np.nan
     return StratificationResult(
-        N2=N2, dTdz=dTdz, dTdz_T=dTdz_T, dTdz_rho=dTdz_rho, N2_se=N2_se, dTdz_se=dTdz_se
+        N2=N2, dTdz=dTdz, dTdz_T=dTdz_T, dTdz_rho=dTdz_rho, N2_se=N2_se, dTdz_se=dTdz_se,
+        N2_se_note=n2_note, dTdz_se_note=dtdz_note,
     )
 
 
@@ -558,6 +640,75 @@ def _noise_sigma(x: np.ndarray) -> float:
         return float("nan")
     mad = float(np.median(np.abs(d2 - np.median(d2))))
     return float(1.4826 * mad / np.sqrt(6.0))
+
+
+def sample_independence(x: npt.ArrayLike) -> str | None:
+    """Why a series' samples cannot be counted as independent, or None.
+
+    None means the sample-to-sample noise is measurable (or the series is too
+    short, or too exactly a polynomial, to say): the noise-resolved sort and
+    the standard errors of :func:`_stable_window` apply. Otherwise a short
+    reason: the series is interpolated, low-passed, held, or quantized more
+    coarsely than its noise (the ``SE_*`` constants give the rule and what it
+    measured on real channels). The stratification functions then return NaN
+    standard errors, which fail :func:`mixing_coefficients`' significance
+    gate, and callers report the reason. N2 and dT/dz themselves are returned
+    as computed; under ``resolution="noise"`` their sort key then has length 1
+    (the plain sample sort), because no noise was measured to resolve.
+    """
+    v = np.asarray(x, dtype=np.float64).ravel()
+    d1 = np.diff(v)
+    d1 = d1[np.isfinite(d1)]
+    d2_all = v[2:] - 2.0 * v[1:-1] + v[:-2] if v.size >= 3 else np.empty(0)
+    d2 = d2_all[np.isfinite(d2_all)]
+    if d2.size < SE_MIN_SAMPLES:
+        return None
+    held = float(np.count_nonzero(d1 == 0.0)) / d1.size
+    if held > SE_MAX_HELD:
+        return (
+            f"{100 * held:.0f}% of its samples repeat the one before (held, constant, "
+            "or quantized more coarsely than its noise)"
+        )
+    s1 = float(np.median(np.abs(d1 - np.median(d1)))) / np.sqrt(2.0)
+    c2 = d2_all - np.median(d2)
+    s2 = float(np.median(np.abs(c2[np.isfinite(c2)]))) / np.sqrt(6.0)
+    if not s1 > 0.0:
+        return None
+    ratio = s2 / s1
+    if ratio >= SE_MIN_NOISE_RATIO:
+        return None
+    pair = np.isfinite(c2[1:]) & np.isfinite(c2[:-1])
+    a, b = c2[:-1][pair], c2[1:][pair]
+    den = 0.5 * (float(a @ a) + float(b @ b))
+    if a.size < SE_MIN_SAMPLES // 2 or not den > 0.0:
+        return None
+    rho = float(a @ b) / den
+    if rho <= SE_MAX_D2_RHO:
+        return None
+    return (
+        "no measurable sample-to-sample noise (interpolated or low-passed: second "
+        f"differences {ratio:.2f} of a white noise's against the first, lag-1 "
+        f"correlation {rho:+.2f} where white noise gives -0.67)"
+    )
+
+
+def _se_notes(T: np.ndarray, S_arr: np.ndarray | None) -> tuple[str, str]:
+    """``(N2_se note, dTdz_se note)`` for a stratification input (see above).
+
+    Each is empty when that standard error stands. A refused temperature
+    voids both; a refused per-sample salinity voids N2's only. A per-sample
+    salinity that is one value throughout is a fixed salinity, not a series
+    without noise, and is not judged.
+    """
+    t_why = sample_independence(T)
+    s_why = None
+    if S_arr is not None:
+        finite = S_arr[np.isfinite(S_arr)]
+        if finite.size and np.ptp(finite) > 0.0:
+            s_why = sample_independence(S_arr)
+    t_note = f"temperature: {t_why}" if t_why else ""
+    s_note = f"salinity: {s_why}" if s_why else ""
+    return "; ".join(x for x in (t_note, s_note) if x), t_note
 
 
 def _resolved_key(
@@ -670,8 +821,15 @@ def _line_se(z: np.ndarray, x: np.ndarray, sigma: float) -> tuple[float, float]:
     (n - 2 degrees of freedom), but not less than the sensor noise *sigma*. A
     sort can take noise out of the residuals (noise sorted along a weak trend
     lies on a smooth curve), so the residuals alone could understate the error
-    of a sorted profile; structure the line does not fit raises them above the
-    noise. NaN with fewer than three samples.
+    of a sorted profile. NaN with fewer than three samples.
+
+    ``s / sqrt(Sxx)`` is the standard error of the slope when the residuals are
+    independent draws about a line, and only then. Structure the line does not
+    fit raises *s*, which makes the error conservative where the structure is
+    resolved inside a strong gradient, but it does NOT make it honest in
+    general: correlated residuals carry fewer independent samples than n, and a
+    window lying inside one overturn fits a tight line to the wrong gradient.
+    :func:`_stable_window` gives the measured scope.
     """
     n = len(z)
     if n < 3:
@@ -723,10 +881,34 @@ def _stable_window(
     sqrt(1/n1 + 1/n2) / dz`` for the two half-means *dz* apart, with ``s_b`` the
     same for the buoyancy variable ``b = beta*SA - alpha*CT`` (alpha, beta at
     the window mean), whose measured noise carries the temperature's, the
-    conductivity's and their correlation. On a linear profile with white
-    sensor noise they are the Monte Carlo scatter (z-scores of unit standard
-    deviation); structure a line does not fit widens them. An error common to
-    the window (calibration, a salinity bias) is not in them.
+    conductivity's and their correlation. An error common to the window
+    (calibration, a salinity bias) is not in them.
+
+    Scope, from a Monte Carlo against the noise-free sorted field (2026-12;
+    0.15-1 m/s, 1- to 4-s windows of 64 Hz samples, 3e-4 to 3e-2 K/m, noise
+    0.5-5 mK, 400 windows per configuration; z = error / reported standard
+    error, whose standard deviation is 1 for an honest error):
+
+    - white noise on a linear profile: honest. z sd 0.89-1.06 for dT/dz and
+      0.90-1.08 for N² over 100 configurations;
+    - white noise on a staircase or on overturns smaller than the window:
+      honest to conservative (too large). 0.24-1.06 (staircase) and 0.47-1.08
+      (0.09 m Thorpe scale), the low end at 1e-2 K/m and above, where the
+      structure's misfit dwarfs the noise;
+    - red noise, AR(1) with phi = 0.9 and the same total variance: TOO SMALL,
+      by 4.2-8.5x on a linear profile (median 5.4x, 100 configurations).
+      Nothing here detects it (:func:`sample_independence` passes it), and
+      the sort's inflation mostly survives it too (1.18-1.55x where the
+      raw-sample sort read 1.25-1.67x, 22 configurations);
+    - a window lying inside one overturn (0.6-m windows in overturns of 1-m
+      wavelength): TOO SMALL, z sd 3.6-26 at 1e-3 K/m and above with 0.5 mK of
+      noise, and the same under ``resolution="sample"`` and ``sort="none"``.
+      The line fits the overturn's limb tightly; the background gradient is
+      not in the window to compare with.
+
+    So the standard errors are sensor-noise errors of the window's own line.
+    They are not the error of the window's gradient as an estimate of a
+    larger-scale background.
 
     The temperature order is keyed on CT formed with the window's median SA, so
     salinity noise cannot reorder it (dCT/dSA is about -0.01 to -0.03 K per
@@ -864,7 +1046,10 @@ def profile_stratification_full(
         Target pressures [dbar], the per-target N² [s^-2] and dT/dz [K/m vs
         depth], the temperature- and density-order dT/dz for
         :func:`sort_kappa` (NaN without a per-sample salinity), and the
-        standard errors of N² and dT/dz. All empty when the cast has too few
+        standard errors of N² and dT/dz (all NaN, with ``N2_se_note`` /
+        ``dTdz_se_note`` saying why, for an input without measurable sample
+        noise; see
+        :func:`sorted_stratification`). All empty when the cast has too few
         valid samples.
     """
     _check_sort(sort)
@@ -934,7 +1119,14 @@ def profile_stratification_full(
             key=key, kappa_direction=trend_dir,
         )
 
-    return ProfileStratification(target_P, N2, dTdz, dTdz_T, dTdz_rho, N2_se, dTdz_se)
+    n2_note, dtdz_note = _se_notes(T_arr, S_arr)  # see sorted_stratification
+    if n2_note:
+        N2_se[:] = np.nan
+    if dtdz_note:
+        dTdz_se[:] = np.nan
+    return ProfileStratification(
+        target_P, N2, dTdz, dTdz_T, dTdz_rho, N2_se, dTdz_se, n2_note, dtdz_note
+    )
 
 
 def _profile_targets(P_arr: np.ndarray, window: float, min_dp: float) -> np.ndarray:
@@ -1036,7 +1228,8 @@ def window_temperature_gradient(
     Returns dT/dz [K/m vs depth, positive down] per window; NaN where the window
     has fewer than *min_samples* finite samples or a pressure span below
     *min_dp*. *resolution* is as in :func:`sorted_stratification`. With
-    *return_se*, returns ``(dTdz, dTdz_se)``.
+    *return_se*, returns ``(dTdz, dTdz_se)``; the errors are all NaN when
+    :func:`sample_independence` refuses *T*.
     """
     _check_sort(sort, ("temperature", "none"))
     _check_resolution(resolution)
@@ -1068,6 +1261,8 @@ def window_temperature_gradient(
         dTdz[j], dTdz_se[j] = _gradient_window(
             P_arr[sel], zw, T_arr[sel], S_w, lat, lon, sort, direction, key
         )
+    if return_se and sample_independence(T_arr) is not None:
+        dTdz_se[:] = np.nan  # see sorted_stratification
     return (dTdz, dTdz_se) if return_se else dTdz
 
 
@@ -1091,7 +1286,8 @@ def profile_temperature_gradient(
     target pressures follow the same rule as the N² path but from this
     temperature's own finite samples, so the two grids can differ; callers
     interpolate each onto their own grid. With *return_se*, returns
-    ``(target_P, dTdz, dTdz_se)``.
+    ``(target_P, dTdz, dTdz_se)``; the errors are all NaN when
+    :func:`sample_independence` refuses *T*.
     """
     _check_sort(sort, ("temperature", "none"))
     _check_resolution(resolution)
@@ -1128,6 +1324,8 @@ def profile_temperature_gradient(
         dTdz[k], dTdz_se[k] = _gradient_window(
             P_arr[sel], zw, T_arr[sel], S_w, lat, lon, sort, direction, key
         )
+    if return_se and sample_independence(T_arr) is not None:
+        dTdz_se[:] = np.nan  # see sorted_stratification
     return (target_P, dTdz, dTdz_se) if return_se else (target_P, dTdz)
 
 

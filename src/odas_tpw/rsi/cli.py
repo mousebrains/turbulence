@@ -241,6 +241,11 @@ def _extract_cli_overrides(args: argparse.Namespace, section: str) -> dict[str, 
             "temperature": "temperature",
             "conductivity": "conductivity",
         }
+    elif section == "stratification":
+        mapping = {
+            "sort_resolution": "sort_resolution",
+            "significance": "significance",
+        }
     else:
         return {}
 
@@ -773,6 +778,16 @@ def _cmd_pipeline(args: argparse.Namespace) -> None:
     # Gather parameters from CLI/config
     eps_merged = _merge_for_section(args, "epsilon_pipeline")
     chi_merged = _merge_for_section(args, "chi_pipeline")
+    strat_merged = _merge_for_section(args, "stratification")
+    try:
+        from odas_tpw.rsi.pipeline import resolve_stratification_options
+
+        resolve_stratification_options(
+            strat_merged.get("sort_resolution"), strat_merged.get("significance")
+        )
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(2)
     if chi_merged.get("fp07_response"):
         print(
             "Error: rsi-tpw pipeline does not apply fp07_response (it computes chi on "
@@ -850,6 +865,10 @@ def _cmd_pipeline(args: argparse.Namespace) -> None:
         "fp07_model": chi_merged.get("fp07_model", "single_pole"),
         "spectrum_model": chi_merged.get("spectrum_model", "kraichnan"),
         "chi_first_bin": chi_merged.get("first_bin"),
+        # [stratification] / --sort-resolution / --significance: sample and 0
+        # reproduce the stratification and gate from before 2026-12.
+        "sort_resolution": strat_merged.get("sort_resolution"),
+        "significance": strat_merged.get("significance"),
     }
     # Remove None values (run_pipeline's own defaults apply: W_min resolves
     # per file from the vehicle direction, speed_method falls to "pressure")
@@ -1644,6 +1663,22 @@ def _add_pipeline_parser(subparsers: argparse._SubParsersAction) -> None:
         metavar="NAME",
         help="Conductivity channel for the measured practical salinity "
         "(default: auto = JAC_C when present)",
+    )
+    p.add_argument(
+        "--sort-resolution",
+        choices=["noise", "sample"],
+        default=None,
+        help="What the temperature sort of the background N2/dTdz orders: "
+        "'noise' = a key averaged to the sensor's noise-limited vertical "
+        "resolution (default), 'sample' = the raw samples (before 2026-12)",
+    )
+    p.add_argument(
+        "--significance",
+        type=float,
+        default=None,
+        metavar="K",
+        help="K_T/Gamma need |dTdz| >= K x dTdz_se and Gamma/K_rho N2 >= K x "
+        "N2_se (default: 3; 0 = no gate, as before 2026-12)",
     )
     p.set_defaults(func=_cmd_pipeline)
 

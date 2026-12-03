@@ -79,8 +79,9 @@ def _mc(g, sigma, n, *, win_s=2.0, W=1.0, L_T=0.0, seed=0, **kw):
 class TestSortDoesNotOrderNoise:
     @pytest.mark.parametrize(("g", "sigma"), [(3e-3, JAC_NOISE), (1e-2, JAC_NOISE), (1e-3, 5e-4)])
     def test_linear_profile_is_unbiased(self, g, sigma):
-        # The defect: sorting 2 mK of white noise gave dT/dz 1.78x at 3e-3 K/m
-        # and 1.10x at 1e-2 K/m (2-s window at 1 m/s).
+        # The defect: sorting 2 mK of white noise over a 2-s window gave dT/dz
+        # 1.45x at 3e-3 K/m and 1.05x at 1e-2 K/m at this 1 m/s (1.73x and
+        # 1.11x at 0.67 m/s).
         n2, dtdz = _mc(g, sigma, 300)
         assert abs(dtdz - 1.0) < 0.03, dtdz
         assert abs(n2 - 1.0) < 0.03, n2
@@ -114,9 +115,10 @@ class TestSortDoesNotOrderNoise:
         c = sorted_stratification(tau, hw, t, P, T, S=35.0, sort="none")
         assert abs(c.dTdz[0]) < 0.99 * abs(a.dTdz[0])
 
-    def test_unresolved_trend_keeps_the_measured_order(self):
-        # 1e-3 K/m across 2 m is 2 mK: the same as one sample's noise. The
-        # old sort still ran here whenever the 5-window trend passed its gate.
+    def test_trend_gate_keeps_the_measured_order(self):
+        # The gate of _trend, upstream of the sort key: at 1e-4 K/m the
+        # five-window trend is not resolved, the direction is 0 and no key is
+        # ever built. At 1e-3 K/m and 0.5 mK it passes and the sort runs.
         rng = np.random.default_rng(2)
         t, z, P, tau, hw = _grid()
         same = 0
@@ -132,6 +134,54 @@ class TestSortDoesNotOrderNoise:
             assert a2.dTdz[0] == pytest.approx(c2.dTdz[0], abs=1e-6)
             same += bool(np.isclose(a.dTdz[0], c.dTdz[0], rtol=0, atol=1e-6))
         assert same < 40  # at 1e-3 K/m and 0.5 mK the sort does run
+
+    def test_fewer_than_two_key_lengths_keep_the_measured_order(self):
+        # The `n // m < 2` branch of _resolved_key. At 129 samples per window
+        # the trend gate decides first; with a few samples per window (9 of a
+        # 4 Hz record) a trend that passes the gate can still need a key
+        # longer than half the window, and then nothing is sorted.
+        fs, win = 4.0, 2.0
+        n = int(29 * win * fs)
+        t = np.arange(n) / fs
+        z = 100.0 + t
+        P = gsw.p_from_z(-z, 0.0)
+        tau = (np.arange(25) + 2.5) * win
+        calls = []
+        orig = mixing._resolved_key
+
+        def spy(key_ext, where, c1, zw, direction):
+            out = orig(key_ext, where, c1, zw, direction)
+            sigma = mixing._noise_sigma(key_ext)
+            dz = float(np.ptp(zw)) / (len(zw) - 1)
+            m_raw = (mixing.TSORT_RESOLVE_SNR * sigma / (abs(c1) * dz)) ** (2.0 / 3.0)
+            short = False
+            if 1.0 < m_raw <= len(zw):
+                short = len(zw) // (int(np.ceil(m_raw)) | 1) < 2
+            i = round((float(np.mean(zw)) - 100.0) / win - 2.5)
+            calls.append((i, short, direction, out))
+            return out
+
+        rng = np.random.default_rng(3)
+        n_short = 0
+        for _ in range(8):
+            T = 15.0 - 1e-2 * (z - z[0]) + 8e-3 * rng.standard_normal(n)
+            calls.clear()
+            mixing._resolved_key = spy
+            try:
+                a = sorted_stratification(tau, win / 2, t, P, T, S=35.0)
+            finally:
+                mixing._resolved_key = orig
+            c = sorted_stratification(tau, win / 2, t, P, T, S=35.0, sort="none")
+            assert len(calls) >= 20  # windows whose trend gate passed
+            for i, short, direction, (d_out, key) in calls:
+                assert direction != 0  # the trend gate had passed
+                if short:
+                    n_short += 1
+                    assert d_out == 0 and key is None
+                    # ...so the window is as measured (the two differ only in
+                    # the salinity CT is formed with).
+                    assert a.dTdz[i] == pytest.approx(c.dTdz[i], abs=1e-6)
+        assert n_short > 20, n_short  # the branch is reached, not skipped
 
     @pytest.mark.parametrize("sort", ["none", "density"])
     def test_other_sorts_do_not_depend_on_the_resolution(self, sort):
@@ -371,3 +421,165 @@ class TestSignificanceGate:
     def test_bad_significance_is_rejected(self, k):
         with pytest.raises(ValueError, match="significance"):
             mixing_coefficients([1e-8], [1e-7], [1e-4], [1e-2], significance=k)
+
+
+def _white(n=6000, g=1e-2, sigma=JAC_NOISE, seed=0, W=0.7):
+    """A 64 Hz record of white sensor noise on a linear gradient."""
+    rng = np.random.default_rng(seed)
+    t = np.arange(n) / FS
+    z = 100.0 + W * t
+    return t, z, gsw.p_from_z(-z, 0.0), 15.0 - g * (z - z[0]) + sigma * rng.standard_normal(n)
+
+
+class TestSampleIndependence:
+    """A series with no sample noise gets no standard error (#284 review)."""
+
+    def test_real_sensor_noise_is_accepted(self):
+        _, _, _, T = _white()
+        assert mixing.sample_independence(T) is None
+        # A JAC_T is quantized at ~0.85 mK, under half its noise.
+        assert mixing.sample_independence(np.round(T / 0.85e-3) * 0.85e-3) is None
+        # A random walk (a quiet sensor in rough water) is not refused.
+        rng = np.random.default_rng(1)
+        assert mixing.sample_independence(np.cumsum(1e-3 * rng.standard_normal(6000))) is None
+
+    def test_quiet_sensor_on_strong_smooth_structure_is_accepted(self):
+        # Small second differences against the first, but they ARE white
+        # noise (lag-1 correlation near -2/3): the noise is what was measured.
+        rng = np.random.default_rng(2)
+        z = np.arange(6000) * 0.0105
+        T = 1e-2 * z + 0.05 * np.sin(z / 0.3) + 1e-4 * rng.standard_normal(z.size)
+        assert mixing.sample_independence(T) is None
+
+    def test_short_and_exactly_linear_series_get_no_verdict(self):
+        assert mixing.sample_independence(np.arange(6000.0)) is None  # no scatter at all
+        _, _, _, T = _white(n=40)
+        x = np.interp(np.arange(0, 39, 0.125), np.arange(40), T)[:60]
+        assert mixing.sample_independence(x) is None  # under 64 second differences
+
+    def test_a_noise_free_curve_is_refused(self):
+        # It cannot be told from a pchip-interpolated record, and it has no
+        # sample noise to measure either. Only synthetic data is like this.
+        depth = -gsw.z_from_p(10.0 + 0.7 * np.arange(4000) / FS, 0.0)
+        assert mixing.sample_independence(20.0 - 0.05 * depth - 1e-4 * depth**2) is not None
+
+    @pytest.mark.parametrize("kind", [
+        "linear 8x", "linear 2x", "linear from 1 Hz", "pchip from 0.5 Hz", "low-pass",
+        "held", "coarse", "constant",
+    ])
+    def test_series_without_sample_noise_are_refused(self, kind):
+        from scipy.interpolate import PchipInterpolator
+        from scipy.signal import butter, filtfilt
+
+        t, _, _, T = _white()
+        if kind == "linear 8x":
+            x = np.interp(np.arange(8 * len(t) - 7) / (8 * FS), t, T)
+        elif kind == "linear 2x":
+            x = np.interp(t, t[::2], T[::2])
+        elif kind == "linear from 1 Hz":
+            x = np.interp(t, t[::64], T[::64])
+        elif kind == "pchip from 0.5 Hz":
+            x = PchipInterpolator(t[::128], T[::128])(t[:-128])
+        elif kind == "low-pass":
+            x = filtfilt(*butter(2, 0.15), T)
+        elif kind == "held":
+            x = np.repeat(T[::2], 2)
+        elif kind == "coarse":
+            x = np.round(T, 2)  # 10 mK steps under 2 mK of noise
+        else:
+            x = np.full(len(t), 12.0)
+        why = mixing.sample_independence(x)
+        assert why is not None
+        assert ("repeat" in why) == (kind in ("held", "coarse", "constant")), why
+
+    def test_gaps_do_not_change_the_verdict(self):
+        t, _, _, T = _white()
+        x = np.interp(np.arange(8 * len(t) - 7) / (8 * FS), t, T)
+        x[::97] = np.nan
+        T = T.copy()
+        T[::97] = np.nan
+        assert mixing.sample_independence(x) is not None
+        assert mixing.sample_independence(T) is None
+
+
+class TestInterpolatedInputHasNoStandardError:
+    """The rsi-tpw pipeline defect: slow T and P interpolated onto the fast grid."""
+
+    def _both(self, g=3e-3, seed=5, **kw):
+        t, _, P, T = _white(n=int(29 * 2 * FS), g=g, seed=seed, W=0.667)
+        tf = np.arange(8 * len(t) - 7) / (8 * FS)
+        tau = (np.arange(25) + 2.5) * 2.0
+        slow = sorted_stratification(tau, 1.0, t, P, T, S=35.0, **kw)
+        fast = sorted_stratification(
+            tau, 1.0, tf, np.interp(tf, t, P), np.interp(tf, t, T), S=35.0, **kw
+        )
+        return slow, fast
+
+    def test_standard_errors_are_void_and_say_why(self):
+        slow, fast = self._both()
+        assert np.isfinite(slow.dTdz_se).all() and np.isfinite(slow.N2_se).all()
+        assert slow.N2_se_note == "" and slow.dTdz_se_note == ""
+        # Before: finite, and 1/sqrt(8) of the slow grid's.
+        assert not np.isfinite(fast.dTdz_se).any()
+        assert not np.isfinite(fast.N2_se).any()
+        assert fast.dTdz_se_note.startswith("temperature: ")
+        assert fast.N2_se_note == fast.dTdz_se_note
+        # The gradients themselves are returned as computed.
+        assert np.isfinite(fast.dTdz).all() and np.isfinite(fast.N2).all()
+
+    def test_the_gate_passes_nothing_without_a_standard_error(self):
+        _, fast = self._both()
+        eps, chi = np.full(25, 1e-9), np.full(25, 1e-8)
+        kw = {"N2_se": fast.N2_se, "dTdz_se": fast.dTdz_se}
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            m = mixing_coefficients(eps, chi, fast.N2, fast.dTdz, **kw)
+            off = mixing_coefficients(eps, chi, fast.N2, fast.dTdz, significance=0, **kw)
+        for name in ("K_T", "Gamma", "K_rho"):
+            assert not np.isfinite(getattr(m, name)).any(), name
+        assert np.isfinite(off.K_T).all() and np.isfinite(off.K_rho).all()
+
+    def test_the_noise_sort_is_inert_on_the_interpolated_grid(self):
+        # Why the input matters and the label alone is not enough: on the
+        # interpolated grid "noise" IS the raw-sample sort (and inflates a
+        # 3e-3 K/m gradient), while on the slow grid it is not.
+        slow, fast = self._both()
+        slow_s, fast_s = self._both(resolution="sample")
+        np.testing.assert_array_equal(fast.dTdz, fast_s.dTdz)
+        assert not np.array_equal(slow.dTdz, slow_s.dTdz)
+        assert np.median(fast.dTdz / -3e-3) > 1.3
+        assert abs(np.median(slow.dTdz / -3e-3) - 1.0) < 0.1
+
+    def test_twins(self):
+        t, _, P, T = _white(n=int(29 * 2 * FS), g=3e-3, W=0.667)
+        tf = np.arange(8 * len(t) - 7) / (8 * FS)
+        Pf, Tf = np.interp(tf, t, P), np.interp(tf, t, T)
+        tau = (np.arange(25) + 2.5) * 2.0
+        res = profile_stratification_full(Pf, Tf, S=35.0)
+        assert not np.isfinite(res.dTdz_se).any() and not np.isfinite(res.N2_se).any()
+        assert res.dTdz_se_note and np.isfinite(res.dTdz).any()
+        ok = profile_stratification_full(P, T, S=35.0)
+        assert ok.dTdz_se_note == "" and np.isfinite(ok.dTdz_se).any()
+        d, se = window_temperature_gradient(tau, 1.0, tf, Pf, Tf, return_se=True)
+        assert np.isfinite(d).all() and not np.isfinite(se).any()
+        d, se = window_temperature_gradient(tau, 1.0, t, P, T, return_se=True)
+        assert np.isfinite(se).all()
+        _, d, se = profile_temperature_gradient(Pf, Tf, return_se=True)
+        assert np.isfinite(d).any() and not np.isfinite(se).any()
+        _, d, se = profile_temperature_gradient(P, T, return_se=True)
+        assert np.isfinite(se).any()
+
+    def test_an_interpolated_salinity_voids_only_n2(self):
+        t, z, P, T = _white(n=int(29 * 2 * FS), g=3e-3, W=0.667)
+        rng = np.random.default_rng(9)
+        S = 35.0 + 1e-2 * (z - z[0]) + 3e-3 * rng.standard_normal(len(t))
+        tau = (np.arange(25) + 2.5) * 2.0
+        real = sorted_stratification(tau, 1.0, t, P, T, S=S)
+        assert real.N2_se_note == "" and np.isfinite(real.N2_se).all()
+        hotel = sorted_stratification(tau, 1.0, t, P, T, S=np.interp(t, t[::128], S[::128]))
+        assert hotel.N2_se_note.startswith("salinity: ")
+        assert not np.isfinite(hotel.N2_se).any()
+        assert hotel.dTdz_se_note == "" and np.isfinite(hotel.dTdz_se).all()
+        # A per-sample salinity of one value is a fixed salinity, not a series.
+        fixed = sorted_stratification(tau, 1.0, t, P, T, S=np.full(len(t), 34.5))
+        assert fixed.N2_se_note == "" and np.isfinite(fixed.N2_se).all()

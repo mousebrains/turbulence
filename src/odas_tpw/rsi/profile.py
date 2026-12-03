@@ -529,6 +529,8 @@ def _channel_attrs(
         attrs["stratification"] = info["stratification"]
     if info.get("sort_resolution"):
         attrs["sort_resolution"] = info["sort_resolution"]
+    if info.get("se_void"):
+        attrs["se_void"] = info["se_void"]
     # Hotel merge gap limit [s] (perturb hotel.max_gap), so downstream
     # interp-fills of a merged channel can honour the same gate.
     if info.get("hotel_max_gap") is not None:

@@ -538,8 +538,14 @@ class TestProcessFileEndToEnd:
                 assert ok.sum() > 10, stage
                 se = ds["dTdz_se"].values
                 assert np.all(se[ok] > 0), stage
-                # The FP07s' own error (two probes averaged), not the JAC_T's.
-                assert np.nanmedian(se[ok] / ct["dTdz_se"].values[ok]) < 1.0, stage
+                # The FP07s' own error, not the JAC_T's...
+                assert not np.array_equal(se[ok], ct["dTdz_se"].values[ok]), stage
+                # ...and on this strongly stratified cast it is the water's misfit
+                # to a line, which both probes and the JAC_T share: the mean of
+                # two probes does not average it down. The independent-probes
+                # form read 0.72-0.73 of the JAC_T's here.
+                ratio = np.nanmedian(se[ok] / ct["dTdz_se"].values[ok])
+                assert 0.9 < ratio < 1.15, (stage, ratio)
                 # N2 stays on the CT pair, and so does its error.
                 np.testing.assert_array_equal(ds["N2_se"].values, ct["N2_se"].values)
 
@@ -563,3 +569,222 @@ class TestFastChannelRails:
             diag=diag,
         )
         np.testing.assert_allclose(dTdz, -0.07, rtol=0.01)
+
+
+def _noisy_nc(path, *, ct="own", fp07="own", seconds=60):
+    """A profile with real sensor noise; ``"hotel"`` = a 0.5 Hz record interpolated to 64 Hz."""
+    rng = np.random.default_rng(11)
+    n = 64 * seconds
+    t = np.arange(n) / 64.0
+    P = 100.0 + 0.7 * t
+    z = -gsw.z_from_p(P, 0.0)
+    T0 = 18.0 - 0.02 * (z - z[0])
+    S = 36.0 - 0.0037 * (z - z[0])
+
+    def hotel(x):
+        return np.interp(t, t[::128], x[::128])
+
+    T = T0 + 2e-3 * rng.standard_normal(n)
+    C = gsw.C_from_SP(S, T0, P) + 5.5e-3 * rng.standard_normal(n)
+    data = {
+        "t_slow": ("time_slow", t),
+        "P": ("time_slow", P),
+        "JAC_T": ("time_slow", hotel(T) if ct == "hotel" else T),
+        "JAC_C": ("time_slow", C),
+    }
+    for i, name in enumerate(("T1", "T2")):
+        x = T0 + 3.1 + 0.6 * i + 1e-4 * rng.standard_normal(n)
+        data[name] = xr.Variable(
+            "time_slow", hotel(x) if fp07 == "hotel" else x, attrs={"sensor_type": "therm"}
+        )
+    xr.Dataset(data, attrs={"fs_fast": 512.0, "fs_slow": 64.0}).to_netcdf(path)
+
+
+class TestNoSampleNoise:
+    """A channel interpolated onto the slow grid gets no standard error (#284 review)."""
+
+    WIN = np.arange(6.0, 55.0, 2.0)
+
+    def _run(self, tmp_path, **kw):
+        from odas_tpw.perturb.pipeline import _window_se_specs, _window_strat_extra
+
+        nc_kw = {k: kw.pop(k) for k in ("ct", "fp07") if k in kw}
+        prof = tmp_path / "p.nc"
+        _noisy_nc(prof, **nc_kw)
+        diag: dict = {}
+        out = _window_stratification_for_profile(
+            prof, self.WIN, 1.0, "JAC_T", "JAC_C", "p.nc", diag=diag, **kw
+        )
+        sort = kw.get("sort", "temperature")
+        return out, diag, _window_strat_extra(diag, sort), _window_se_specs(diag, sort)
+
+    def test_the_instruments_own_channels_keep_their_errors(self, tmp_path, caplog):
+        from odas_tpw.perturb.pipeline import _StratNotices, _window_strat_notice
+
+        with caplog.at_level(logging.WARNING):
+            (_, dTdz, _), diag, (n2x, dx), specs = self._run(tmp_path)
+            rec = _window_strat_notice(diag, "f.p", "temperature", _StratNotices())
+        assert diag["N2_se_void"] == "" and diag["dTdz_se_void"] == ""
+        assert np.isfinite(diag["dTdz_se"]).all() and np.isfinite(diag["N2_se"]).all()
+        assert "se_void" not in n2x and "se_void" not in dx
+        assert "se_void" not in specs["dTdz_se"][1]
+        assert not (rec or {}).get("se_void")
+        assert "NaN" not in caplog.text
+        np.testing.assert_allclose(np.median(dTdz), -0.02, rtol=0.05)
+
+    def test_interpolated_ct_temperature_has_none(self, tmp_path):
+        # Before: finite standard errors, a fraction of the honest ones, under
+        # a `sort_resolution: noise` label for a sort that had nothing to resolve.
+        (N2, dTdz, _), diag, (n2x, dx), specs = self._run(tmp_path, ct="hotel")
+        assert np.isfinite(dTdz).all() and np.isfinite(N2).all()
+        assert not np.isfinite(diag["dTdz_se"]).any()
+        assert not np.isfinite(diag["N2_se"]).any()
+        assert diag["dTdz_se_void"].startswith("temperature: no measurable")
+        assert diag["N2_se_void"] == diag["dTdz_se_void"]
+        for extra in (n2x, dx):
+            assert extra["se_void"] == diag["dTdz_se_void"]
+        for name in ("N2_se", "dTdz_se"):
+            assert specs[name][1]["se_void"] == diag["dTdz_se_void"]
+
+    def test_fp07_gradient_keeps_its_own_error_beside_a_hotel_ct(self, tmp_path):
+        _, diag, (n2x, dx), _ = self._run(tmp_path, ct="hotel", dTdz_source="fp07")
+        assert np.isfinite(diag["dTdz_se"]).all()
+        assert diag["dTdz_se_void"] == "" and "se_void" not in dx
+        assert n2x["se_void"].startswith("temperature: ")
+        assert not np.isfinite(diag["N2_se"]).any()
+
+    def test_interpolated_fp07_has_none(self, tmp_path):
+        _, diag, (n2x, dx), _ = self._run(tmp_path, fp07="hotel", dTdz_source="fp07")
+        assert not np.isfinite(diag["dTdz_se"]).any()
+        assert "T1: " in dx["se_void"] and "T2: " in dx["se_void"]
+        assert "se_void" not in n2x and np.isfinite(diag["N2_se"]).all()
+
+    def test_one_warning_per_file_and_a_run_notice(self, tmp_path, caplog):
+        from odas_tpw.perturb.pipeline import _StratNotices, _window_strat_notice
+
+        _, diag, _, _ = self._run(tmp_path, ct="hotel")
+        notices = _StratNotices()
+        with caplog.at_level(logging.WARNING):
+            recs = [_window_strat_notice(diag, "f.p", "temperature", notices) for _ in range(6)]
+        hits = [r for r in caplog.records if "N2_se and dTdz_se are NaN" in r.getMessage()]
+        assert len(hits) == 1
+        assert "significance > 0" in hits[0].getMessage()
+        assert all(r["se_void"].startswith("N2_se and dTdz_se are NaN") for r in recs)
+        lines = _stratification_notices(
+            {"f.p": {"windows": recs}, "g.p": {"windows": []}}
+        )
+        text = "\n".join(lines)
+        assert "1 file(s)" in text and "Files: f.p" in text
+        assert "significance > 0" in text
+
+    def test_profile_product(self, caplog):
+        from odas_tpw.perturb.pipeline import _inject_slow_stratification
+
+        pf, n = TestProfileProduct()._pf()
+        rng = np.random.default_rng(4)
+        t = pf.t_slow
+        T = pf.channels["JAC_T"] + 2e-3 * rng.standard_normal(n)
+        pf.channels["JAC_T"] = T
+        out = _inject_slow_stratification(pf, [(0, n - 1)], {"window": 2.0}, {}, "f.p")
+        assert "se_void" not in out
+        assert "se_void" not in pf.channel_info["dTdz_se"]
+        assert np.isfinite(pf.channels["dTdz_se"]).any()
+        pf.channels["JAC_T"] = np.interp(t, t[::128], T[::128])
+        with caplog.at_level(logging.WARNING):
+            out = _inject_slow_stratification(pf, [(0, n - 1)], {"window": 2.0}, {}, "f.p")
+        assert out["se_void"].startswith("N2_se and dTdz_se are NaN (temperature: ")
+        for name in ("N2", "dTdz", "N2_se", "dTdz_se"):
+            assert pf.channel_info[name]["se_void"].startswith("temperature: "), name
+        assert not np.isfinite(pf.channels["dTdz_se"]).any()
+        assert not np.isfinite(pf.channels["N2_se"]).any()
+        assert np.isfinite(pf.channels["dTdz"]).any()
+        assert caplog.text.count("N2_se and dTdz_se are NaN") == 1
+
+
+class TestSortResolutionLabel:
+    """`sort_resolution` is stamped only where a temperature sort ran."""
+
+    WIN = np.array([4.0, 8.0, 12.0, 16.0])
+
+    @pytest.mark.parametrize(("sort", "source", "on_n2", "on_dtdz"), [
+        ("temperature", "ct", True, True),
+        ("density", "ct", False, False),
+        ("none", "ct", False, False),
+        ("density", "fp07", False, True),  # an FP07 gradient is temperature-sorted
+        ("none", "fp07", False, False),
+    ])
+    def test_window_products(self, tmp_path, sort, source, on_n2, on_dtdz):
+        from odas_tpw.perturb.pipeline import _window_se_specs, _window_strat_attrs
+
+        prof = tmp_path / "p.nc"
+        _profile_nc(prof)
+        diag: dict = {}
+        _, _, note = _window_stratification_for_profile(
+            prof, self.WIN, 2.0, "JAC_T", "JAC_C", "p.nc",
+            sort=sort, dTdz_source=source, diag=diag,
+        )
+        n2_attrs, dtdz_attrs = _window_strat_attrs(diag, sort, "dissipation", note)
+        specs = _window_se_specs(diag, sort)
+        assert ("sort_resolution" in n2_attrs) == on_n2
+        assert ("sort_resolution" in specs["N2_se"][1]) == on_n2
+        assert ("sort_resolution" in dtdz_attrs) == on_dtdz
+        assert ("sort_resolution" in specs["dTdz_se"][1]) == on_dtdz
+        if not on_n2:
+            assert "sort_resolution" not in n2_attrs.get("comment", "")
+
+    @pytest.mark.parametrize("sort", ["density", "none"])
+    def test_profile_product(self, sort):
+        from odas_tpw.perturb.pipeline import _inject_slow_stratification
+
+        pf, n = TestProfileProduct()._pf()
+        _inject_slow_stratification(pf, [(0, n - 1)], {"window": 2.0, "sort": sort}, {}, "f.p")
+        for name in ("N2", "dTdz", "N2_se", "dTdz_se"):
+            assert "sort_resolution" not in pf.channel_info[name], name
+        _inject_slow_stratification(pf, [(0, n - 1)], {"window": 2.0}, {}, "f.p")
+        for name in ("N2", "dTdz", "N2_se", "dTdz_se"):
+            assert pf.channel_info[name]["sort_resolution"] == "noise", name
+
+
+class TestMeanSe:
+    """The FP07 dTdz_se: probes share the water, so their errors do not average down."""
+
+    def test_is_the_mean_of_the_probes(self):
+        from odas_tpw.perturb.pipeline import _mean_se
+
+        se = _mean_se([[1.0, 2.0, np.nan, np.nan], [3.0, np.nan, 5.0, np.nan]])
+        np.testing.assert_array_equal(se, [2.0, 2.0, 5.0, np.nan])
+        # The independent-probes form gave sqrt(1 + 9) / 2 = 1.58 in column 0.
+        assert se[0] > np.hypot(1.0, 3.0) / 2
+
+    @pytest.mark.parametrize(("shared", "own", "lo", "hi"), [
+        (1e-3, 2e-5, 0.85, 1.15),  # the water's misfit dominates: honest
+        (0.0, 1e-3, 0.60, 0.82),  # sensor noise alone: conservative by sqrt(2)
+    ])
+    def test_z_scores(self, shared, own, lo, hi):
+        from odas_tpw.perturb.pipeline import _mean_se
+        from odas_tpw.processing.mixing import window_temperature_gradient
+
+        rng = np.random.default_rng(8)
+        n = 64 * 60
+        t = np.arange(n) / 64.0
+        P = 100.0 + 0.7 * t
+        tau = np.arange(6.0, 55.0, 2.0)
+        z, z_old = [], []
+        for _ in range(40):
+            water = 18.0 - 0.02 * 0.7 * t + shared * rng.standard_normal(n)
+            d, se = zip(*(
+                window_temperature_gradient(
+                    tau, 1.0, t, P, water + own * rng.standard_normal(n),
+                    sort="none", return_se=True,
+                )
+                for _ in range(2)
+            ), strict=True)
+            mean = np.nanmean(d, axis=0)
+            truth = np.median(mean)  # the estimate is unbiased; CT vs T scales it
+            z.append((mean - truth) / _mean_se(se))
+            z_old.append((mean - truth) / (np.sqrt(np.nansum(np.square(se), axis=0)) / 2))
+        sd, sd_old = np.std(np.concatenate(z)), np.std(np.concatenate(z_old))
+        assert lo < sd < hi, sd
+        assert sd_old == pytest.approx(np.sqrt(2.0) * sd, rel=0.05)
+        if shared:
+            assert sd_old > 1.25  # what the independent-probes form claimed
