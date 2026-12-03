@@ -901,21 +901,27 @@ def _adjust_profile_bounds(
                         # signature (#284 M18). With the edge-normalized mean
                         # below, the peak ratio and the trim depth are nearly
                         # window-independent from 2 to 10 m on 18-230 m casts
-                        # (docs/top_trim_and_validation.md section 2). The
-                        # warning is kept as it was: its 30% rule has not been
-                        # re-derived with the corrected mean.
+                        # (docs/top_trim_and_validation.md section 2). So the
+                        # warning states only what is known: the ratio, and
+                        # that the trim's sensitivity to the window at that
+                        # ratio has not been re-measured with the corrected
+                        # mean. It no longer says the window "absorbs the
+                        # wash" or advises shortening it: no remaining
+                        # evidence supports either, and the 30% threshold
+                        # itself has not been re-derived.
                         span_m = float(np.nanmax(P_seg_slow) - np.nanmin(P_seg_slow))
                         if span_m > 0 and smooth_m > 0.3 * span_m and not warned_smooth_span:
                             warned_smooth_span = True
                             logger.warning(
                                 "%s: top_trim residual_smooth_m=%.1f m is %.0f%% of a "
-                                "%.1f m cast; the window absorbs the wash and the "
-                                "detector will under-trim. Shorten it to ~%.1f m.",
+                                "%.1f m cast (more than 30%%). How the trim depth "
+                                "depends on the window length at that ratio has not "
+                                "been re-measured with the edge-normalized moving "
+                                "mean (#284 M18).",
                                 file_label,
                                 smooth_m,
                                 100.0 * smooth_m / span_m,
                                 span_m,
-                                max(0.5, 0.1 * span_m),
                             )
                         w_in = w[(P_seg_slow > 5.0) & (w > 0.05)]
                         fall = float(np.median(w_in)) if w_in.size else 0.75

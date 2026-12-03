@@ -80,7 +80,10 @@ high-passed residual about a smooth descent settles to a flat background.
 > a `1/window` signature. A synthetic cast with **no wash at all** was trimmed
 > at 4.0 dbar at the 6 m default; it is now left at `min_depth`. The mean is
 > now normalized by the samples actually inside the window
-> (`top_trim.edge_normalized_mean`).
+> (`top_trim.edge_normalized_mean`). That is exact for a constant fall rate,
+> not for a trend: where the fall rate has a slope `s` per sample, the
+> one-sided window at an end leaves a residual of up to `s·k/4` (`k` samples
+> in the window), which belongs to the cast's own trend.
 
 Earlier versions of this page gave a table of peak residual ratio against
 window (10.5× → 2.6× on 2019 Pelican, 5.7× → 1.0× on 2022 Point Sur, 3.6× →
@@ -124,7 +127,11 @@ What the corrected column says:
   with no trend (4.5 / 5.0 / 5.0 / 4.5 and 8.0 / 7.5 / 8.5 / 8.0).
 - **The 10%-of-cast-span rule has no remaining evidence** in these data. The
   caller still warns when the window exceeds 30% of the cast; that threshold
-  was set from the old table and has not been re-derived. Windows up to 40–55%
+  was set from the old table and has not been re-derived, so the warning now
+  states the ratio and that the trim's sensitivity to the window there has not
+  been re-measured, without the old "absorbs the wash ... shorten it" (the 27
+  SUNRISE example configs keep their tuned `residual_smooth_m` values, with a
+  comment saying the same). Windows up to 40–55%
   of the span (10 m on the SUNRISE casts) trimmed the same as 4 m here.
 
 Cast by cast, replacing the smoother at the 6 m default moves the residual

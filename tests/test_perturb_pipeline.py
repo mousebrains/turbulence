@@ -2804,10 +2804,11 @@ class TestAdjustProfileBounds:
     def test_residual_window_too_long_for_cast_warns(self, caplog):
         """A residual window that is a large fraction of the cast is flagged.
 
-        The warning is kept as it was. Its evidence (SUNRISE: "peak residual
-        ratio from 6.1x to 2.3x") was measured with the zero-padded moving
-        mean and mostly carries that artifact (#284 M18); the 30% rule has not
-        been re-derived with the corrected mean.
+        It says what is known and no more: the evidence for "the window
+        absorbs the wash" (SUNRISE: "peak residual ratio from 6.1x to 2.3x")
+        was measured with the zero-padded moving mean and mostly carries that
+        artifact (#284 M18), so the warning names no mechanism and gives no
+        advice to shorten the window.
         """
         from odas_tpw.perturb.pipeline import _adjust_profile_bounds
 
@@ -2820,8 +2821,12 @@ class TestAdjustProfileBounds:
         }
         with caplog.at_level("WARNING", logger="odas_tpw.perturb.pipeline"):
             _adjust_profile_bounds([(0, n_slow - 1)], pf, cfg, {"enable": False}, "short.p")
-        assert "residual_smooth_m" in caplog.text
-        assert "under-trim" in caplog.text
+        (record,) = [r for r in caplog.records if "residual_smooth_m" in r.getMessage()]
+        text = record.getMessage()
+        assert "residual_smooth_m=6.0 m is 3" in text and "(more than 30%)" in text
+        assert "has not been re-measured" in text
+        for claim in ("absorbs", "under-trim", "Shorten", "shorten"):
+            assert claim not in text, claim
 
     def test_residual_window_ok_for_long_cast_silent(self, caplog):
         """The same 6 m window on an ASTRAL-length cast must NOT warn."""

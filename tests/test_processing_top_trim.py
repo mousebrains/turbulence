@@ -541,7 +541,19 @@ class TestEdgeNormalizedMean:
 
         assert edge_normalized_mean(np.array([]), 5).size == 0
         np.testing.assert_array_equal(edge_normalized_mean(np.array([2.0, 4.0]), 1), [2.0, 4.0])
-        # a window longer than the record is clipped to the record's length
+        # a window longer than the record: a kernel of the record's length,
+        # which is the record mean only at the center
         np.testing.assert_allclose(
             edge_normalized_mean(np.array([2.0, 4.0, 6.0]), 99), [3.0, 4.0, 5.0]
         )
+
+    def test_exact_for_a_constant_not_for_a_trend(self):
+        """The one-sided window at an end is off by up to slope * k / 4 on a trend."""
+        from odas_tpw.processing.top_trim import edge_normalized_mean
+
+        k, slope = 101, 0.01
+        x = slope * np.arange(500.0)
+        res = x - edge_normalized_mean(x, k)
+        np.testing.assert_allclose(res[k:-k], 0.0, atol=1e-12)  # interior: exact
+        assert res[0] == pytest.approx(-slope * (k - 1) / 4)
+        assert res[-1] == pytest.approx(slope * (k - 1) / 4)
