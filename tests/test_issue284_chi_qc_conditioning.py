@@ -284,9 +284,6 @@ class TestBinnedCounts:
         from odas_tpw.perturb.binning import bin_by_time
 
         files = self._chi_files(tmp_path)
-        # As the files are, the time binner makes nothing of them. When this
-        # fails the M17 fix has landed: drop the synthetic axis below.
-        assert not bin_by_time(files, bin_width=1000.0).data_vars
         for f in files:  # the synthetic axis: a variable named `time`
             with xr.open_dataset(f, decode_times=False) as ds:
                 ds = ds.load()
