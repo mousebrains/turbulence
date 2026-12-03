@@ -253,10 +253,10 @@ remains:
   median x0.997. Glider osu685 as processed (Method 2, every 10th chi file,
   85,116 windows): 87.9% -> 95.1% eligible (+7.2 points, +6.9 to +7.5), because
   3,899 windows are newly detected and fewer fail `fom`; its worst cell is 97
-  -> 91% (chi 1e-10 to 1e-9, epsilon 1e-8 to 1e-7, n = 817). The same glider
-  spectra run as Method 1 with the product's paired shear epsilon, which is
-  not how they were processed: 87.1% -> 86.4%, with 90 -> 1% (n = 100) and 98
-  -> 40% (451) at epsilon 1e-8 to 1e-7 for chi < 1e-11 and 1e-11 to 1e-10.
+  -> 91% (chi 1e-10 to 1e-9, epsilon 1e-8 to 1e-7, n = 817). That glider
+  product's shear epsilon includes a probe that is faulty in 420 of its 797
+  files, so its epsilon bins are unreliable; the eligibility total does not
+  use epsilon under Method 2.
   Tables by decade, the method and what was not measured (no glider
   deployment actually processed with Method 1, no other campaign) are in
   [chi_mathematics.md](chi_mathematics.md#what-the-k_max_ratio-floor-selects).
