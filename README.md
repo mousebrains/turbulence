@@ -194,7 +194,10 @@ log10 bias below 0.09, log10 RMSD of 0.008–0.096, and 100% of estimates within
 half a decade of the published reference.
 
 **Chi** has no equivalent benchmark and its absolute level is *not* anchored:
-report it as a relative field with a systematic of order **1.5×**. Note also
+report it as a relative field. Its systematic has no single validated figure;
+the quantified components (the FP07 response, the Kraichnan constant q,
+low-wavenumber variance, bias near the noise floor) are tens of percent each
+and are itemized, with their provenance, in the validation document. Note also
 that a chi `fom` near 1.0 does not mean the spectral fit is good — it is an
 integrated ratio, and cancellation across the band hides a factor-of-two
 structured residual.
@@ -216,7 +219,13 @@ archived on Zenodo with a DOI.
 Cite the **version DOI** of the release that produced your numbers — the
 concept DOI resolves to whatever release is newest, which is not what you ran.
 Version DOIs are listed in `CITATION.cff`; v0.4.0 is
-[`10.5281/zenodo.22699141`](https://doi.org/10.5281/zenodo.22699141). The
+[`10.5281/zenodo.22699141`](https://doi.org/10.5281/zenodo.22699141). That DOI
+describes the code at the `v0.4.0` tag. `main` keeps the last release's number
+between releases, so a product built from a later commit is identified by its
+`software_version` attribute (e.g. `microstructure-tpw 0.4.0 (git
+v0.4.0-66-g92938ae9b492)`, 66 commits after the tag), and chi has changed
+since v0.4.0: cite the release DOI together with that commit
+([details](docs/validation_and_limitations.md#which-code-does-a-version-describe)). The
 **concept (all-versions) DOI**
 [`10.5281/zenodo.21366142`](https://doi.org/10.5281/zenodo.21366142) is the
 right one to cite when referring to the software in general rather than to a

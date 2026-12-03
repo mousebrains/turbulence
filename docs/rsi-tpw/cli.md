@@ -65,8 +65,11 @@ than one file, each config is preceded by a `# ===== <path> =====` banner. To
 Copy a contiguous range of complete data records from a `.p` file into a new
 valid `.p` file. This is byte-level debugging support, not a pressure- or
 profile-aware scientific extraction. For `--start N>0` the record-0 header
-timestamp is advanced by N record durations (config `recsize`, default 1.0 s)
-so the segment's absolute start time matches the copied data; the rest of the
+timestamp is advanced by N true record durations, `data_words / f_clock` from
+the header's own sampling clock and record size (1.0001067 s for a 5120-word
+record at 5119.454 Hz, not the nominal `recsize` of 1.0 s; the header stores
+whole milliseconds), so the segment's absolute start time matches the copied
+data; the rest of the
 header and the configuration string are copied unchanged. The header record
 count is not authoritative because local readers derive the count from file
 size.

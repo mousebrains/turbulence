@@ -12,6 +12,24 @@ Reference: the glider's own glider CTD, read directly from `PASS0/ebd.nc`.
 | **recording** | **climbs only — 0 dives.** Every file starts at 507–1016 dbar |
 | fit set | 95 files, 202,149 pairs, T range 3.61–27.57 °C |
 
+> **Which run these numbers come from.** This page describes the first
+> analysis (95 files, 202,149 pairs). Two later fits of the same deployment
+> exist, and none of the three reproduces another's digits:
+>
+> | | this page | record beside the products | calibration sheet |
+> |---|---|---|---|
+> | where | here only (no record kept) | `proc/fp07cal/coefficients.json`, written 2026-09-30, schema `fp07-cal/1` | `microstructure_sensors/fp07_calibrations.yaml`, regenerated 2026-10-30 |
+> | fit set | 95 files, 202,149 pairs | 60 files, 120,364 pairs (T1), 52 profiles | 218,535 pairs (T1), 99 profiles |
+> | T2813 order | 2 | 3 | 3 |
+> | held-out error, order 1 / 2 / 3 [mK] | 70.0 / 31.0 / 126.3 (one channel, 47.7k pairs) | T1 58.5 / 14.7 / 18.0; T2 58.3 / 15.0 / 12.8 | T1 57.2 / 11.5 / 13.3; T2 57.4 / 10.6 / 9.3 |
+> | total lag T1 / T2 [s] | 7.36 / 7.40 | 7.17 / 7.22 | 7.19 / 7.23 |
+>
+> The coefficient table, the order-selection table, the lags and the sensor
+> geometry below are the first analysis's. The sheet is the record of the
+> calibration; the `.json` beside the products is what its own README says
+> the patched `.p` copies carry. How far the three curves differ in
+> temperature was not recomputed for this note.
+
 Both probes carry the same **nominal** coefficients (`t_0 = 289.301`,
 `beta_1 = 3143.55`, `beta_2 = 2.5e5`). These are not a calibration of either
 probe — they are generic values, identical on two physically different beads.
@@ -56,6 +74,14 @@ five-fold; its coefficient carries a t-statistic of 417. `beta_3` gains
 t-statistic is 10, which a significance test alone would have called
 "significant". That is precisely why the tool selects order by held-out error
 (`fit.order: "auto"`) and not by in-sample fit or by a t-test.
+
+**The "four times worse" is this first analysis only.** In both later fits of
+this deployment (table at the top) order 3 is within 1.15-1.22x of order 2 on
+T1, and *better* than order 2 on T2 (12.8 against 15.0 mK, and 9.3 against
+10.6 mK), where order 3 is the order the tool selected and the sheet records.
+What carries over is the method, not the verdict on `beta_3`: on two other
+deployments in the sheet order 3's held-out error is 1.9x and 2.1x order 2's
+(18.5 against 9.7 mK, 33.4 against 16.1 mK).
 
 Note this contradicts the plan's original order-1 default, which was reasoned
 for a narrow-range (<8 °C) glider deployment. With 24 °C of range the quadratic

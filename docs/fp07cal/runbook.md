@@ -100,7 +100,8 @@ Writes `coefficients.json`, a per-channel `*_report.md`, and diagnostics PNGs.
   (`1/(d(1/T_K)/dL)`, the slope with the `T_K²` every thermistor shares
   divided out) outside 2723-3416 K anywhere over the fitted range. Every
   calibration in the sheet lies within 2995-3105 K (`prior.FP07_BETA_K`; a
-  test fails if one leaves it), and the bound adds 10% each way; isothermal
+  test fails if one leaves it), and the bound is that range widened by a factor
+  1.1 each way (2995/1.1 to 3105 x 1.1, not 0.9x to 1.1x); isothermal
   noise fits of the right sign came out 14-42 times an FP07's (issue #247). A
   `fit.prior` block (§5) lends such a deployment the bead's shape.
 - **`## Notes` in the report.** A requested geometry term that could not be
@@ -123,10 +124,14 @@ the warm half, predict the cold half). In-sample fit improves monotonically
 with order, so it can only ever say "more"; what matters is extrapolating onto
 profiles outside the fitted range.
 
-On osu685 (24 °C of range) this picks order 2: it halves the in-sample residual
-*and* improves extrapolation 2–5×. Order 3 gains 0.013 mK in sample and makes
-extrapolation **four times worse** — while carrying a t-statistic of 10, which
-a significance test would have waved through. Over a narrow range (<8 °C) the
+On osu685 (24 °C of range) the first analysis picked order 2: it halved the
+in-sample residual *and* improved extrapolation 2–5×. Order 3 gained 0.013 mK
+in sample and made extrapolation **four times worse** — while carrying a
+t-statistic of 10, which a significance test would have waved through. That
+verdict belongs to that run: in the later fits of the same deployment order 3
+is 1.15-1.22× order 2 on T1 and better than order 2 on T2, where it is the
+order selected ([which run is which](osu685_stability.md)). The held-out test
+is the rule; no order is. Over a narrow range (<8 °C) the
 same test will pick order 1.
 
 ## 5. Reusing a bead: fit with its prior
@@ -151,7 +156,10 @@ fit:
 ```
 
 `sheet` is required: the sheet lives in the repository, not in the installed
-package. Without the block, `fit` writes exactly what it did before, byte for
+package. The path is yours to set: `<CONFIG_DIR>` is the directory of the
+config file, so the `..` above is for a config one level below the checkout,
+and the `fp07-cal init` template's `<CONFIG_DIR>/microstructure_sensors/...`
+is for one at its top. Without the block, `fit` writes exactly what it did before, byte for
 byte.
 
 What `fit` then does, per channel:

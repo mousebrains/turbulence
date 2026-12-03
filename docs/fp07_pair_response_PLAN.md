@@ -195,7 +195,9 @@ than the model (most in low-epsilon windows) the correction is over-applied.
 divided by e_i before chi is computed (`l4_chi._process_l4_chi`); H2, the fit
 model and the variance correction stay on the default tau model. The bead is
 mapped onto the pair-average response, and the two beads' chi then differ only
-by the flat gain G and sampling, **whatever the spectral shape**. For a pure
+by the flat gain G and sampling, **whatever the spectral shape** (in bins at
+S/N >= 10; the S/N weighting added later applies less than the full e below
+that, and none below 2). For a pure
 spectral fit (log-space or MLE) the two placements are mathematically
 identical; only the moment estimators differ. The stored `spec_gradT` and
 `spec_noise` stay raw (the estimator and the guard read them).

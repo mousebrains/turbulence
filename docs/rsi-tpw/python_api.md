@@ -8,7 +8,7 @@ from odas_tpw.rsi import PFile
 pf = PFile("VMP/ARCTERX_Thompson_2025_SN479_0005.p")
 
 # Channel data (physical units)
-pf.channels["sh1"]   # shear probe 1 [s⁻¹]
+pf.channels["sh1"]   # shear probe 1, un-normalized: divide by speed² for [s⁻¹]
 pf.channels["T1"]    # temperature [°C]
 pf.channels["P"]     # pressure [dbar]
 
@@ -86,7 +86,7 @@ ds["mad_shape"]       # spread of log10(observed/model) across it [dex] (shape);
                       # floor ~0.17 at 9.5 dof for a perfect fit, not 0
 
 # Method 2: chi without epsilon (spectral fitting; defaults are
-# fit_method="iterative" (Peterson & Fer 2014) with
+# fit_method="iterative" (after Peterson & Fer 2014) with
 # spectrum_model="kraichnan"; pass fit_method="mle" for MLE fitting)
 chi_paths = compute_chi_file("VMP/ARCTERX_Thompson_2025_SN479_0005.p", "chi/")
 ds = xr.open_dataset(chi_paths[0])
@@ -122,12 +122,15 @@ N2, p_mid = buoyancy_freq(T, S, P)
 The pipeline can also be driven from Python:
 
 ```python
+from pathlib import Path
+
 from odas_tpw.rsi.convert import p_to_netcdf
 from odas_tpw.rsi.profile import extract_profiles
 from odas_tpw.rsi.dissipation import compute_diss_file
 from odas_tpw.rsi.chi_io import compute_chi_file
 
-# Stage 1: Convert to NetCDF
+# Stage 1: Convert to NetCDF (the output directory must already exist)
+Path("output").mkdir(parents=True, exist_ok=True)
 pf, nc_path = p_to_netcdf("VMP/file.p", "output/file.nc")
 
 # Stage 2: Extract profiles

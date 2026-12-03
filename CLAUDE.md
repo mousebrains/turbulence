@@ -166,7 +166,10 @@ Facts that are easy to get wrong:
   `beta_2` is legitimate and is accepted.
 - Polynomial order is chosen by **held-out** error split on temperature, not by
   in-sample fit or a t-test: `beta_3` can carry a t-statistic of 10 while
-  making extrapolation four times worse.
+  making extrapolation four times worse (osu685's FIRST analysis only: in its
+  later fits order 3 is 1.15-1.22x order 2 on T1 and beats it on T2, where the
+  sheet records order 3; `docs/fp07cal/osu685_stability.md` says which run
+  each number is from).
 - **The robust loops clip about the MEDIAN residual** (issue #246; least
   squares centers the mean, which a minority population drags off the
   majority). A minority offset by more than 4 sigma is rejected whole, at 5 K
@@ -319,7 +322,8 @@ Facts that are easy to get wrong:
   correction, so multiplying the model by e over-applies a relative
   correction wherever the spectrum is redder than the model (it left most of
   the K_max_ratio trend on ARCTERX-2022). Dividing S and N by e is exact for
-  the pair whatever the spectral shape.
+  the pair whatever the spectral shape, but only in bins at S/N >= 10: below
+  that the next rule applies less than the full e, and none below 2.
 - **Only where the signal dominates**: ln e is weighted by the bin's smoothed
   S/N (full at >= 10, none below 2). Scaling noise-floor bins by 1/e inflated
   the slow bead's chi on the osu684 glider's low-S/N windows.
@@ -330,7 +334,11 @@ Facts that are easy to get wrong:
   corner: T2005 (SN194 T2, 2021-06-29 to 2022-06-20) loses ~12% of its
   amplitude through a ~110 ms path (130-190 ms in issue #252's first fits,
   which left the bead's own fast pole unfitted), which is its pairs' ln G of
-  -0.27. `fp07_slow_response` (below) now divides it out.
+  -0.27. `fp07_slow_response` (below) divides the slow path out, but that
+  does NOT reconcile the pair: the key excludes `fp07_response`, so SN194's
+  fast-response difference stays. ARCTERX-2022 Interior chi_01 (92938ae):
+  median ln(chi_T2/chi_T1) -0.33 (n 7663 windows passing QC on both probes,
+  MAD-sd 0.24), -0.40 to -0.26 across K_max_ratio quartiles.
 - **Mutually exclusive with `fp07_tau_scale`** (refused at config load).
   Dropping ARCTERX-2022's production tau scales moves absolute chi by their
   geometric mean (~1.4x for SN194).
@@ -349,7 +357,12 @@ Facts that are easy to get wrong:
 - **`fp07-pair tau` gives each bead's tau for the FP07 sheet** (runbook §6):
   single-pole-equivalent over 1-25 Hz at the pair's median speed, from the same
   median ln(S2/S1). The pole form is undetermined and the absolute level is
-  anchored by nothing, so compare beads with it; the 10/20 Hz power ratios are
+  anchored by nothing. A bead's value also DEPENDS ON ITS PARTNER unless both
+  really are single poles: a double-pole bead with a 13 ms single-pole 3-dB
+  point fits 10.6, 9.7, 6.5 and 4.9 ms against partners of 6.5, 9, 19.5 and
+  26 ms (noise-free, the real fitter; in the sheet T1592 is 10.67 ms beside
+  T1593 and 15.24 ms beside T2005). So compare the two beads of one pair, or
+  beads measured against the same partner; the 10/20 Hz power ratios are
   the robust part. Matched beads give NO tau (rule set on synthetics: >= 16 chi
   files from >= 5 recordings, |ln R'(20 Hz)| >= max(3 bootstrap sigma, 0.15),
   each 16-84% interval within x1.5), nor does a pair with a DEAD bead (spectrum
@@ -390,7 +403,9 @@ Facts that are easy to get wrong:
   band: fp07_pair's S/N weighting would under-correct the low-chi windows.
   Each bin keeps its S/N, so under Method 1 the gates, band, K_max and
   K_max_ratio are unchanged and chi rises by a weighted mean of 1/e over the
-  band; under Method 2 the fitted kB moves too (that is the correction working).
+  band; under Method 2 chi rises by the same factor and the fitted kB hardly
+  moves (synthetics: chi x1.29-1.32, kB ratio 1.000 on 0.5-s FFTs, 1.000-1.015
+  on 1-s ones), since 1/e is nearly flat in band.
 - **A1: the partner is the norm.** T2005 is corrected to T1592, which reads
   like T1593 on the same port; every other pair checked is flat. Whether the
   norm has a slow path is untested (JAC_T cannot test it: its own response time

@@ -1,6 +1,6 @@
 # Software Architecture
 
-One top-level package (`odas_tpw`) with six subpackages.  Four of them form a
+One top-level package (`odas_tpw`) with nine subpackages.  Four of them form a
 layered dependency hierarchy, where each layer can only import from layers
 below it:
 
@@ -14,11 +14,22 @@ odas_tpw.chi         Thermal variance dissipation (chi) from FP07 thermistors
 odas_tpw.scor160     SCOR-160 / ATOMIX spectral processing + shared physics
 ```
 
-Two further subpackages sit alongside the hierarchy:
+Five further subpackages sit alongside the hierarchy:
 
 - `odas_tpw.processing` — instrument-agnostic profile-processing helpers
   (top trim, bottom-crash, CT alignment, multi-probe epsilon combining),
   used by `perturb`.
+- `odas_tpw.dinkum` — Slocum Dinkum binary files to a perturb hotel file
+  ([dinkum_hotel.md](dinkum_hotel.md)).
+- `odas_tpw.erddap` — an ERDDAP `tabledap` dataset to a perturb hotel file,
+  sharing `dinkum`'s builder ([rutgers_erddap_workflow.md](rutgers_erddap_workflow.md)).
+- `odas_tpw.fp07cal` — pre-pipeline FP07 in-situ calibration against a CTD
+  ([fp07cal/runbook.md](fp07cal/runbook.md)).
+- `odas_tpw.clocksync` — pre-pipeline per-file clock offsets for a
+  MicroRider ([clocksync/runbook.md](clocksync/runbook.md)).
+
+The sections below describe the four layered packages and `processing`; the
+other four are documented in the pages linked above.
 
 ---
 
@@ -391,6 +402,13 @@ graph TB
 | `scor160-tpw` | scor160 | ATOMIX benchmark processing (L1-L4) |
 | `rsi-tpw` | rsi | .P file I/O, epsilon, chi, full pipeline, viewers |
 | `perturb` | perturb | Full campaign pipeline |
+| `perturb-plot` | perturb.plot | Static section figures from a perturb run's outputs |
+| `perturb-diag` | perturb.diag | Interactive diagnostics of a perturb run's outputs |
+| `fp07-cal` | fp07cal | FP07 in-situ calibration against a CTD; the per-bead calibration sheet |
+| `fp07-pair` | chi | Per-bead FP07 response corrections and time constants |
+| `mr-clocksync` | clocksync | Per-file clock offset and rate for a MicroRider |
+| `dinkum-hotel` | dinkum | Slocum Dinkum files to a hotel file |
+| `erddap-hotel` | erddap | ERDDAP dataset to a hotel file |
 
 ---
 

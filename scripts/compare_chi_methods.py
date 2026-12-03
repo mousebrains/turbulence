@@ -262,8 +262,8 @@ methods across {n_files} VMP .p files ({n_rows} window-probe observations).
 
 | Method | Description | kB source | Chi estimation |
 |:-------|:------------|:----------|:---------------|
-| **M1** | Dillon & Caldwell 1980 | Shear epsilon | Log-space LS with fixed kB |
-| **M2-Iter** | Peterson & Fer 2014 | MLE grid | Noise-subtracted integration + model tail |
+| **M1** | Dillon & Caldwell 1980 | Shear epsilon | Noise-subtracted band integral x model variance correction, kB fixed |
+| **M2-Iter** | after Peterson & Fer 2014 (the iteration is this package's) | MLE grid | Noise-subtracted integration + model tail |
 | **M2-MLE** | Ruddick et al. 2000 | MLE grid search | Variance correction with fitted kB |
 
 ## Spectrum Models
@@ -287,7 +287,8 @@ a multiplicative scale.
 ## Notes
 
 - **M1 vs M2-Iter**: M1 uses epsilon from shear probes to fix the Batchelor
-  wavenumber kB, then fits chi amplitude via log-space least squares. M2-Iter
+  wavenumber kB, then takes chi from the noise-subtracted variance in the
+  measured band, scaled by a model variance correction. M2-Iter
   fits both kB and chi from the temperature gradient spectrum alone. When
   shear-derived epsilon is consistent with the thermal spectrum, these should
   agree; large ratios indicate epsilon/chi inconsistency (variable dissipation

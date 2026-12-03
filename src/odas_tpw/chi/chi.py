@@ -3,8 +3,10 @@
 
 Two methods:
 1. Chi from known epsilon (shear probes) — Dillon & Caldwell 1980
-2. Chi without epsilon (Batchelor spectrum fitting) — Ruddick et al. 2000,
-   Peterson & Fer 2014
+2. Chi without epsilon (Batchelor spectrum fitting) — Ruddick et al. 2000;
+   an iterative variant of the chi-constrained MLE of Peterson & Fer 2014
+   (the iteration and the lower limit are this package's: see
+   ``_iterative_fit``)
 
 References
 ----------
@@ -618,7 +620,7 @@ def _chi_from_epsilon(
     # |H|^2 attenuation) scales it to chi = 6 * kappa_T * <(dT/dz)^2>.
     #
     # It replaces the former log-space least-squares grid fit, which is biased low
-    # by exactly exp(psi(d/2) - ln(d/2)) (~ -6% at the production dof ~13) because
+    # by exactly exp(psi(d/2) - ln(d/2)) (-7.6% at dof 13, -6.2% at 16) because
     # for chi^2-distributed Welch spectra E[ln(obs)] = ln(signal) + (psi(d/2) -
     # ln(d/2)) < ln E[obs] (Jensen).  The variance integral is unbiased in linear
     # space, and it is the SAME estimator Method 2 already uses (_mle_fit_kB /
@@ -902,7 +904,20 @@ def _iterative_fit(
     dof: float = 0.0,
     first_bin: int = FIRST_BIN,
 ) -> ChiFitResult:
-    """Iterative MLE fitting (Peterson & Fer 2014, Method 2).
+    """Iterative MLE fitting (Method 2), after Peterson & Fer (2014).
+
+    What is theirs (Methods in Oceanography 10, secs. 5.2-5.3): chi from the
+    integral of the observed spectrum up to a noise-limited ``k_u``, corrected
+    for the unresolved variance above it; then an MLE fit of ``kB`` alone with
+    chi held at that value; the response correction; a minimum number of
+    points.  Their procedure is ONE pass.  Their ``k_u`` is the lowest
+    wavenumber where the spectrum equals 1.5 times an empirical noise spectrum
+    (200 cpm at most) and they require at least 5 points.
+
+    What is this package's: the iteration (up to three passes, stopping at a
+    1% change in ``kB``), the lower limit ``k_l`` and the correction for the
+    variance below it, the ``2x`` threshold against the electronics noise
+    MODEL (:func:`_valid_wavenumber_mask`), and the minimum of 6 points.
 
     Three iterations refining the LOWER integration limit
     ``k_l = max(K[first_bin], 3*k_star)`` (with ``k_star = 0.04*kB*sqrt(kappa/nu)``,
@@ -1060,8 +1075,8 @@ def _iterative_fit(
         # Model-based correction for variance outside [k_l, k_u] AND for
         # in-band FP07 attenuation (the observed spectrum is never divided
         # by |H|², so V_resolved in the ratio includes |H|² instead).
-        # Peterson & Fer (2014) equivalently boost the measured spectrum
-        # by the response function before integrating.
+        # Peterson & Fer (2014) instead correct the measured spectrum by
+        # the response function before integrating (their sec. 5.2).
         correction = _variance_correction(
             kB_best, k_u_new, speed, tau0, _h2, grad_func, K_min=k_l_new
         )

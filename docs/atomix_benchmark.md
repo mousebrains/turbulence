@@ -2,11 +2,11 @@
 
 The [ATOMIX](https://wiki.app.uib.no/atomix/) shear-probe benchmark datasets
 (Fer et al., 2024) provide a community-standard test suite for epsilon
-estimation algorithms. Six benchmark datasets from different instruments and
+estimation algorithms. Five benchmark datasets from different instruments and
 environments are published in a common ATOMIX NetCDF format with four
-processing levels (L1--L4); the Haro Strait (VMP250) dataset is distributed
-in two variants — measured speed and constant (declared) speed — so the
-table below lists five entries.
+processing levels (L1--L4), in six files: the Haro Strait (VMP250) dataset is
+distributed in two variants — measured speed and constant (declared) speed —
+so the table below lists five entries and the comparisons six.
 
 ## Benchmark Datasets
 
@@ -18,8 +18,8 @@ table below lists five entries.
 | Baltic Sea | MSS90-L | Quiescent, 85 m | [10.5285/0e35f96f...](https://doi.org/10.5285/0e35f96f-57e3-540b-e063-6c86abc06660) |
 | Minas Passage | MR1000 | Moored horizontal, tidal | [10.5285/0ec17274...](https://doi.org/10.5285/0ec17274-7a64-2b28-e063-6c86abc0ee02) |
 
-The datasets span four orders of magnitude in epsilon (10^-10 to
-10^-3 W/kg) and include vertical profilers, a moored horizontal
+The datasets span about seven decades in epsilon (reference L4 values from
+1.2e-10 to 2.6e-3 W/kg over the 1416 spectra compared) and include vertical profilers, a moored horizontal
 profiler, and instruments from three manufacturers.
 
 ## Comparison Method
@@ -160,7 +160,8 @@ Using reference L2 data as input isolates the spectral estimation stage:
 | MSS Baltic Sea | 61/61 | 0 | 1.0000 | 0.016 | 1.0000 | 0.091 |
 | Epsifish Rockall Trough | 181/181 | 1.7e-4 | 1.27 | 0.47 | 0.39 | 1.40 |
 
-The five ODAS-processed datasets achieve median ratio 1.0000 (raw and
+The five files other than Epsifish (the four ODAS-processed ones and the
+MSS, which was not processed with ODAS) achieve median ratio 1.0000 (raw and
 cleaned). The small RMS residual (0.02–0.03) comes from the
 discontinuity in the Macoun-Lueck correction at 150 cpm and a single
 frequency bin near the HP filter cutoff.

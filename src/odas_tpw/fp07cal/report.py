@@ -142,8 +142,9 @@ def fit_text(
         "",
         "| quantity | value | what it means |",
         "|---|---|---|",
-        f"| lag correlation r | {fit.corr:.5f} | how well L tracks 1/T_ref; "
-        f"the lag was chosen to maximise this |",
+        f"| lag correlation r | {fit.corr:.5f} | how well L tracks 1/T_ref at the "
+        f"chosen lag; near 1 at ANY lag on a monotonic profile, and not what the lag "
+        f"was chosen on (a high-passed score, gated on peak sharpness) |",
         f"| dive/climb split | {fit.dive_climb_split_K:+.5f} K | should be ~0; "
         f"nonzero means unremoved lag |",
         f"| RMS residual | {fit.rms_K:.5f} K | least informative number here |",

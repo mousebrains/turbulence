@@ -126,7 +126,7 @@ regimes:
 They are linked by the identity **`L_O/L_K = Re_b^{3/4}`**, so an
 L_O-proportional window carries `L̂ = N_e·Re_b^{3/4}` — its statistical
 quality *collapses* in quiet stratified water (at ε = 1e-10, N² = 1e-5:
-L_O ≈ 6 cm; a 5·L_O window gives σ_lnε ≈ 0.9). Setting the two equal gives
+L_O ≈ 6 cm and, at ν = 1.3e-6, L_K ≈ 12 mm, so a 5·L_O window has L̂ ≈ 23 and σ_lnε ≈ 1.1). Setting the two equal gives
 the crossover
 
   `Re_b* = (800/N_e)^{4/3} ≈ 350–900`
@@ -168,8 +168,8 @@ potential-density increase, and the ~0.98-specific-gravity line
 increasingly retards the fall). This is a hardware win exactly where ε is
 low: at fixed *spatial* spans, the slow deep fall provides more raw
 samples per meter (despiking and Goodman statistics), maps the Batchelor
-rolloff into the FP07's honest response band (k_B·W ≈ 35 Hz at 1 m/s but
-~21 Hz at 0.6 m/s for ε = 1e-10 — χ improves with depth), and moves the
+rolloff into the FP07's honest response band (k_B·W ≈ 40 Hz at 1 m/s but
+~24 Hz at 0.6 m/s for ε = 1e-10, ν = 1.3e-6, κ_T = 1.4e-7 — χ improves with depth), and moves the
 whole resolvable shear band to low, quiet frequencies. **But the win is
 conditional on spatial-unit windows**: with `fft_length`/`diss_length`
 fixed in samples, deceleration *shrinks* the spatial spans at depth —

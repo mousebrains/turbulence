@@ -1382,6 +1382,8 @@ files:
   output_root: "results/"
   trim: true
   force_trim: false         # re-trim even when output is already up to date
+  force: false              # reprocess every file, ignoring the per-file cache
+                            # (what --force sets, with force_trim); not hashed
   merge: false              # size-limit rollovers only; fuses independent casts otherwise (#97)
 
 gps:
@@ -1433,6 +1435,10 @@ hotel:
                           # Per-variable max_gap wins.
   extrapolate: false      # NaN outside the source's own time range rather than
                           # holding the first/last value. Per-variable wins.
+  time_offset: 0.0        # [s] ADDED to the hotel timestamps to put them on the
+                          # instrument's clock. From a MEASURED fp07-cal
+                          # clock_offset_s: time_offset = -clock_offset_s.
+                          # 0.0 asserts the two clocks agree. Per-variable wins.
 
 profiles:
   P_min: 0.5              # minimum pressure [dbar]
@@ -1509,6 +1515,25 @@ top_trim:
   max_depth: 50.0         # maximum search depth [m]
   quantile: 0.6           # quantile of per-bin std taken as settled background
   noise_factor: 2.0       # std > noise_factor*background == still in prop wash
+  # Voters. Ax/Ay (vibration) always vote. The fall-rate residual is ON by
+  # default: Ax/Ay are blind to prop wash. "max" trims to the deepest voter;
+  # under "median" the two vibration channels outvote the residual.
+  combine: max            # max | median over the voters' trim depths
+  use_fall_rate_residual: true  # high-passed fall rate (from slow P) votes too
+  residual_smooth_m: 6.0  # [m] running-mean window the residual is taken about.
+                          # NOT universal: it must be short against the cast
+                          # (~10% of its span). A run warns when it exceeds 30%
+                          # of a cast, where the window absorbs the wash and
+                          # the detector under-trims (6 m on a ~20 m cast).
+  # Inclinometer (attitude) voter, OFF by default and VMP-ONLY: it needs
+  # Incl_Y = +90 for nose down, which is not a MicroRider convention. For
+  # tow-yo casts, launched near-horizontal: trim until the VMP is vertical.
+  use_inclinometer: false
+  incl_channel: "Incl_Y"
+  incl_threshold_deg: 85.0  # vertical once the channel reaches this [deg]
+  incl_relax_deg: 5.0     # it may dip this far below the threshold in the hold
+  incl_hold_m: 1.0        # [m] of further descent it must stay vertical over
+  incl_margin_m: 2.0      # [m] extra trim below the depth it came vertical
 
 epsilon:
   # anchor: top | bottom.  "top" starts the first window at the top of the
@@ -1524,6 +1549,10 @@ epsilon:
   bbl_diss_sec: null      # null = no separate near-bottom windows
   bbl_overlap_sec: null   # null = half the BBL window
   bbl_extent_sec: null    # how far above the seabed the short windows apply
+                          # (null = one BBL window)
+  bbl_diss_length: null   # EXPERT overrides [samples] of the three bbl_*_sec
+  bbl_overlap: null       # keys; each wins over its duration twin
+  bbl_extent: null
   # Windows are specified as DURATIONS (seconds) and converted per instrument
   # via its sampling rate (standard VMP-250: 512 Hz; coastal units: 1-2 kHz),
   # so one config serves a mixed fleet. Choosing fft_sec is a sandwich
@@ -1550,7 +1579,7 @@ epsilon:
   overlap: null           # EXPERT override [samples]; wins over overlap_sec
   goodman: true           # Goodman coherent noise removal
   f_AA: 98.0              # anti-aliasing filter cutoff [Hz]
-  f_limit: null           # upper frequency limit [Hz] (null = f_AA)
+  f_limit: null           # upper frequency limit [Hz] (null = 0.9 * f_AA)
   fit_order: 3            # polynomial fit order for Nasmyth integration
   despike_thresh: 8       # despike threshold (rectified-HP / LP-envelope ratio, not MAD)
   despike_smooth: 0.5     # despike envelope low-pass cutoff [Hz]
@@ -1659,6 +1688,9 @@ chi:
   bbl_diss_sec: null      # near-bottom windows, as epsilon.bbl_*; each must
   bbl_overlap_sec: null   # hold two FFT segments, and they take effect only
   bbl_extent_sec: null    # with anchor: bottom
+  bbl_diss_length: null   # EXPERT overrides [samples], as epsilon's
+  bbl_overlap: null
+  bbl_extent: null
   fp07_model: "single_pole"  # FP07 transfer function model
   goodman: true           # Goodman coherent noise removal
   f_AA: 98.0              # anti-aliasing filter cutoff [Hz]
