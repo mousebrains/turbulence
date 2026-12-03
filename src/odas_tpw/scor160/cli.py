@@ -12,6 +12,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -44,14 +45,17 @@ def main(argv: list[str] | None = None) -> None:
     # --- l3-l4 ---
     p = sub.add_parser("l3-l4", help="L3->L4: dissipation from spectra")
     p.add_argument("files", nargs="+", type=Path)
+    _add_isr_argument(p)
 
     # --- l2-l4 ---
     p = sub.add_parser("l2-l4", help="L2->L4: spectra + dissipation")
     p.add_argument("files", nargs="+", type=Path)
+    _add_isr_argument(p)
 
     # --- l1-l4 ---
     p = sub.add_parser("l1-l4", help="L1->L4: full pipeline")
     p.add_argument("files", nargs="+", type=Path)
+    _add_isr_argument(p)
 
     args = parser.parse_args(argv)
 
@@ -64,6 +68,16 @@ def main(argv: list[str] | None = None) -> None:
         "l1-l4": _cmd_l1_l4,
     }
     dispatch[args.command](args)
+
+
+def _add_isr_argument(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--isr-log-bias-correction",
+        action="store_true",
+        help="remove the log bias of the inertial-subrange fit, as perturb and "
+        "rsi-tpw do by default. Off here, because the ATOMIX reference values "
+        "carry that bias: off compares like with like.",
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -126,6 +140,11 @@ def _run_benchmark(args: argparse.Namespace, levels: list[str]) -> None:
                     f"  L3 params: fft={l3_params.fft_length}, diss={l3_params.diss_length}, "
                     f"overlap={l3_params.overlap}, goodman={l3_params.goodman}"
                 )
+            if l2_comp is not None:
+                # The spectra are corrected for the high-pass at
+                # l3_params.HP_cut, which must be the cutoff this run's L2
+                # applied; the file's own attribute describes its L2.
+                l3_params = replace(l3_params, HP_cut=l2_params.HP_cut)
             l3_comp = process_l3(l2_input, l1, l3_params)
             print()
             print(format_l3_report(compare_l3(l3_comp, l3_ref), filename=path.name))
@@ -144,6 +163,11 @@ def _run_benchmark(args: argparse.Namespace, levels: list[str]) -> None:
             from odas_tpw.scor160.io import read_l4_qc_limits
 
             qc = read_l4_qc_limits(path)
+            # The reference values come from the ODAS inertial-subrange fit,
+            # which carries its log bias, so the comparison is made in that
+            # convention; --isr-log-bias-correction shows the production
+            # default against the same reference.
+            correct = bool(getattr(args, "isr_log_bias_correction", False))
             l4_comp = process_l4(
                 l3_input,
                 f_AA=l1.f_AA,
@@ -155,8 +179,13 @@ def _run_benchmark(args: argparse.Namespace, levels: list[str]) -> None:
                 despike_passes_limit=int(qc["despike_shear_iterations_limit"]),
                 diss_ratio_limit=qc["diss_ratio_limit"],
                 diss_length_s=qc["diss_length_s"],
+                isr_log_bias_correction=correct,
             )
             print()
+            print(
+                "  ISR log-bias correction: "
+                + ("ON (production default)" if correct else "off (reference convention)")
+            )
             print(format_l4_report(compare_l4(l4_comp, l4_ref), filename=path.name))
 
 

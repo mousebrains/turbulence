@@ -6,7 +6,7 @@ Implements Sec. 3.2 of Lueck et al. (2024).
 from __future__ import annotations
 
 import numpy as np
-from scipy.signal import butter, filtfilt
+from scipy.signal import butter, filtfilt, freqz
 
 from odas_tpw.scor160.despike import despike
 from odas_tpw.scor160.io import L1Data, L2Data, L2Params
@@ -285,6 +285,38 @@ def _filtfilt_nan(
     return result
 
 
+#: Order of the Butterworth high-pass, and how many times ``filtfilt`` runs it
+#: over the data (forwards and backwards = 2).  ``_hp_filter`` and
+#: ``hp_power_response`` both read these, so the filter and the spectral
+#: correction for it (Lueck et al. 2024, Sec. 3.3.3) cannot drift apart.
+HP_ORDER = 1
+HP_PASSES = 2
+
+
+def hp_coefficients(fs: float, f_hp: float) -> tuple[np.ndarray, np.ndarray]:
+    """``(b, a)`` of the high-pass that :func:`_hp_filter` applies."""
+    b, a = butter(HP_ORDER, f_hp / (fs / 2), btype="high")
+    return np.asarray(b), np.asarray(a)
+
+
+def hp_power_response(f: np.ndarray, fs: float, f_hp: float) -> np.ndarray:
+    """Power response ``|H_HP(f)|^2`` of the filter :func:`_hp_filter` applies.
+
+    Evaluated from the same coefficients, once per ``filtfilt`` pass, so it
+    is the response of the DIGITAL filter actually run (``filtfilt`` squares
+    the single-pass magnitude).  For ``f << fs`` it is the analog form of
+    Lueck et al. (2024, Sec. 3.3.3), ``[1 + (f_HP/f)^2]^-2``: 0.64 at
+    ``f = 2 f_HP``.  It is 0 at ``f = 0`` and 1 everywhere when
+    ``f_hp <= 0`` (no filter is applied then).
+    """
+    f = np.asarray(f, dtype=np.float64)
+    if f_hp <= 0:
+        return np.ones_like(f)
+    b, a = hp_coefficients(fs, f_hp)
+    _, h = freqz(b, a, worN=2 * np.pi * f / fs)
+    return np.asarray(np.abs(h) ** (2 * HP_PASSES), dtype=np.float64)
+
+
 def _hp_filter(
     data: np.ndarray,
     fs: float,
@@ -300,7 +332,7 @@ def _hp_filter(
     if data.size == 0 or f_hp <= 0:
         return data.copy()
 
-    b, a = butter(1, f_hp / (fs / 2), btype="high")
+    b, a = hp_coefficients(fs, f_hp)
 
     if data.ndim == 1:
         return _filtfilt_nan(b, a, data)

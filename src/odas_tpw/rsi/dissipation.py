@@ -38,9 +38,13 @@ from odas_tpw.rsi.bad_buffer import UNKNOWN_ATTR
 from odas_tpw.rsi.helpers import _build_l1data_from_channels, load_channels, prepare_profiles
 from odas_tpw.scor160.io import BAD_MAX_INTERP_FRACTION as MAX_INTERP_FRACTION
 from odas_tpw.scor160.l4 import (
+    DEFAULT_E10_MODEL,
+    DEFAULT_ISR_MARGIN,
+    DOF_NUTTALL,
     E_ISR_THRESHOLD,
     _estimate_epsilon,
 )
+from odas_tpw.scor160.nasmyth import E10_MODELS
 from odas_tpw.scor160.ocean import visc, visc35
 
 # ---------------------------------------------------------------------------
@@ -50,12 +54,13 @@ from odas_tpw.scor160.ocean import visc, visc35
 # Minimum profiling speed to avoid wavenumber singularity [m/s]
 SPEED_MIN = 0.01
 
-# Nuttall (1971) DOF correction for cosine-windowed overlapped FFTs.
+# DOF_NUTTALL (imported from scor160.l4, where the ISR log-bias correction
+# uses the same number): Nuttall (1971) DOF correction for cosine-windowed
+# overlapped FFTs.
 # Note: dof_spec below subtracts the number of Goodman-removed vibration
 # signals (DOF loss per Lueck 2022b); ODAS get_diss_odas.m:445-447 uses
 # 1.9*num_of_ffts with no subtraction, so dof_spec here is slightly
 # lower than the ODAS attribute for the same data.
-DOF_NUTTALL = 1.9
 
 # Macoun & Lueck (2004), J. Atmos. Oceanic Technol., 21, 284-297,
 # wavenumber correction: 1 + (K/MACOUN_LUECK_DENOM)^2
@@ -115,6 +120,37 @@ def validate_epsilon_options(section: Any) -> None:
         validate_despike_half_width(section["despike_half_width"])
     if section.get("record_locked_shear") is not None:
         validate_record_locked_shear(section["record_locked_shear"])
+    validate_estimator_options(
+        section.get("hp_correction", True),
+        section.get("e10_model", DEFAULT_E10_MODEL),
+        section.get("isr_margin", DEFAULT_ISR_MARGIN),
+        section.get("isr_log_bias_correction", True),
+    )
+
+
+def validate_estimator_options(
+    hp_correction: Any, e10_model: Any, isr_margin: Any, isr_log_bias_correction: Any
+) -> None:
+    """Check the estimator-convention options, or raise ValueError.
+
+    Strict on the booleans, because a truthy string ("false") must not switch
+    a correction on, and on the margin, because NaN silently disables the
+    inertial-subrange method (``e_1 >= NaN`` is always False).
+    """
+    for name, value in (
+        ("hp_correction", hp_correction),
+        ("isr_log_bias_correction", isr_log_bias_correction),
+    ):
+        if not isinstance(value, (bool, np.bool_)):
+            raise ValueError(f"{name}: expected true or false, got {value!r}")
+    if e10_model not in E10_MODELS:
+        raise ValueError(f"e10_model: expected one of {list(E10_MODELS)}, got {e10_model!r}")
+    if (
+        isinstance(isr_margin, bool)
+        or not isinstance(isr_margin, (int, float, np.integer, np.floating))
+        or not 0.0 < float(isr_margin) < np.inf
+    ):
+        raise ValueError(f"isr_margin: expected a positive number, got {isr_margin!r}")
 
 
 # ---------------------------------------------------------------------------
@@ -149,9 +185,30 @@ def _compute_epsilon(
     conductivity: str = "auto",
     vehicle: str | None = None,
     mask_bad_buffers: bool = True,
+    hp_correction: bool = True,
+    e10_model: str = DEFAULT_E10_MODEL,
+    isr_margin: float = DEFAULT_ISR_MARGIN,
+    isr_log_bias_correction: bool = True,
     _pre_loaded: dict[str, Any] | None = None,
 ) -> list[xr.Dataset]:
     """Compute epsilon from any source (internal, no deprecation warning).
+
+    Four options set the estimator's conventions; each is recorded as a
+    product attribute of the same name.  The defaults follow Lueck et al.
+    (2024); ``hp_correction=False, e10_model="odas", isr_margin=1.6,
+    isr_log_bias_correction=False`` reproduces products from before 2026-12.
+
+    ``hp_correction`` divides the shear spectra by the power response of the
+    L2 high-pass (their Sec. 3.3.3), which otherwise leaves the first FFT bin
+    at 0.64 of its value.  ``e10_model`` is the model for the first estimate
+    ``e_1``: ``"lueck2024"`` (their eq. 19, with the window's viscosity) or
+    ``"odas"`` (one constant for every viscosity).  ``isr_margin`` multiplies
+    the 1.5e-5 W/kg threshold at which ``e_1`` switches the estimate from
+    spectral integration to the inertial-subrange fit.
+    ``isr_log_bias_correction`` removes the log bias of that fit, which reads
+    low by ``exp(1.5 (psi(d/2) - ln(d/2)))`` for ``d = dof_spec`` (0.85 at
+    9.5); it departs from ODAS and from the ATOMIX reference values, which
+    carry the bias (:func:`odas_tpw.scor160.l4.isr_log_bias`).
 
     ``speed_method`` selects the through-water speed model: ``None`` /
     ``"pressure"`` is the historical |dP/dt| path (with a bias warning on
@@ -218,6 +275,7 @@ def _compute_epsilon(
     _validate_speed_selection(speed, speed_method)
     despike_half_width = validate_despike_half_width(despike_half_width)
     record_locked_shear = validate_record_locked_shear(record_locked_shear)
+    validate_estimator_options(hp_correction, e10_model, isr_margin, isr_log_bias_correction)
 
     # Validate the salinity form BEFORE any file access so a bad string fails
     # fast; "measured" itself is resolved after the channels are loaded.
@@ -313,6 +371,7 @@ def _compute_epsilon(
         bbl_diss_length=bbl_diss_length,
         bbl_overlap=bbl_overlap if bbl_overlap is not None else 0,
         bbl_extent=bbl_extent,
+        hp_correction=bool(hp_correction),
     )
 
     # Record-locked interference is subtracted from a COPY of each shear
@@ -455,6 +514,9 @@ def _compute_epsilon(
                     e_isr_threshold=E_ISR_THRESHOLD,
                     num_ffts=num_ffts,
                     n_v=n_v,
+                    isr_margin=float(isr_margin),
+                    e10_model=e10_model,
+                    isr_log_bias_correction=bool(isr_log_bias_correction),
                 )
                 epsilon[ci, j] = e_4
                 K_max_out[ci, j] = k_max
@@ -533,6 +595,18 @@ def _compute_epsilon(
             fit_order=fit_order,
         )
         ds.attrs.update(data["metadata"])
+        # The estimator's conventions (issue #284).  A product without these
+        # attributes predates them: no high-pass correction, the ODAS e/e_10
+        # constant, a 1.6 margin and no ISR log-bias correction.
+        ds.attrs.update(
+            {
+                "HP_cut": float(hp_cut),
+                "hp_correction": int(bool(hp_correction)),
+                "e10_model": str(e10_model),
+                "isr_margin": float(isr_margin),
+                "isr_log_bias_correction": int(bool(isr_log_bias_correction)),
+            }
+        )
         ds.attrs.update(record_locked_attrs)
         stamp_provenance(ds.attrs, "epsilon")
         start_time = data["metadata"].get("start_time", "")

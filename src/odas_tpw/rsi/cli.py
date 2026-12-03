@@ -797,6 +797,22 @@ def _cmd_pipeline(args: argparse.Namespace) -> None:
         )
         sys.exit(2)
 
+    # Nor does it take the estimator conventions: it runs on the defaults.
+    _estimator_defaults = {
+        "hp_correction": True,
+        "e10_model": "lueck2024",
+        "isr_margin": 1.0,
+        "isr_log_bias_correction": True,
+    }
+    changed = [k for k, v in _estimator_defaults.items() if eps_merged.get(k, v) != v]
+    if changed:
+        print(
+            f"Error: rsi-tpw pipeline does not apply [epsilon] {', '.join(changed)} "
+            "(it runs on the defaults). Use `rsi-tpw eps` or perturb.",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+
     # --salinity measured maps to None: run_pipeline already auto-prefers
     # measured JAC C/T salinity (rsi/pipeline._resolve_salinity); the string
     # must never reach the numeric salinity paths.

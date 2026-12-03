@@ -27,9 +27,17 @@ is K_AA = 0.9 * f_AA / W, with ``f_AA`` read from the *root* global attributes
 truncated — the same code path the production estimator takes). fit_order=3 and
 E_ISR_THRESHOLD match the production path.
 
+The comparison is made in the reference's own convention: no ``num_ffts`` is
+passed, so the inertial-subrange log-bias correction (issue #284) is not
+applied; the ATOMIX reference values come from the ODAS fit and carry that
+bias. The estimator's other defaults apply (the Lueck et al. 2024 eq. 19
+e/e_10 model, no margin on the method switch).
+
 Tolerances bracket the values produced by the current estimator against this
-fixture (median ratio 0.9996, log10 RMSD 0.0246, 100% within a factor of 2,
-64/64 method agreement, 64 valid pairs) with margin, so an incidental numeric
+fixture (median ratio 0.9990, log10 RMSD 0.0144, 100% within a factor of 2,
+64/64 method agreement, 64 valid pairs; with the ODAS e/e_10 constant and its
+benchmark-fitted 1.6 margin, before #284: 0.9996, 0.0246, 100%, 64/64) with
+margin, so an incidental numeric
 shift passes but a real regression (a systematic bias, a broken fit branch, a
 method-selection change) fails. The two "fraction" gates are set to tolerate a
 single boundary spectrum flipping across the four CI platforms / Python versions
@@ -56,12 +64,14 @@ from odas_tpw.scor160.ocean import visc35
 _FIXTURE = Path(__file__).parent / "data" / "atomix" / "VMP250_HaroStrait_L3L4.nc"
 
 # Empirical tolerances, pinned to the current estimator against this fixture.
-# Current values: median_ratio 0.9996, log10_rmsd 0.0246, factor-2 100%,
+# Current values: median_ratio 0.9990, log10_rmsd 0.0144, factor-2 100%,
 # method 64/64, n_valid 64. Bands are wide enough to absorb harmless numeric
 # drift but tight enough to catch a real bias/branch/method regression.
+# The RMSD bound was 0.04 while the value was 0.0246; 0.02 also fails a return
+# to the viscosity-independent e/e_10 constant.
 _MEDIAN_RATIO_LO = 0.98
 _MEDIAN_RATIO_HI = 1.02
-_LOG10_RMSD_MAX = 0.04
+_LOG10_RMSD_MAX = 0.02
 # Fraction gates tolerate ONE of 64 pairs flipping (63/64 = 0.984 >= 0.98) so a
 # single boundary spectrum shifting across CI platforms doesn't red the build,
 # while 2+ flips (a real regression) still fail.
