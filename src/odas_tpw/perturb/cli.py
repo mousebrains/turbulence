@@ -268,6 +268,150 @@ def _cmd_ctd(args: argparse.Namespace) -> None:
     _run_analysis(args, extra_config={"ctd": {"enable": True}})
 
 
+def _existing_stage_dir(output_root: Path, stage: str, config: dict) -> Path | None:
+    """The ``{stage}_NN`` directory `perturb run` made for *config*, or None.
+
+    The same signature the pipeline passes to ``resolve_output_dir``
+    (``stage_signature``), looked up WITHOUT creating anything.
+
+    The signature includes the code version (``_engine``), so after any code
+    update no directory matches exactly. The directory of the same
+    configuration written by another code version is then used, with a
+    warning, provided there is exactly one: that is still this configuration's
+    data, which the directory of a different configuration never is. Two or
+    more such directories are ambiguous and give None.
+    """
+    from odas_tpw.config_base import iter_stage_dirs
+    from odas_tpw.perturb import resolve
+    from odas_tpw.perturb.config import compute_hash, stage_signature
+
+    section, params, upstream = stage_signature(stage, config)
+    target = compute_hash(section, params, upstream=upstream)
+    candidates = [d for _, d in iter_stage_dirs(output_root, stage)]
+    for directory in candidates:
+        if (directory / f".params_sha256_{target}").exists():
+            return directory
+    want = resolve._want_signature(config, stage)
+    same_config = [d for d in candidates if resolve._read_signature(d) == want]
+    if len(same_config) == 1:
+        logging.getLogger(__name__).warning(
+            "%s was written by another code version (or under another spelling "
+            "of the output root); it carries this configuration, so it is used. "
+            "`perturb run` recomputes it with the current code.",
+            same_config[0],
+        )
+        return same_config[0]
+    return None
+
+
+def _stage_enabled(stage: str, config: dict) -> bool:
+    """Whether *config* runs the per-file stage, as ``_setup_output_dirs`` decides."""
+    from odas_tpw.perturb.config import merge_config
+
+    if stage == "chi":
+        return bool(merge_config("chi", config.get("chi")).get("enable", False))
+    if stage == "ctd":
+        return bool(config.get("ctd", {}).get("enable", True))
+    return True
+
+
+def _resolve_upstream_dirs(
+    command: str,
+    config: dict,
+    output_root: Path,
+    stages: tuple[str, ...],
+    hint: str,
+    optional_when_empty: dict[str, str] | None = None,
+) -> tuple[dict, dict[str, Path]]:
+    """Find the upstream directory of each of *stages* for THIS config.
+
+    `perturb bin` and `perturb combo` used to glob every ``{stage}_NN``
+    directory under the output root and process them all into the one
+    directory the current config resolves to, the highest NN winning: after
+    "try a setting, go back" the products filed under config A held config B's
+    numbers (issue #284 H7). They now take only the directory whose signature
+    is the config's own, exactly as `perturb run` resolves it, and refuse when
+    there is none.
+
+    Two readings of the config are tried, in order: as given (what
+    `perturb run` writes), then with ``files.trim``/``files.merge`` forced
+    false (what `perturb profiles|diss|chi|ctd` write; both keys are hashed).
+    The first reading under which any of *stages* (or of the per-file stages
+    feeding them) exists is used for ALL of them and for the destination, so
+    one command never mixes the two.
+
+    *optional_when_empty* maps a stage to the per-file stage that feeds it: a
+    missing directory is then not an error when that per-file directory exists
+    and holds no ``.nc`` (there was nothing to bin, so nothing to combine).
+
+    Returns ``(config_used, {stage: directory})``; exits with status 1, naming
+    every missing stage, otherwise.
+    """
+    import copy
+
+    from odas_tpw.config_base import iter_stage_dirs
+
+    no_trim = copy.deepcopy(config)
+    no_trim.setdefault("files", {}).update({"trim": False, "merge": False})
+    readings = [("as given", config), ("with files.trim/merge false", no_trim)]
+
+    used_label, used = readings[0]
+    found: dict[str, Path] = {}
+    for label, cfg in readings:
+        found = {}
+        for stage in stages:
+            directory = _existing_stage_dir(output_root, stage, cfg)
+            if directory is not None:
+                found[stage] = directory
+        if found or any(
+            _existing_stage_dir(output_root, feeder, cfg) is not None
+            for feeder in (optional_when_empty or {}).values()
+        ):
+            used_label, used = label, cfg
+            break
+
+    missing = []
+    for stage in stages:
+        if stage in found:
+            continue
+        feeder = (optional_when_empty or {}).get(stage)
+        if feeder is not None:
+            feeder_dir = _existing_stage_dir(output_root, feeder, used)
+            if feeder_dir is not None and not any(feeder_dir.glob("*.nc")):
+                continue
+        missing.append(stage)
+    if missing:
+        lines = [
+            f"Error: perturb {command}: no upstream directory for this "
+            f"configuration under {output_root}:"
+        ]
+        for stage in missing:
+            present = [d.name for _, d in iter_stage_dirs(output_root, stage)]
+            lines.append(
+                f"  {stage}: "
+                + (
+                    "holds "
+                    + ", ".join(present)
+                    + ", none with this configuration's signature (or several, "
+                    "from different code versions)"
+                    if present
+                    else f"no {stage}_NN directory at all"
+                )
+            )
+        lines.append(
+            f"{hint} with the same configuration and options. Directories of "
+            "other configurations are not used."
+        )
+        print("\n".join(lines), file=sys.stderr)
+        logging.getLogger(__name__).error("%s", " ".join(lines))
+        sys.exit(1)
+    if used is not config:
+        logging.getLogger(__name__).info(
+            "perturb %s: upstream directories resolved %s", command, used_label
+        )
+    return used, found
+
+
 def _cmd_bin(args: argparse.Namespace) -> None:
     """Depth/time bin profiles, diss, and chi."""
     config = _load_and_merge(args.config)
@@ -278,19 +422,32 @@ def _cmd_bin(args: argparse.Namespace) -> None:
     log_path = _install_logging(args, config)
     logging.getLogger(__name__).info("CLI bin, log: %s", log_path)
 
-    from odas_tpw.perturb.binning import bin_by_depth, bin_by_time, bin_chi, bin_diss
+    from odas_tpw.perturb.binning import (
+        VERTICAL_BIN_METHODS,
+        bin_by_depth,
+        bin_by_time,
+        bin_chi,
+        bin_diss,
+        coordinate_for_method,
+    )
     from odas_tpw.perturb.config import (
         DEFAULTS,
         config_dir_of,
         expand_config_dir,
-        merge_config,
         resolve_output_dir,
+        stage_signature,
     )
-    from odas_tpw.perturb.pipeline import _upstream_for
 
     files_cfg = config.get("files", {})
     output_root = Path(
         expand_config_dir(files_cfg.get("output_root", "results/"), config_dir_of(config))
+    )
+
+    # The per-profile directories of THIS config only (see
+    # _resolve_upstream_dirs); never every {stage}_NN under the root.
+    stages = tuple(s for s in ("profiles", "diss", "chi") if _stage_enabled(s, config))
+    config, src_dirs = _resolve_upstream_dirs(
+        "bin", config, output_root, stages, "Run `perturb run` (or the stage's own subcommand)"
     )
 
     binning_cfg = config.get("binning", {})
@@ -299,83 +456,67 @@ def _cmd_bin(args: argparse.Namespace) -> None:
     aggregation = binning_cfg.get("aggregation", DEFAULTS["binning"]["aggregation"])
     diagnostics = binning_cfg.get("diagnostics", False)
 
-    # Find profile output directories
-    import glob as globmod
+    def _binned_dst(stage: str) -> Path:
+        section, params, upstream = stage_signature(stage, config)
+        return resolve_output_dir(output_root, stage, section, params, upstream=upstream)
 
     # Bin profiles — binned dir resolved up front so per-input-file logs
     # (a.log, b.log, …) can be written into it via stage_log.
-    prof_dirs = sorted(globmod.glob(str(output_root / "profiles_[0-9][0-9]*")))
-    for prof_dir in prof_dirs:
-        prof_ncs = sorted(Path(prof_dir).glob("*.nc"))
-        if prof_ncs:
-            print(f"Binning profiles from {prof_dir}...")
-            binning_params = merge_config("binning", binning_cfg)
-            prof_binned_dir = resolve_output_dir(
-                output_root,
-                "profiles_binned",
-                "binning",
-                binning_params,
-                upstream=_upstream_for("profiles_binned", config),
+    prof_dir = src_dirs["profiles"]
+    prof_ncs = sorted(prof_dir.glob("*.nc"))
+    if prof_ncs:
+        print(f"Binning profiles from {prof_dir}...")
+        prof_binned_dir = _binned_dst("profiles_binned")
+        if bin_method in VERTICAL_BIN_METHODS:
+            ds = bin_by_depth(
+                prof_ncs,
+                bin_width,
+                aggregation,
+                diagnostics,
+                log_dir=prof_binned_dir,
+                coordinate=coordinate_for_method(bin_method),
             )
-            if bin_method == "depth":
-                ds = bin_by_depth(
-                    prof_ncs, bin_width, aggregation, diagnostics, log_dir=prof_binned_dir
-                )
-            else:
-                ds = bin_by_time(
-                    prof_ncs, bin_width, aggregation, diagnostics, log_dir=prof_binned_dir
-                )
-            if ds.data_vars:
-                stamp_provenance(ds.attrs, "binning", inherit=False)
-                ds.to_netcdf(prof_binned_dir / "binned.nc")
+        else:
+            ds = bin_by_time(
+                prof_ncs, bin_width, aggregation, diagnostics, log_dir=prof_binned_dir
+            )
+        if ds.data_vars:
+            stamp_provenance(ds.attrs, "binning", inherit=False)
+            ds.to_netcdf(prof_binned_dir / "binned.nc")
 
     # Bin diss
-    diss_dirs = sorted(globmod.glob(str(output_root / "diss_[0-9][0-9]*")))
-    for diss_dir in diss_dirs:
-        diss_ncs = sorted(Path(diss_dir).glob("*.nc"))
-        if diss_ncs:
-            print(f"Binning diss from {diss_dir}...")
-            diss_width = binning_cfg.get("diss_width") or bin_width
-            diss_agg = binning_cfg.get("diss_aggregation") or aggregation
-            diss_binned_dir = resolve_output_dir(
-                output_root,
-                "diss_binned",
-                "binning",
-                merge_config("binning", binning_cfg),
-                upstream=_upstream_for("diss_binned", config),
-            )
-            ds = bin_diss(
-                diss_ncs, diss_width, diss_agg, bin_method, diagnostics, log_dir=diss_binned_dir
-            )
-            if ds.data_vars:
-                stamp_provenance(ds.attrs, "binning", inherit=False)
-                ds.to_netcdf(diss_binned_dir / "binned.nc")
+    diss_dir = src_dirs["diss"]
+    diss_ncs = sorted(diss_dir.glob("*.nc"))
+    if diss_ncs:
+        print(f"Binning diss from {diss_dir}...")
+        diss_width = binning_cfg.get("diss_width") or bin_width
+        diss_agg = binning_cfg.get("diss_aggregation") or aggregation
+        diss_binned_dir = _binned_dst("diss_binned")
+        ds = bin_diss(
+            diss_ncs, diss_width, diss_agg, bin_method, diagnostics, log_dir=diss_binned_dir
+        )
+        if ds.data_vars:
+            stamp_provenance(ds.attrs, "binning", inherit=False)
+            ds.to_netcdf(diss_binned_dir / "binned.nc")
 
     # Bin chi
-    chi_dirs = sorted(globmod.glob(str(output_root / "chi_[0-9][0-9]*")))
-    for chi_dir in chi_dirs:
-        chi_ncs = sorted(Path(chi_dir).glob("*.nc"))
-        if chi_ncs:
-            print(f"Binning chi from {chi_dir}...")
-            chi_width = binning_cfg.get("chi_width") or binning_cfg.get("diss_width") or bin_width
-            chi_agg = (
-                binning_cfg.get("chi_aggregation")
-                or binning_cfg.get("diss_aggregation")
-                or aggregation
-            )
-            chi_binned_dir = resolve_output_dir(
-                output_root,
-                "chi_binned",
-                "binning",
-                merge_config("binning", binning_cfg),
-                upstream=_upstream_for("chi_binned", config),
-            )
-            ds = bin_chi(
-                chi_ncs, chi_width, chi_agg, bin_method, diagnostics, log_dir=chi_binned_dir
-            )
-            if ds.data_vars:
-                stamp_provenance(ds.attrs, "binning", inherit=False)
-                ds.to_netcdf(chi_binned_dir / "binned.nc")
+    chi_dir = src_dirs.get("chi")
+    chi_ncs = sorted(chi_dir.glob("*.nc")) if chi_dir is not None else []
+    if chi_ncs:
+        print(f"Binning chi from {chi_dir}...")
+        chi_width = binning_cfg.get("chi_width") or binning_cfg.get("diss_width") or bin_width
+        chi_agg = (
+            binning_cfg.get("chi_aggregation")
+            or binning_cfg.get("diss_aggregation")
+            or aggregation
+        )
+        chi_binned_dir = _binned_dst("chi_binned")
+        ds = bin_chi(
+            chi_ncs, chi_width, chi_agg, bin_method, diagnostics, log_dir=chi_binned_dir
+        )
+        if ds.data_vars:
+            stamp_provenance(ds.attrs, "binning", inherit=False)
+            ds.to_netcdf(chi_binned_dir / "binned.nc")
 
     print("Binning complete.")
 
@@ -395,16 +536,30 @@ def _cmd_combo(args: argparse.Namespace) -> None:
         DEFAULTS,
         config_dir_of,
         expand_config_dir,
-        merge_config,
         resolve_output_dir,
+        stage_signature,
     )
     from odas_tpw.perturb.logging_setup import stage_log
     from odas_tpw.perturb.netcdf_schema import CHI_SCHEMA, COMBO_SCHEMA, CTD_SCHEMA
-    from odas_tpw.perturb.pipeline import _upstream_for
 
     files_cfg = config.get("files", {})
     output_root = Path(
         expand_config_dir(files_cfg.get("output_root", "results/"), config_dir_of(config))
+    )
+
+    # The binned (and CTD) directories of THIS config only (see
+    # _resolve_upstream_dirs); never every {stage}_NN under the root.
+    feeders = {"profiles_binned": "profiles", "diss_binned": "diss"}
+    if _stage_enabled("chi", config):
+        feeders["chi_binned"] = "chi"
+    stages = tuple(feeders) + (("ctd",) if _stage_enabled("ctd", config) else ())
+    config, src_dirs = _resolve_upstream_dirs(
+        "combo",
+        config,
+        output_root,
+        stages,
+        "Run `perturb bin` (binned stages) or `perturb run`",
+        optional_when_empty=feeders,
     )
     netcdf_attrs = config.get("netcdf", {})
 
@@ -414,34 +569,30 @@ def _cmd_combo(args: argparse.Namespace) -> None:
     # uses time regardless — see _run_combo docstring.
     bin_method = config.get("binning", {}).get("method", DEFAULTS["binning"]["method"])
 
-    import glob as globmod
-
-    binning_p = merge_config("binning", config.get("binning"))
-
-    def _combo_dst(stage: str, section: str, params: dict) -> Path:
-        return resolve_output_dir(
-            output_root, stage, section, params,
-            upstream=_upstream_for(stage, config),
-        )
+    def _combo_dst(stage: str) -> Path:
+        section, params, upstream = stage_signature(stage, config)
+        return resolve_output_dir(output_root, stage, section, params, upstream=upstream)
 
     targets = [
         ("profiles_binned", "combo", COMBO_SCHEMA, make_combo),
         ("diss_binned", "diss_combo", COMBO_SCHEMA, make_combo),
         ("chi_binned", "chi_combo", CHI_SCHEMA, make_combo),
     ]
-    for src_prefix, dst_stage, schema, func in targets:
-        for d in sorted(globmod.glob(str(output_root / f"{src_prefix}_[0-9][0-9]*"))):
-            out_dir = _combo_dst(dst_stage, "binning", binning_p)
-            with stage_log(out_dir, "combo"):
-                out = func(d, out_dir, schema, netcdf_attrs=netcdf_attrs, method=bin_method)
-                if out:
-                    print(f"  Wrote {out}")
-
-    ctd_p = merge_config("ctd", config.get("ctd"))
-    for d in sorted(globmod.glob(str(output_root / "ctd_[0-9][0-9]*"))):
-        out_dir = _combo_dst("ctd_combo", "ctd", ctd_p)
+    for src_stage, dst_stage, schema, func in targets:
+        d = src_dirs.get(src_stage)
+        if d is None:
+            continue
+        out_dir = _combo_dst(dst_stage)
         with stage_log(out_dir, "combo"):
-            out = make_ctd_combo(d, out_dir, CTD_SCHEMA, netcdf_attrs=netcdf_attrs)
+            out = func(d, out_dir, schema, netcdf_attrs=netcdf_attrs, method=bin_method)
+            if out:
+                print(f"  Wrote {out}")
+
+    ctd_dir = src_dirs.get("ctd")
+    if ctd_dir is not None:
+        out_dir = _combo_dst("ctd_combo")
+        with stage_log(out_dir, "combo"):
+            out = make_ctd_combo(ctd_dir, out_dir, CTD_SCHEMA, netcdf_attrs=netcdf_attrs)
             if out:
                 print(f"  Wrote {out}")
 

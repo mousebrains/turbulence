@@ -147,6 +147,19 @@ Depth/time bin profiles, diss, and chi from previously computed output directori
 perturb bin -c config.yaml -o results/
 ```
 
+Only the `profiles_NN` / `diss_NN` / `chi_NN` directories whose signature is the
+given configuration's own are read, exactly as `perturb run` resolves them; give
+the same `-c` and `-o` as the run that made them. Directories of other
+configurations under the same output root are never used. If a stage the
+configuration runs has no directory with its signature, the command names the
+stage and exits with status 1 without writing anything. (Directories written by
+`perturb profiles|diss|chi|ctd`, which force `files.trim`/`files.merge` to
+false, are found when the configuration as given has none.) After a code
+update no directory carries the current code's signature; the one directory of
+the same configuration written by the older code is then used, with a warning,
+and the binned output goes to a new `*_binned_NN` for the current code. Two
+such directories are ambiguous and are refused.
+
 Does not accept `-j` (binning runs serially).
 
 ## `perturb combo`
@@ -156,6 +169,9 @@ Assemble combo NetCDFs from binned data directories.
 ```bash
 perturb combo -c config.yaml -o results/
 ```
+
+Reads only the `*_binned_NN` and `ctd_NN` directories of the given
+configuration, with the same rule and the same refusal as `perturb bin`.
 
 Does not accept `-j` (combo assembly runs serially).
 

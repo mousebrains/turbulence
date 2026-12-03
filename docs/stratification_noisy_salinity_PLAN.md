@@ -584,8 +584,10 @@ across sorts end to end; no stale 3-tuple callers). Findings:
 7. "(none order)" in the run summary (nit): **fixed**.
 8. The bit-identity fixture was untracked (nit): added in the commit.
 9. Stale design text (nit): annotated in sections 3A and 9.
-10. **Pre-existing hazard, not changed here**: `perturb bin` bins every
+10. **Pre-existing hazard, not changed here**: `perturb bin` binned every
     `profiles_NN`/`diss_NN`/`chi_NN` directory into the one binned directory
     resolved from the current config, so after a rerun the old and new
-    versions are binned in turn (the last, highest-numbered, wins) and their
-    logs mix. **Follow-up** issue.
+    versions were binned in turn (the last, highest-numbered, won) and their
+    logs mixed. **Fixed since** (issue #284): `perturb bin` and
+    `perturb combo` read only the directories carrying the config's own
+    signature and refuse when there is none.
