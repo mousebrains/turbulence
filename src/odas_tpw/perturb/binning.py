@@ -322,6 +322,14 @@ _PRESERVE_DATAVAR_ATTRS: frozenset[str] = frozenset(
 )
 
 
+#: Per-window METADATA of the diss and chi products, never binned (depth,
+#: altitude or time) and so never in a combo: each window's own length in
+#: samples and its spectral degrees of freedom (#284 M3). A bin mean of them
+#: (658.3 samples, dof 4.07) describes no window, and their attributes do not
+#: survive binning to say what they were.
+NOT_BINNED: frozenset[str] = frozenset({"diss_length_window", "dof_spec_window"})
+
+
 def _load_profile_snapshot(profile_file: Path) -> dict | None:
     """Read a profile NC once and return a snapshot for binning.
 
@@ -406,7 +414,7 @@ def _load_profile_snapshot(profile_file: Path) -> dict | None:
         data: dict[str, np.ndarray] = {}
         var_attrs: dict[str, dict] = {}
         for vname, var in ds.variables.items():
-            if vname == depth_var or vname in _SCALAR_NAMES:
+            if vname == depth_var or vname in _SCALAR_NAMES or vname in NOT_BINNED:
                 continue
             shape = var.shape
             if len(shape) != 1 or shape[0] != n_depth:
@@ -915,6 +923,8 @@ def bin_by_time(
 
                 binned_data = {"time": bin_centers}
                 for vname in ds.data_vars:
+                    if str(vname) in NOT_BINNED:
+                        continue  # per-window metadata: a mean of it means nothing
                     arr = ds[vname].values
                     if arr.ndim != 1 or len(arr) != len(t):
                         continue

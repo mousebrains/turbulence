@@ -541,7 +541,14 @@ class TestTimeBinningFindsTheTimeAxis:
                 t = (d["t"].values - d["t"].values[0]) / np.timedelta64(1, "s")
                 want = np.nanmean(d[name].values[t < 5.0])
                 np.testing.assert_allclose(b[name].values[0], want, rtol=1e-10)
-            assert (tmp_path / "out" / f"{stage}_combo_00" / "combo.nc").exists()
+            combo = tmp_path / "out" / f"{stage}_combo_00" / "combo.nc"
+            assert combo.exists()
+            # per-window metadata is in the product and in no bin or combo (#284 M3)
+            with xr.open_dataset(src) as d, xr.open_dataset(binned) as b:
+                assert "diss_length_window" in d
+                assert not {"diss_length_window", "dof_spec_window"} & set(b.variables)
+            with xr.open_dataset(combo) as c:
+                assert not {"diss_length_window", "dof_spec_window"} & set(c.variables)
 
     def test_unplaceable_files_fail_the_run_or_keep_being_reported(self, tmp_path, monkeypatch):
         """A real perturb run whose time binning cannot place a diss file.
@@ -597,6 +604,30 @@ class TestTimeBinningFindsTheTimeAxis:
             assert "data__SN479_0006_prof002.nc" in line, f"rerun={rerun}"
             written.append(binned.stat().st_mtime_ns)
         assert written[0] == written[1]  # the rerun found it up to date: not re-binned
+
+
+class TestPerWindowMetadataIsNotBinned:
+    """diss_length_window / dof_spec_window describe ONE window (#284 M3)."""
+
+    def _file(self, tmp_path):
+        n = 40
+        ds = _diss_layout(
+            {
+                "epsilonMean": np.full(n, 1e-8),
+                "depth": np.linspace(1.0, 20.0, n),
+                "diss_length_window": np.where(np.arange(n) < 30, 1024, 512).astype(np.int32),
+                "dof_spec_window": np.where(np.arange(n) < 30, 9.5, 1.9),
+            },
+            np.arange(n),
+        )
+        ds.to_netcdf(tmp_path / "d_prof001.nc")
+        return tmp_path / "d_prof001.nc"
+
+    @pytest.mark.parametrize("method", ["depth", "time"])
+    def test_not_in_the_binned_product(self, tmp_path, method):
+        out = bin_diss([self._file(tmp_path)], bin_width=10.0, method=method)
+        assert "epsilonMean" in out
+        assert not {"diss_length_window", "dof_spec_window"} & set(out.variables)
 
 
 class TestBinDiss:
