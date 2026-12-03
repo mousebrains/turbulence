@@ -148,17 +148,61 @@ perturb bin -c config.yaml -o results/
 ```
 
 Only the `profiles_NN` / `diss_NN` / `chi_NN` directories whose signature is the
-given configuration's own are read, exactly as `perturb run` resolves them; give
-the same `-c` and `-o` as the run that made them. Directories of other
-configurations under the same output root are never used. If a stage the
-configuration runs has no directory with its signature, the command names the
-stage and exits with status 1 without writing anything. (Directories written by
-`perturb profiles|diss|chi|ctd`, which force `files.trim`/`files.merge` to
-false, are found when the configuration as given has none.) After a code
-update no directory carries the current code's signature; the one directory of
-the same configuration written by the older code is then used, with a warning,
-and the binned output goes to a new `*_binned_NN` for the current code. Two
-such directories are ambiguous and are refused.
+given configuration's own are read, exactly as `perturb run` resolves them.
+Directories of other configurations under the same output root are never used.
+
+Give the command what the run that made the directories was given: the same
+`-c` and `-o`, and the same `--p-file-root` and `--hotel-file` if the run had
+them. Those two rewrite configuration every signature includes
+(`files.p_file_root`, `hotel.enable`/`hotel.file`); nothing is read from either
+path here.
+
+| Flag | Description |
+|------|-------------|
+| `--p-file-root DIR` | As given to the `perturb run` that wrote the directories |
+| `--hotel-file FILE` | As given to the `perturb run` that wrote the directories |
+
+**Which directories.** The configuration is read two ways:
+
+1. as given, which is what `perturb run` writes;
+2. with `files.trim` and `files.merge` forced to false, which is what
+   `perturb profiles|diss|chi|ctd` write (both keys are in the signature). If
+   the configuration already has both false there is only the first reading.
+
+A reading is usable only if every stage the configuration runs (`profiles`,
+`diss`, and `chi` when `chi.enable` is true) has a directory under it. One
+reading then serves every stage and names the output directories: the two are
+never mixed. If both are usable, the one whose worst match is best is taken,
+in this order, and the reading as given wins a tie:
+
+1. the exact signature (this configuration, the current code, this output root
+   text);
+2. the one directory of this configuration written by the current code under
+   another output root text (`-o results/` against `-o results`, or a tree that
+   was moved), used with an INFO log line;
+3. the one directory of this configuration written by another code version,
+   used with a warning. After a code update no directory carries the current
+   code's signature, so this is what lets the older directories be binned; the
+   output goes to a new `*_binned_NN` for the current code.
+
+Two or more directories of the same configuration with no exact match among
+them are ambiguous and count as missing.
+
+If no reading is usable the command prints, once, what each reading found for
+each stage and exits with status 1 without writing anything: the lookup comes
+before the log file is opened, so not even `logs/` or a missing output root is
+created.
+
+**A stage the configuration has disabled.** `perturb chi` forces `chi.enable`
+to true whatever the YAML says, so a `chi_NN` directory can exist for a
+configuration whose `chi.enable` is false (the default). For such a stage the
+directory is looked up with the stage forced on exactly as its own subcommand
+forces it, under the reading chosen above. If a directory with exactly that
+signature exists it is binned, into the `chi_binned_NN` a configuration with
+`chi.enable: true` resolves to, and an INFO log line says it was included
+because a matching directory exists. If none exists the stage is skipped
+silently. A match by another code version or another output root text does
+not count here.
 
 Does not accept `-j` (binning runs serially).
 
@@ -171,7 +215,20 @@ perturb combo -c config.yaml -o results/
 ```
 
 Reads only the `*_binned_NN` and `ctd_NN` directories of the given
-configuration, with the same rule and the same refusal as `perturb bin`.
+configuration, with the same options, the same two readings, the same
+preference and the same refusal as `perturb bin`. A `*_binned_NN` directory
+may be missing when the per-profile directory that feeds it exists and holds
+no `.nc` (nothing was binned, so there is nothing to combine).
+
+The disabled-stage rule applies to `chi_binned_NN` (when `chi.enable` is
+false) and to `ctd_NN` (when `ctd.enable` is false; `perturb ctd` forces it to
+true): a directory with exactly the forced signature is combined, with the
+INFO log line, and none is skipped silently.
+
+| Flag | Description |
+|------|-------------|
+| `--p-file-root DIR` | As given to the `perturb run` that wrote the directories |
+| `--hotel-file FILE` | As given to the `perturb run` that wrote the directories |
 
 Does not accept `-j` (combo assembly runs serially).
 

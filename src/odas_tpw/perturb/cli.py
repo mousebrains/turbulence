@@ -22,6 +22,7 @@ import argparse
 import logging
 import os
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -122,6 +123,46 @@ def _glob_p_files(patterns: list[str] | None) -> list[Path] | None:
     return p_files or None
 
 
+def _apply_run_overrides(args: argparse.Namespace, config: dict[str, Any]) -> None:
+    """Apply the `perturb run` options that rewrite HASHED configuration.
+
+    ``--p-file-root``, ``-o/--output`` and ``--hotel-file`` all land in
+    sections every stage signature includes. `perturb bin` and `perturb combo`
+    find their upstream directories by that signature, so they take the same
+    options and apply them here, with the code `perturb run` uses: a copy
+    would be free to drift, and then the directories of a run made with one of
+    these options could never be found again.
+    """
+    if getattr(args, "p_file_root", None):
+        config.setdefault("files", {})["p_file_root"] = args.p_file_root
+    if getattr(args, "output", None):
+        config.setdefault("files", {})["output_root"] = args.output
+    if getattr(args, "hotel_file", None):
+        config.setdefault("hotel", {})["enable"] = True
+        config.setdefault("hotel", {})["file"] = args.hotel_file
+
+
+# What `perturb chi` / `perturb ctd` force on top of the configuration. One
+# table for the subcommands and for `perturb bin|combo`, which look for the
+# directories those subcommands wrote.
+_FORCED_BY_SUBCOMMAND: dict[str, dict[str, dict[str, Any]]] = {
+    "chi": {"chi": {"enable": True}},
+    "ctd": {"ctd": {"enable": True}},
+}
+
+
+def _force_standalone(config: dict[str, Any]) -> None:
+    """`perturb profiles|diss|chi|ctd` never trim or merge (both keys are hashed)."""
+    config.setdefault("files", {})["trim"] = False
+    config.setdefault("files", {})["merge"] = False
+
+
+def _force_sections(config: dict[str, Any], extra: dict[str, dict[str, Any]]) -> None:
+    """Overlay *extra* (``{section: {key: value}}``) on *config*, in place."""
+    for section, values in extra.items():
+        config.setdefault(section, {}).update(values)
+
+
 def _run_analysis(
     args: argparse.Namespace,
     extra_config: dict[str, Any] | None = None,
@@ -134,12 +175,10 @@ def _run_analysis(
     if args.jobs is not None:
         config.setdefault("parallel", {})["jobs"] = args.jobs
 
-    config.setdefault("files", {})["trim"] = False
-    config.setdefault("files", {})["merge"] = False
+    _force_standalone(config)
 
     if extra_config:
-        for section, values in extra_config.items():
-            config.setdefault(section, {}).update(values)
+        _force_sections(config, extra_config)
 
     log_path = _install_logging(args, config)
     logging.getLogger(__name__).info("CLI %s, log: %s", args.command, log_path)
@@ -175,10 +214,7 @@ def _cmd_run(args: argparse.Namespace) -> None:
     """Run the full pipeline."""
     config = _load_and_merge(args.config)
 
-    if args.p_file_root:
-        config.setdefault("files", {})["p_file_root"] = args.p_file_root
-    if args.output:
-        config.setdefault("files", {})["output_root"] = args.output
+    _apply_run_overrides(args, config)
     if args.jobs is not None:
         config.setdefault("parallel", {})["jobs"] = args.jobs
 
@@ -186,10 +222,6 @@ def _cmd_run(args: argparse.Namespace) -> None:
     if args.files and not p_files:
         print("Error: no .p files found", file=sys.stderr)
         sys.exit(1)
-
-    if hasattr(args, "hotel_file") and args.hotel_file:
-        config.setdefault("hotel", {})["enable"] = True
-        config.setdefault("hotel", {})["file"] = args.hotel_file
 
     if getattr(args, "force", False):
         # Redo everything: bypass the per-file processing/bin/combo cache AND
@@ -261,47 +293,118 @@ def _cmd_diss(args: argparse.Namespace) -> None:
 
 
 def _cmd_chi(args: argparse.Namespace) -> None:
-    _run_analysis(args, extra_config={"chi": {"enable": True}})
+    _run_analysis(args, extra_config=_FORCED_BY_SUBCOMMAND["chi"])
 
 
 def _cmd_ctd(args: argparse.Namespace) -> None:
-    _run_analysis(args, extra_config={"ctd": {"enable": True}})
+    _run_analysis(args, extra_config=_FORCED_BY_SUBCOMMAND["ctd"])
 
 
-def _existing_stage_dir(output_root: Path, stage: str, config: dict) -> Path | None:
-    """The ``{stage}_NN`` directory `perturb run` made for *config*, or None.
+@dataclass(frozen=True)
+class _StageMatch:
+    """How the lookup of one ``{stage}_NN`` directory came out.
+
+    ``kind`` is ``exact`` (the configuration's own signature, current code),
+    ``root`` (same configuration and code, another ``files.output_root``
+    text), ``engine`` (same configuration, another code version),
+    ``ambiguous`` (several directories carry the configuration and none is
+    exact) or ``absent``. ``directory`` is set for the first three only.
+    """
+
+    stage: str
+    directory: Path | None
+    kind: str
+    present: tuple[str, ...]
+    same_config: tuple[str, ...] = ()
+
+    def describe(self) -> str:
+        """One line for the refusal message."""
+        if self.directory is not None:
+            note = {
+                "exact": "",
+                "root": " (same configuration and code, another output root path)",
+                "engine": " (same configuration, written by another code version)",
+            }[self.kind]
+            return f"{self.stage}: {self.directory.name}{note}"
+        if self.kind == "ambiguous":
+            return (
+                f"{self.stage}: {', '.join(self.same_config)} all carry this "
+                "configuration (other code versions or output root paths); "
+                "which one to use is ambiguous"
+            )
+        if self.present:
+            return (
+                f"{self.stage}: holds {', '.join(self.present)}, none with this "
+                "configuration's signature"
+            )
+        return f"{self.stage}: no {self.stage}_NN directory at all"
+
+
+# Preference among the usable kinds: lower is better.
+_MATCH_RANK = {"exact": 0, "root": 1, "engine": 2}
+
+
+def _stored_engine(directory: Path) -> str | None:
+    """The code fingerprint in *directory*'s stored signature, or None."""
+    import json
+
+    sigs = sorted(directory.glob(".params_sha256_*"))
+    if not sigs:
+        return None
+    try:
+        engine = json.loads(sigs[0].read_text(encoding="utf-8")).get("_engine")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return engine.get("fingerprint") if isinstance(engine, dict) else None
+
+
+def _match_stage_dir(output_root: Path, stage: str, config: dict) -> _StageMatch:
+    """Look up the ``{stage}_NN`` directory `perturb run` made for *config*.
 
     The same signature the pipeline passes to ``resolve_output_dir``
     (``stage_signature``), looked up WITHOUT creating anything.
 
-    The signature includes the code version (``_engine``), so after any code
-    update no directory matches exactly. The directory of the same
-    configuration written by another code version is then used, with a
-    warning, provided there is exactly one: that is still this configuration's
-    data, which the directory of a different configuration never is. Two or
-    more such directories are ambiguous and give None.
+    The signature includes the code version (``_engine``) and the text of
+    ``files.output_root``, neither of which changes what the configuration
+    asks for. When no directory matches exactly, a directory whose signature
+    differs only in those is still this configuration's data, which the
+    directory of a different configuration never is:
+
+    - one written by the CURRENT code under another output root text
+      (``-o root/`` against ``root``, or a tree that was moved) is ``root``;
+    - failing that, the only one written by another code version is
+      ``engine``;
+    - anything else with two or more candidates is ``ambiguous``.
+
+    The root text cannot be normalized away instead: it is hashed verbatim
+    (the default is ``results/``), so stripping a trailing slash would change
+    the signature of every directory already on disk.
     """
     from odas_tpw.config_base import iter_stage_dirs
     from odas_tpw.perturb import resolve
-    from odas_tpw.perturb.config import compute_hash, stage_signature
+    from odas_tpw.perturb.config import compute_hash, engine_fingerprint, stage_signature
 
     section, params, upstream = stage_signature(stage, config)
     target = compute_hash(section, params, upstream=upstream)
     candidates = [d for _, d in iter_stage_dirs(output_root, stage)]
+    present = tuple(d.name for d in candidates)
     for directory in candidates:
         if (directory / f".params_sha256_{target}").exists():
-            return directory
+            return _StageMatch(stage, directory, "exact", present)
     want = resolve._want_signature(config, stage)
     same_config = [d for d in candidates if resolve._read_signature(d) == want]
-    if len(same_config) == 1:
-        logging.getLogger(__name__).warning(
-            "%s was written by another code version (or under another spelling "
-            "of the output root); it carries this configuration, so it is used. "
-            "`perturb run` recomputes it with the current code.",
-            same_config[0],
-        )
-        return same_config[0]
-    return None
+    current = [d for d in same_config if _stored_engine(d) == engine_fingerprint()]
+    if len(current) == 1:
+        return _StageMatch(stage, current[0], "root", present)
+    if not current and len(same_config) == 1:
+        return _StageMatch(stage, same_config[0], "engine", present)
+    return _StageMatch(
+        stage,
+        None,
+        "ambiguous" if same_config else "absent",
+        present,
+        tuple(d.name for d in same_config),
+    )
 
 
 def _stage_enabled(stage: str, config: dict) -> bool:
@@ -322,7 +425,8 @@ def _resolve_upstream_dirs(
     stages: tuple[str, ...],
     hint: str,
     optional_when_empty: dict[str, str] | None = None,
-) -> tuple[dict, dict[str, Path]]:
+    if_present: dict[str, str] | None = None,
+) -> tuple[dict, dict[str, Path], list[tuple[int, str]]]:
     """Find the upstream directory of each of *stages* for THIS config.
 
     `perturb bin` and `perturb combo` used to glob every ``{stage}_NN``
@@ -333,94 +437,186 @@ def _resolve_upstream_dirs(
     is the config's own, exactly as `perturb run` resolves it, and refuse when
     there is none.
 
-    Two readings of the config are tried, in order: as given (what
-    `perturb run` writes), then with ``files.trim``/``files.merge`` forced
-    false (what `perturb profiles|diss|chi|ctd` write; both keys are hashed).
-    The first reading under which any of *stages* (or of the per-file stages
-    feeding them) exists is used for ALL of them and for the destination, so
-    one command never mixes the two.
+    Two readings of the config are tried: as given (what `perturb run`
+    writes), and with ``files.trim``/``files.merge`` forced false (what
+    `perturb profiles|diss|chi|ctd` write; both keys are hashed). A reading is
+    usable only when EVERY one of *stages* resolves under it, and one reading
+    serves all the stages and the destination: the two are never mixed. Among
+    usable readings the one whose worst match is best wins (exact, then
+    another output root text, then another code version; see
+    `_match_stage_dir`), the reading as given winning a tie. So a partial set
+    under one reading never shadows a complete set under the other, and
+    another code version's directories never outrank the current code's.
 
     *optional_when_empty* maps a stage to the per-file stage that feeds it: a
     missing directory is then not an error when that per-file directory exists
     and holds no ``.nc`` (there was nothing to bin, so nothing to combine).
 
-    Returns ``(config_used, {stage: directory})``; exits with status 1, naming
-    every missing stage, otherwise.
+    *if_present* maps a stage the configuration has DISABLED to the subcommand
+    (`chi`, `ctd`) that forces it on. `perturb chi -c cfg` writes a chi
+    directory whatever ``chi.enable`` says, so the stage is looked up under
+    the chosen reading with the same forcing: an exact match is included (and
+    the returned config carries the forcing, so the destination has the
+    signature a run with the stage enabled gives it); no match is not an
+    error.
+
+    Nothing is written and nothing is logged here, so a refusal leaves the
+    output root untouched: the caller installs logging afterwards and emits
+    the returned notes. Each directory is looked up once per reading.
+
+    Returns ``(config_used, {stage: directory}, [(level, message)])``; exits
+    with status 1, listing what each reading found, when none is complete.
     """
     import copy
 
-    from odas_tpw.config_base import iter_stage_dirs
+    from odas_tpw.perturb.config import merge_config
 
-    no_trim = copy.deepcopy(config)
-    no_trim.setdefault("files", {}).update({"trim": False, "merge": False})
-    readings = [("as given", config), ("with files.trim/merge false", no_trim)]
-
-    used_label, used = readings[0]
-    found: dict[str, Path] = {}
-    for label, cfg in readings:
-        found = {}
-        for stage in stages:
-            directory = _existing_stage_dir(output_root, stage, cfg)
-            if directory is not None:
-                found[stage] = directory
-        if found or any(
-            _existing_stage_dir(output_root, feeder, cfg) is not None
-            for feeder in (optional_when_empty or {}).values()
-        ):
-            used_label, used = label, cfg
-            break
-
-    missing = []
-    for stage in stages:
-        if stage in found:
-            continue
-        feeder = (optional_when_empty or {}).get(stage)
-        if feeder is not None:
-            feeder_dir = _existing_stage_dir(output_root, feeder, used)
-            if feeder_dir is not None and not any(feeder_dir.glob("*.nc")):
-                continue
-        missing.append(stage)
-    if missing:
-        lines = [
-            f"Error: perturb {command}: no upstream directory for this "
-            f"configuration under {output_root}:"
-        ]
-        for stage in missing:
-            present = [d.name for _, d in iter_stage_dirs(output_root, stage)]
-            lines.append(
-                f"  {stage}: "
-                + (
-                    "holds "
-                    + ", ".join(present)
-                    + ", none with this configuration's signature (or several, "
-                    "from different code versions)"
-                    if present
-                    else f"no {stage}_NN directory at all"
-                )
+    feeders = optional_when_empty or {}
+    readings: list[tuple[str, dict]] = [("as given (what `perturb run` writes)", config)]
+    files = merge_config("files", config.get("files"))
+    if files.get("trim") or files.get("merge"):
+        standalone = copy.deepcopy(config)
+        _force_standalone(standalone)
+        readings.append(
+            (
+                "with files.trim/merge false (what `perturb profiles|diss|chi|ctd` write)",
+                standalone,
             )
+        )
+
+    cache: dict[tuple[int, str], _StageMatch] = {}
+
+    def match(index: int, stage: str) -> _StageMatch:
+        key = (index, stage)
+        if key not in cache:
+            cache[key] = _match_stage_dir(output_root, stage, readings[index][1])
+        return cache[key]
+
+    def evaluate(index: int) -> tuple[bool, int, list[str]]:
+        complete, worst, lines = True, 0, []
+        for stage in stages:
+            hit = match(index, stage)
+            if hit.directory is not None:
+                worst = max(worst, _MATCH_RANK[hit.kind])
+                lines.append(hit.describe())
+                continue
+            fed_by = match(index, feeders[stage]) if stage in feeders else None
+            if (
+                fed_by is not None
+                and fed_by.directory is not None
+                and not any(fed_by.directory.glob("*.nc"))
+            ):
+                worst = max(worst, _MATCH_RANK[fed_by.kind])
+                lines.append(
+                    f"{stage}: none, and none needed ({fed_by.directory.name} holds no .nc)"
+                )
+                continue
+            complete = False
+            lines.append(hit.describe())
+        return complete, worst, lines
+
+    evaluated = [evaluate(index) for index in range(len(readings))]
+    usable = [index for index, (complete, _, _) in enumerate(evaluated) if complete]
+    if not usable:
+        lines = [
+            f"Error: perturb {command}: no reading of this configuration has all "
+            f"of its upstream directories under {output_root}:"
+        ]
+        for (label, _), (_, _, found_lines) in zip(readings, evaluated, strict=True):
+            lines.append(f"  configuration {label}:")
+            lines.extend(f"    {line}" for line in found_lines)
         lines.append(
             f"{hint} with the same configuration and options. Directories of "
-            "other configurations are not used."
+            "other configurations are not used, and the readings are never mixed."
         )
         print("\n".join(lines), file=sys.stderr)
-        logging.getLogger(__name__).error("%s", " ".join(lines))
         sys.exit(1)
-    if used is not config:
-        logging.getLogger(__name__).info(
-            "perturb %s: upstream directories resolved %s", command, used_label
+
+    # min() keeps the first of equals: the reading as given wins a tie.
+    chosen = min(usable, key=lambda index: evaluated[index][1])
+    label, used = readings[chosen]
+    found: dict[str, Path] = {}
+    notes: list[tuple[int, str]] = []
+    if chosen:
+        notes.append(
+            (logging.INFO, f"perturb {command}: upstream directories resolved {label}")
         )
-    return used, found
+    for stage in stages:
+        hit = match(chosen, stage)
+        if hit.directory is None:
+            continue
+        found[stage] = hit.directory
+        if hit.kind == "engine":
+            notes.append(
+                (
+                    logging.WARNING,
+                    f"{hit.directory} was written by another code version; it "
+                    "carries this configuration, so it is used. `perturb run` "
+                    "recomputes it with the current code.",
+                )
+            )
+        elif hit.kind == "root":
+            notes.append(
+                (
+                    logging.INFO,
+                    f"{hit.directory} was written by the current code for this "
+                    "configuration under another output root path "
+                    "(files.output_root or -o: spelled differently, or the tree "
+                    "was moved); it is used.",
+                )
+            )
+
+    for stage, subcommand in (if_present or {}).items():
+        forcing = _FORCED_BY_SUBCOMMAND[subcommand]
+        forced = copy.deepcopy(used)
+        _force_sections(forced, forcing)
+        hit = _match_stage_dir(output_root, stage, forced)
+        if hit.kind != "exact" or hit.directory is None:
+            continue
+        used = forced
+        found[stage] = hit.directory
+        notes.append(
+            (
+                logging.INFO,
+                f"perturb {command}: {hit.directory} is included although the "
+                f"configuration has {subcommand}.enable false, because a "
+                f"directory with the signature `perturb {subcommand}` (or a run "
+                f"with {subcommand}.enable true) gives it exists.",
+            )
+        )
+    return used, found, notes
+
+
+def _emit_notes(notes: list[tuple[int, str]]) -> None:
+    """Log what `_resolve_upstream_dirs` found, once logging is installed."""
+    log = logging.getLogger(__name__)
+    for level, message in notes:
+        log.log(level, "%s", message)
 
 
 def _cmd_bin(args: argparse.Namespace) -> None:
     """Depth/time bin profiles, diss, and chi."""
     config = _load_and_merge(args.config)
+    _apply_run_overrides(args, config)
+    output_root = _resolve_output_root(args, config)
 
-    if args.output:
-        config.setdefault("files", {})["output_root"] = args.output
+    # The per-profile directories of THIS config only (see
+    # _resolve_upstream_dirs); never every {stage}_NN under the root. Resolved
+    # BEFORE logging is installed: a refusal then writes nothing at all, not
+    # even <output_root>/logs/.
+    required = tuple(s for s in ("profiles", "diss", "chi") if _stage_enabled(s, config))
+    config, src_dirs, notes = _resolve_upstream_dirs(
+        "bin",
+        config,
+        output_root,
+        required,
+        "Run `perturb run` (or the stage's own subcommand)",
+        if_present={} if "chi" in required else {"chi": "chi"},
+    )
 
     log_path = _install_logging(args, config)
     logging.getLogger(__name__).info("CLI bin, log: %s", log_path)
+    _emit_notes(notes)
 
     from odas_tpw.perturb.binning import (
         VERTICAL_BIN_METHODS,
@@ -430,25 +626,7 @@ def _cmd_bin(args: argparse.Namespace) -> None:
         bin_diss,
         coordinate_for_method,
     )
-    from odas_tpw.perturb.config import (
-        DEFAULTS,
-        config_dir_of,
-        expand_config_dir,
-        resolve_output_dir,
-        stage_signature,
-    )
-
-    files_cfg = config.get("files", {})
-    output_root = Path(
-        expand_config_dir(files_cfg.get("output_root", "results/"), config_dir_of(config))
-    )
-
-    # The per-profile directories of THIS config only (see
-    # _resolve_upstream_dirs); never every {stage}_NN under the root.
-    stages = tuple(s for s in ("profiles", "diss", "chi") if _stage_enabled(s, config))
-    config, src_dirs = _resolve_upstream_dirs(
-        "bin", config, output_root, stages, "Run `perturb run` (or the stage's own subcommand)"
-    )
+    from odas_tpw.perturb.config import DEFAULTS, resolve_output_dir, stage_signature
 
     binning_cfg = config.get("binning", {})
     bin_method = binning_cfg.get("method", DEFAULTS["binning"]["method"])
@@ -524,43 +702,42 @@ def _cmd_bin(args: argparse.Namespace) -> None:
 def _cmd_combo(args: argparse.Namespace) -> None:
     """Assemble combo NetCDFs from binned data."""
     config = _load_and_merge(args.config)
-
-    if args.output:
-        config.setdefault("files", {})["output_root"] = args.output
-
-    log_path = _install_logging(args, config)
-    logging.getLogger(__name__).info("CLI combo, log: %s", log_path)
-
-    from odas_tpw.perturb.combo import make_combo, make_ctd_combo
-    from odas_tpw.perturb.config import (
-        DEFAULTS,
-        config_dir_of,
-        expand_config_dir,
-        resolve_output_dir,
-        stage_signature,
-    )
-    from odas_tpw.perturb.logging_setup import stage_log
-    from odas_tpw.perturb.netcdf_schema import CHI_SCHEMA, COMBO_SCHEMA, CTD_SCHEMA
-
-    files_cfg = config.get("files", {})
-    output_root = Path(
-        expand_config_dir(files_cfg.get("output_root", "results/"), config_dir_of(config))
-    )
+    _apply_run_overrides(args, config)
+    output_root = _resolve_output_root(args, config)
 
     # The binned (and CTD) directories of THIS config only (see
-    # _resolve_upstream_dirs); never every {stage}_NN under the root.
+    # _resolve_upstream_dirs); never every {stage}_NN under the root. Resolved
+    # before logging is installed, so a refusal writes nothing at all.
     feeders = {"profiles_binned": "profiles", "diss_binned": "diss"}
+    if_present = {}
     if _stage_enabled("chi", config):
         feeders["chi_binned"] = "chi"
-    stages = tuple(feeders) + (("ctd",) if _stage_enabled("ctd", config) else ())
-    config, src_dirs = _resolve_upstream_dirs(
+    else:
+        if_present["chi_binned"] = "chi"
+    required = tuple(feeders)
+    if _stage_enabled("ctd", config):
+        required += ("ctd",)
+    else:
+        if_present["ctd"] = "ctd"
+    config, src_dirs, notes = _resolve_upstream_dirs(
         "combo",
         config,
         output_root,
-        stages,
+        required,
         "Run `perturb bin` (binned stages) or `perturb run`",
         optional_when_empty=feeders,
+        if_present=if_present,
     )
+
+    log_path = _install_logging(args, config)
+    logging.getLogger(__name__).info("CLI combo, log: %s", log_path)
+    _emit_notes(notes)
+
+    from odas_tpw.perturb.combo import make_combo, make_ctd_combo
+    from odas_tpw.perturb.config import DEFAULTS, resolve_output_dir, stage_signature
+    from odas_tpw.perturb.logging_setup import stage_log
+    from odas_tpw.perturb.netcdf_schema import CHI_SCHEMA, COMBO_SCHEMA, CTD_SCHEMA
+
     netcdf_attrs = config.get("netcdf", {})
 
     # Combo glue method follows the binning method: ``depth`` for vertical
@@ -663,12 +840,31 @@ def _add_file_args(parser: argparse.ArgumentParser) -> None:
         metavar="FILE",
         help=".p file paths or glob patterns",
     )
+    _add_p_file_root_arg(parser)
+
+
+def _add_p_file_root_arg(parser: argparse.ArgumentParser, purpose: str = "") -> None:
+    """Add --p-file-root (rewrites the hashed ``files.p_file_root``)."""
     parser.add_argument(
         "--p-file-root",
         metavar="DIR",
         default=None,
-        help="root directory for .p file discovery",
+        help="root directory for .p file discovery" + purpose,
     )
+
+
+def _add_hotel_file_arg(parser: argparse.ArgumentParser, purpose: str = "") -> None:
+    """Add --hotel-file (rewrites the hashed ``hotel.enable`` / ``hotel.file``)."""
+    parser.add_argument(
+        "--hotel-file",
+        metavar="FILE",
+        help="hotel file (CSV, NetCDF, or .mat) with external telemetry" + purpose,
+    )
+
+
+# `perturb bin|combo` read no .p or hotel file; the options only reproduce the
+# run's configuration, whose signature names the directories to read.
+_AS_THE_RUN = " (give it exactly as the run that wrote the directories was given it)"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -690,11 +886,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common_args(p_run)
     _add_parallel_args(p_run)
     _add_file_args(p_run)
-    p_run.add_argument(
-        "--hotel-file",
-        metavar="FILE",
-        help="hotel file (CSV, NetCDF, or .mat) with external telemetry",
-    )
+    _add_hotel_file_arg(p_run)
     p_run.add_argument(
         "--force",
         action="store_true",
@@ -740,10 +932,14 @@ def build_parser() -> argparse.ArgumentParser:
     # bin
     p_bin = sub.add_parser("bin", help="depth/time bin profiles, diss, chi")
     _add_common_args(p_bin)
+    _add_p_file_root_arg(p_bin, _AS_THE_RUN)
+    _add_hotel_file_arg(p_bin, _AS_THE_RUN)
 
     # combo
     p_combo = sub.add_parser("combo", help="assemble combo NetCDFs")
     _add_common_args(p_combo)
+    _add_p_file_root_arg(p_combo, _AS_THE_RUN)
+    _add_hotel_file_arg(p_combo, _AS_THE_RUN)
 
     # sections
     from odas_tpw.perturb import mk_sections

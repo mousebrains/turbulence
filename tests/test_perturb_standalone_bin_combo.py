@@ -284,3 +284,329 @@ def test_directory_of_the_same_config_from_another_code_version_is_used(
     finally:
         monkeypatch.delenv(C._ENGINE_OVERRIDE_ENV, raising=False)
         C.engine_fingerprint.cache_clear()
+
+
+# ---------------------------------------------------------------------------
+# Review of #284 H7: which reading, which options, which optional stages
+# ---------------------------------------------------------------------------
+
+
+def _yaml(root: Path, where: Path, name: str, **sections: dict) -> Path:
+    """Config A with whole sections replaced, written as *name*.yaml."""
+    cfg = _config("A", root)
+    cfg.update(sections)
+    path = where / f"{name}_{root.name}.yaml"
+    path.write_text(_dump(cfg), encoding="utf-8")
+    return path
+
+
+def _standalone(cfg: dict, **forced: dict) -> dict:
+    """*cfg* as `perturb profiles|diss|chi|ctd` see it (written out here, not
+    taken from the CLI, so the tests do not lean on the code under test)."""
+    cfg.setdefault("files", {}).update({"trim": False, "merge": False})
+    for section, values in forced.items():
+        cfg.setdefault(section, {}).update(values)
+    return cfg
+
+
+def _fill(dirs: dict[str, Path], value: float) -> None:
+    """One synthetic product in every per-file directory of *dirs*."""
+    t0 = np.datetime64("2025-01-15T00:00:00", "ns")
+    for stage in ("profiles", "diss", "chi"):
+        if stage in dirs:
+            xr.Dataset(
+                {
+                    "depth": (("time",), np.arange(1.0, 6.0)),
+                    "T": (("time",), np.full(5, value)),
+                    "lat": ((), 15.0),
+                    "lon": ((), 145.0),
+                    "stime": ((), t0),
+                    "etime": ((), t0 + np.timedelta64(5, "m")),
+                },
+                coords={"time": np.arange(5.0)},
+            ).to_netcdf(dirs[stage] / "cast_0000_prof001.nc")
+    if "ctd" in dirs:
+        xr.Dataset(
+            {"T": (("time",), np.full(6, value))},
+            coords={"time": t0 + np.arange(6) * np.timedelta64(1, "s")},
+        ).to_netcdf(dirs["ctd"] / "cast_0000.nc")
+
+
+def _binned_value(root: Path, stage: str, cfg: dict) -> float | None:
+    directory = _dir_for(root, stage, cfg)
+    if directory is None or not (directory / "binned.nc").exists():
+        return None
+    with xr.open_dataset(directory / "binned.nc") as ds:
+        return float(np.nanmax(ds["T"]))
+
+
+def _names(root: Path) -> list[str]:
+    return sorted(p.name for p in root.iterdir())
+
+
+def _info_args(yaml_path: Path) -> Namespace:
+    return Namespace(config=str(yaml_path), output=None, stdout=False, log_level="INFO")
+
+
+@pytest.fixture
+def engine(monkeypatch):
+    """Set the code fingerprint the signatures carry; restored afterwards."""
+    from odas_tpw.perturb import config as C
+
+    def _set(name: str) -> None:
+        monkeypatch.setenv(C._ENGINE_OVERRIDE_ENV, name)
+        C.engine_fingerprint.cache_clear()
+
+    yield _set
+    monkeypatch.delenv(C._ENGINE_OVERRIDE_ENV, raising=False)
+    C.engine_fingerprint.cache_clear()
+
+
+def test_partial_set_as_given_does_not_shadow_a_complete_standalone_set(tmp_path):
+    """`perturb run` with chi off, then chi enabled in the YAML and
+    `perturb chi`: the configuration as given finds profiles and diss (the
+    run's) but no chi; with trim/merge false it finds all three. The complete
+    reading is the one to use, for every stage."""
+    root = tmp_path / "out"
+    root.mkdir()
+    off = _yaml(root, tmp_path, "off", chi={"enable": False})
+    on = _yaml(root, tmp_path, "on", chi={"enable": True})
+    _fill(pl._setup_output_dirs(_loaded(off)), 1.0)  # perturb run, chi off
+    standalone = _standalone(_loaded(on))
+    dirs = pl._setup_output_dirs(standalone)  # perturb chi -c on.yaml
+    _fill(dirs, 9.0)
+    assert dirs["profiles"].name == "profiles_01" and dirs["chi"].name == "chi_00"
+
+    cli._cmd_bin(_args(on))
+    for stage in ("profiles_binned", "diss_binned", "chi_binned"):
+        assert _binned_value(root, stage, standalone) == 9.0, stage
+    # ... and nothing was filed under the reading that was not used.
+    assert _dir_for(root, "profiles_binned", _loaded(on)) is None
+
+
+def test_current_code_set_outranks_another_code_versions_set(tmp_path, engine, caplog):
+    """An old-code `perturb run` set (found as given, by the fallback) must
+    not be preferred to a current-code `perturb profiles|diss|chi` set (found
+    exactly, with trim/merge false)."""
+    import logging
+
+    root = tmp_path / "out"
+    root.mkdir()
+    path = _write_yaml("A", root, tmp_path)
+    engine("engine-old")
+    _fill(pl._setup_output_dirs(_loaded(path)), 1.0)
+    engine("engine-new")
+    standalone = _standalone(_loaded(path))
+    _fill(pl._setup_output_dirs(standalone), 9.0)
+
+    with caplog.at_level(logging.WARNING, logger="odas_tpw.perturb.cli"):
+        cli._cmd_bin(_args(path))
+    assert _binned_value(root, "diss_binned", standalone) == 9.0
+    assert _dir_for(root, "diss_binned", _loaded(path)) is None
+    assert "another code version" not in caplog.text
+
+
+def test_refusal_lists_what_each_reading_found_once_and_writes_nothing(
+    tmp_path, capsys, caplog
+):
+    """Neither reading is complete: say what each found, once, on stderr, and
+    leave the output root exactly as it was (no logs/ either)."""
+    import logging
+
+    root = tmp_path / "out"
+    root.mkdir()
+    path = _write_yaml("A", root, tmp_path)
+    as_given = pl._setup_output_dirs(_loaded(path))
+    for stage in ("diss", "chi"):  # as given: profiles only
+        (as_given[stage] / next(as_given[stage].glob(".params_sha256_*")).name).unlink()
+        as_given[stage].rmdir()
+    standalone = pl._setup_output_dirs(_standalone(_loaded(path)))
+    standalone["profiles"].joinpath(
+        next(standalone["profiles"].glob(".params_sha256_*")).name
+    ).unlink()
+    standalone["profiles"].rmdir()  # trim/merge false: diss and chi only
+    before = _names(root)
+    assert "logs" not in before
+
+    with caplog.at_level(logging.DEBUG), pytest.raises(SystemExit) as exc:
+        cli._cmd_bin(_args(path))
+    assert exc.value.code == 1
+    err = capsys.readouterr().err
+    assert err.count("Error: perturb bin") == 1
+    given, _, forced = err.partition("configuration with files.trim/merge false")
+    assert "configuration as given" in given
+    assert "    profiles: profiles_00\n" in given
+    assert "    diss: holds diss_00, none with this configuration's signature" in given
+    assert "    profiles: holds profiles_00, none with" in forced
+    assert "    diss: diss_00\n" in forced and "    chi: chi_00\n" in forced
+    assert not [r for r in caplog.records if r.name.startswith("odas_tpw")]
+    assert _names(root) == before
+
+    # A root that does not exist is not created by the refusal.
+    gone = tmp_path / "never"
+    with pytest.raises(SystemExit):
+        cli._cmd_combo(_args(_write_yaml("A", gone, tmp_path)))
+    assert not gone.exists()
+
+
+@pytest.mark.parametrize(
+    "option, value",
+    [("--p-file-root", "/data/elsewhere"), ("--hotel-file", "/data/hotel.nc")],
+)
+def test_bin_and_combo_take_the_run_options_that_are_hashed(tmp_path, option, value):
+    """`perturb run --p-file-root X` / `--hotel-file F` rewrite hashed config;
+    `perturb bin|combo` given the same option find that run's directories."""
+    root = tmp_path / "out"
+    root.mkdir()
+    path = _yaml(root, tmp_path, "opt", hotel={"max_gap": 10})
+    cfg = _loaded(path)
+    if option == "--p-file-root":
+        cfg.setdefault("files", {})["p_file_root"] = value
+    else:
+        cfg.setdefault("hotel", {}).update({"enable": True, "file": value})
+    dirs = pl._setup_output_dirs(cfg)  # what `perturb run <option> <value>` made
+    _fill(dirs, 3.0)
+
+    common = ["-c", str(path), "--log-level", "WARNING"]
+    with pytest.raises(SystemExit):  # without the option: another configuration
+        cli.main(["bin", *common])
+    cli.main(["bin", *common, option, value])
+    assert _binned_value(root, "diss_binned", cfg) == 3.0
+    with pytest.raises(SystemExit):
+        cli.main(["combo", *common])
+    cli.main(["combo", *common, option, value])
+    for stage in ("combo", "diss_combo", "chi_combo", "ctd_combo"):
+        directory = _dir_for(root, stage, cfg)
+        assert directory is not None and (directory / "combo.nc").exists(), stage
+
+
+def test_run_bin_and_combo_apply_the_hashed_options_with_one_function():
+    """One function, so `bin`/`combo` cannot drift from `run`."""
+    args = Namespace(p_file_root="/p", output="/o", hotel_file="/h.nc")
+    cfg: dict = {}
+    cli._apply_run_overrides(args, cfg)
+    assert cfg == {
+        "files": {"p_file_root": "/p", "output_root": "/o"},
+        "hotel": {"enable": True, "file": "/h.nc"},
+    }
+    import inspect
+
+    for func in (cli._cmd_run, cli._cmd_bin, cli._cmd_combo):
+        assert "_apply_run_overrides(args, config)" in inspect.getsource(func)
+
+
+@pytest.mark.parametrize("stage", ["chi", "ctd"])
+def test_directory_of_a_disabled_stage_made_by_its_subcommand_is_included(
+    tmp_path, caplog, stage
+):
+    """`perturb chi` / `perturb ctd` force their stage on whatever the YAML
+    says. With the stage disabled in the YAML, `perturb bin|combo` look for the
+    directory under the same forcing and include it when it is there."""
+    import logging
+
+    root = tmp_path / "out"
+    root.mkdir()
+    path = _yaml(root, tmp_path, "off", chi={"enable": False}, ctd={"enable": False})
+    forced = _standalone(_loaded(path), **{stage: {"enable": True}})
+    dirs = pl._setup_output_dirs(forced)  # perturb <stage> -c off.yaml
+    assert stage in dirs
+    _fill(dirs, 4.0)
+
+    with caplog.at_level(logging.INFO, logger="odas_tpw.perturb.cli"):
+        cli._cmd_bin(_info_args(path))
+        cli._cmd_combo(_info_args(path))
+    combo = _dir_for(root, f"{stage}_combo", forced)
+    assert combo is not None and (combo / "combo.nc").exists()
+    if stage == "chi":
+        assert _binned_value(root, "chi_binned", forced) == 4.0
+    included = [
+        r.getMessage() for r in caplog.records
+        if f"{stage}.enable false" in r.getMessage()
+    ]
+    # bin + combo for chi; combo alone reads ctd.
+    assert len(included) == (2 if stage == "chi" else 1)
+    assert all(r.levelno == logging.INFO for r in caplog.records if "enable false" in r.message)
+    assert "is included although" in included[0] and f"{stage}_00" in included[0]
+    other = "ctd" if stage == "chi" else "chi"
+    assert not list(root.glob(f"{other}_combo_*"))
+
+
+def test_disabled_stage_without_a_matching_directory_is_skipped_silently(
+    tmp_path, caplog, capsys
+):
+    """A chi directory of ANOTHER configuration is not a matching directory."""
+    import logging
+
+    root = tmp_path / "out"
+    root.mkdir()
+    path = _yaml(root, tmp_path, "off", chi={"enable": False})
+    _fill(pl._setup_output_dirs(_loaded(path)), 1.0)  # perturb run, chi off
+    other = _write_yaml("B", root, tmp_path)  # config B, chi on
+    _fill(pl._setup_output_dirs(_loaded(other)), 7.0)
+    assert list(root.glob("chi_[0-9]*"))
+
+    with caplog.at_level(logging.INFO, logger="odas_tpw.perturb.cli"):
+        cli._cmd_bin(_info_args(path))
+        cli._cmd_combo(_info_args(path))
+    assert not list(root.glob("chi_binned_*")) and not list(root.glob("chi_combo_*"))
+    assert "enable false" not in caplog.text
+    assert "chi" not in capsys.readouterr().err
+
+
+def test_other_code_version_warning_is_once_per_directory(tmp_path, engine, caplog):
+    """`perturb combo` with nothing binned looks the per-file directories up
+    again as feeders, and each lookup used to repeat the warning. A directory
+    that is only consulted is not warned about; one that is read is, once."""
+    import logging
+
+    root = tmp_path / "out"
+    root.mkdir()
+    path = _yaml(root, tmp_path, "noctd", ctd={"enable": False})
+    engine("engine-old")
+    dirs = pl._setup_output_dirs(_loaded(path))  # profiles/diss/chi, no .nc yet
+    engine("engine-new")
+
+    def warned() -> list[str]:
+        return [
+            r.getMessage().split(" was written by another code version")[0]
+            for r in caplog.records
+            if "another code version" in r.getMessage()
+        ]
+
+    with caplog.at_level(logging.WARNING, logger="odas_tpw.perturb.cli"):
+        cli._cmd_combo(_args(path))
+        assert warned() == []
+        _fill(dirs, 1.0)
+        cli._cmd_bin(_args(path))
+    assert sorted(warned()) == sorted(str(dirs[s]) for s in ("profiles", "diss", "chi"))
+
+
+def test_another_spelling_of_the_output_root_is_not_called_another_code_version(
+    tmp_path, caplog
+):
+    """`-o root/` then `-o root`: the root text is hashed verbatim, so the
+    signatures differ, but the code is the same and the message must say so."""
+    import logging
+
+    from odas_tpw.perturb import config as C
+
+    root = tmp_path / "out"
+    root.mkdir()
+    path = _write_yaml("A", root, tmp_path)
+    slashed = _loaded(path)
+    slashed["files"]["output_root"] = f"{root}/"
+    dirs = pl._setup_output_dirs(slashed)
+    _fill(dirs, 2.0)
+    # Why the root is not normalized before hashing instead: that would change
+    # every signature already on disk (the default root is "results/").
+    plain = _loaded(path)
+    sig = [C.compute_hash(s, p, upstream=u)
+           for s, p, u in (C.stage_signature("profiles", c) for c in (slashed, plain))]
+    assert sig[0] != sig[1]
+
+    with caplog.at_level(logging.INFO, logger="odas_tpw.perturb.cli"):
+        cli._cmd_bin(_info_args(path))
+    assert _binned_value(root, "diss_binned", plain) == 2.0
+    assert "another code version" not in caplog.text
+    assert f"{dirs['diss']} was written by the current code" in caplog.text
+    assert "another output root path" in caplog.text
