@@ -388,9 +388,11 @@ Facts that are easy to get wrong:
   before `response_factor`). The noise is unattenuated electronics noise, so
   `S/e = B*H2 + N/e` is exact, and 1/e <= (1-beta)^-2 ~ 1.3 is nearly flat in
   band: fp07_pair's S/N weighting would under-correct the low-chi windows.
-  Each bin keeps its S/N, so under Method 1 the gates, band, K_max and
-  K_max_ratio are unchanged and chi rises by a weighted mean of 1/e over the
-  band; under Method 2 the fitted kB moves too (that is the correction working).
+  Each bin keeps its S/N, so under Method 1 the detection gate is unchanged,
+  K_max is unchanged or one bin lower (the model sets the band's edge against
+  the divided noise, #284) and, where the band is the same, chi rises by a
+  weighted mean of 1/e over it; under Method 2 the fitted kB moves too (that
+  is the correction working).
 - **A1: the partner is the norm.** T2005 is corrected to T1592, which reads
   like T1593 on the same port; every other pair checked is flat. Whether the
   norm has a slow path is untested (JAC_T cannot test it: its own response time
@@ -475,6 +477,15 @@ python -m pytest tests/test_p_file.py::test_header  # single test
   q and the fitting method, are all faster than `lueck`, and are not the
   per-bead pair tau in the calibration sheet.
 - **K_max_ratio**: K_max/K_95 (epsilon) or K_max/kB (chi). Values < 0.5 mean most variance is extrapolated.
+- **chi noise subtraction (`chi.noise_subtraction`, #284)**: `signed` (default) subtracts the noise model
+  with its sign over a band the MODEL sets (`chi.chi._signed_amplitude`: from bin `first_bin` to the last bin
+  where the model signal is >= 1/4 of the noise, the edge chosen from a matched-filter amplitude), so chi is
+  unbiased near the noise floor given kB and a result <= 0 is NaN. `clipped` is the estimator before the
+  change (bins of the window above 2x noise, negative differences zeroed): 1.2-2.2x high at chi 1e-10 on a
+  glider, 1.02-1.15x on a VMP. It reproduces an older product and is left out of the hash and the
+  `noise_subtraction` attr. The detection gate and the kB likelihood still use the bins above 2x noise, so
+  means over DETECTED windows stay censored (1.05-1.2 at 50% detected) and Method-2 kB still reads high
+  near the floor. Under Method 1 `fom` is now 1 by construction.
 - **Inclinometers**: on a VMP, `Incl_Y` is capped at 90° with **+90° = pointing
   straight down** (so a falling VMP reads Incl_Y ≈ +90). On an MR, `Incl_Y` is
   approximately pitch and `Incl_X` mostly roll.

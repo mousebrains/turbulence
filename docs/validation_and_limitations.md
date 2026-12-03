@@ -182,6 +182,50 @@ degrees of freedom), not at 0; on those CASPER-West windows it reads a median
 of 0.27 against a noise null of 0.16. See
 [chi_mathematics.md](chi_mathematics.md#spectral-shape-mad_shape).
 
+### Near the noise floor: unbiased per window, censored in the mean
+
+Until [issue #284](https://github.com/mousebrains/turbulence/issues/284) chi
+read high wherever noise mattered, because the estimator kept only the bins
+and the differences that fluctuated upward: by 1.2-2.2x at a true chi of 1e-10
+K^2/s and 1.8-5x at 3e-11 on a glider (Method 2, 0.3-0.4 m/s), 1.02-1.15x and
+1.06-1.5x on a VMP (Method 1, 0.7-1.05 m/s), on spectra drawn from the model
+itself. Products made before the change carry that bias, and so does any
+product with `chi.noise_subtraction: clipped`; one made after carries the
+attribute `noise_subtraction = "signed"`.
+
+The signed estimator
+([chi_mathematics.md](chi_mathematics.md#noise-subtraction-and-the-band-noise_subtraction))
+removes it where the Batchelor wavenumber is known: with kB from epsilon the
+mean of estimated over true chi is 0.99-1.01 at every chi with more than half
+the windows detected, and 0 for noise (independent bins, n = 2000 per cell);
+0.96-1.00 through the real spectral estimator with Goodman on (n = 1200). What
+remains:
+
+- **Method 2's kB fit is untouched and still reads high near the floor**
+  (1.05-1.15x at chi 3e-11 to 1e-10), so Method-2 chi is within 7% from 3e-11
+  up but 1.05-1.25x at 1e-11, and epsilon_T, which goes as kB^4, is not
+  improved by this change.
+- **Censoring.** Only detected windows are reported, and detection favors
+  windows whose noise came out high. A mean over detected windows is 1.00-1.02
+  where 85% or more are detected, 1.05-1.2 near 50%, 1.2-1.6 at 15-30%. The
+  `K_max_ratio >= 0.5` QC selects the same way: 1.1-1.3 where 15-65% of
+  detected windows pass. Report the detected (and QC-passing) fraction with
+  any mean near the floor, and read a bin where it is well below 1 as an upper
+  limit. The signed values of the non-detections, which an unbiased mean
+  needs, are not stored in the products.
+- **The noise model.** A noise model wrong by x% moves a signed chi by up to
+  0.6 x% at 1e-11 and 0.2 x% at 1e-10. On ten ARCTERX-2025 glider files the
+  spectra sit 1.2-1.3x the noise model above 2 kB; the clipped estimator
+  integrated that excess as chi over a band a median 5-6 kB wide, which is
+  most of why chi recomputed from those files' stored spectra falls to a
+  median 0.60 of its old value at 3e-11 to 1e-10 and 0.75 at 1e-10 to 3e-10
+  (17,617 probe-windows; 1.00 +- 0.05 above 1e-9). On ten ARCTERX-2025 VMP
+  profiles (2,794 probe-windows) the same ratio is 0.93 at 3e-11 to 1e-10,
+  0.98 at 1e-10 to 3e-10 and 1.00 above 1e-9.
+- **`fom` no longer marks a noise-dominated window.** Under Method 1 it is 1
+  by construction now; before, clipping pulled it below the QC band in such
+  windows.
+
 ### What chi is good for
 
 Relative structure -- vertical profiles, spatial patterns, time series,

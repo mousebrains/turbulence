@@ -207,15 +207,22 @@ OBS_HOLE = np.where((K > 0) & (K < _K_L), 10.0 * SIGNAL, SIGNAL) + NOISE_HI
 _ISP = int(np.argmin(np.abs(K - 1.1 * KB)))
 OBS_HOLE[_ISP] = 3.0 * NOISE_HI[_ISP]
 
+# The hole (a band whose selection mask is not contiguous) exists only where
+# the band is read off the bins above 2x noise: chi.noise_subtraction = "clipped"
+# (issue #284). The signed estimator's band is a model-set range with no holes;
+# its fom band is pinned in test_chi_noise_floor.py.
 HOLE_FITTERS = {
     "method1": lambda: _chi_from_epsilon(
-        OBS_HOLE, K, EPS, NU, NOISE_HI, H2, TAU, fp07_transfer, F_AA, SPEED, "kraichnan"
+        OBS_HOLE, K, EPS, NU, NOISE_HI, H2, TAU, fp07_transfer, F_AA, SPEED, "kraichnan",
+        noise_subtraction="clipped",
     ),
     "iterative": lambda: _iterative_fit(
-        OBS_HOLE, K, NU, NOISE_HI, H2, TAU, fp07_transfer, F_AA, SPEED, "kraichnan"
+        OBS_HOLE, K, NU, NOISE_HI, H2, TAU, fp07_transfer, F_AA, SPEED, "kraichnan",
+        noise_subtraction="clipped",
     ),
     "mle": lambda: _mle_fit_kB(
-        OBS_HOLE, K, CHI, NU, NOISE_HI, H2, TAU, fp07_transfer, F_AA, SPEED, "kraichnan"
+        OBS_HOLE, K, CHI, NU, NOISE_HI, H2, TAU, fp07_transfer, F_AA, SPEED, "kraichnan",
+        noise_subtraction="clipped",
     ),
 }
 

@@ -388,6 +388,41 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   warns).
 
 ### Fixed
+- **chi read high near the noise floor (`chi.noise_subtraction`, default
+  `signed`; issue #284 H1).** Method 1 and both Method-2 fits integrated
+  `max(Phi_obs - Phi_noise, 0)` over the span of the bins of the same window
+  that exceeded 2x noise. Both select on the window's own upward fluctuations.
+  On spectra drawn from the model itself (9.5 degrees of freedom) the mean of
+  estimated/true chi was 1.19-2.2 at chi = 1e-10 K^2/s and 1.8-5.0 at 3e-11 on
+  a glider (Method 2, 0.3-0.4 m/s), 1.02-1.15 and 1.06-1.51 on a VMP (Method
+  1, 0.7-1.05 m/s). The amplitude is now the noise-subtracted integral WITH
+  ITS SIGN over a band the model sets: bin `first_bin` up to the last bin
+  where the model signal is at least 1/4 of the noise model, that edge chosen
+  from a matched-filter amplitude so the choice does not bias the integral
+  (`chi.chi._signed_amplitude`). Given kB the estimate has mean 0.991-1.008 of
+  the truth wherever more than half the windows are detected (118 cells, n =
+  2000) and mean 0 on noise; through the real spectral estimator with Goodman
+  on, 0.96-1.00 (n = 1200). Its rms error is never above the old one's and
+  equal to it from chi = 1e-9 up. A signed result <= 0 in a detected window
+  is NaN with its own warning, never a clipped positive number. `K_max`,
+  `K_max_ratio`, `var_resolved`, the variance correction, `fom` and
+  `mad_shape` are that band's. NOT changed: the detection gate and the
+  Method-2 kB likelihood, which still use the bins above 2x noise. So a mean
+  over DETECTED windows is still censored high (1.05-1.2 at 50% detected),
+  and Method-2 chi keeps its kB fit's bias (within 7% from 3e-11 up,
+  1.05-1.25 at 1e-11). Under Method 1 `fom` is now 1 by construction (the
+  clip was all that moved it), so it no longer flags noise-dominated windows.
+  Recomputed from the stored spectra of 10 ARCTERX-2025 VMP profiles (2,794
+  probe-windows), new/old chi is 0.75 at 1e-11 to 3e-11, 0.93 at 3e-11 to
+  1e-10, 0.98 at 1e-10 to 3e-10 and 1.00 above 1e-9; on 10 osu685 glider files
+  (17,617) 0.60 at 3e-11 to 1e-10, 0.75 at 1e-10 to 3e-10, 0.90 at 3e-10 to
+  1e-9 and 0.99-1.02 above. The glider's change is larger than the
+  statistical bias because its spectra sit 1.2-1.3x the noise model above 2
+  kB, which the old band integrated as chi. `noise_subtraction: clipped`
+  (perturb `chi.`, rsi-tpw `[chi]`, `chi_noise_subtraction` in `run_pipeline`)
+  reproduces a product made before the change bit for bit and keeps its
+  hash; `signed` is hashed and recorded in the chi file's
+  `noise_subtraction` attribute.
 - **chi's FP07 noise model on generic defaults is no longer silent (issue
   #282).** The noise model takes `e_b`, `b`, `g`, `adc_fs`, `adc_bits`,
   `beta_1` and `t_0` from the thermistor's configuration section and replaced

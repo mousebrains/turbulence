@@ -342,13 +342,21 @@ where `f = k * W`.
 
 **Step 4.** Reject a non-detection: fewer bins clear `2 * Phi_noise` between the lowest usable bin (bin `first_bin`, [Section 10](#lowest-usable-bin-first_bin)) and `K_AA = f_AA / W` than the window's detection floor, which grows with the number of bins searched and falls with the spectral degrees of freedom ([`chi.py: detection_floor`](../src/odas_tpw/chi/chi.py)). chi is then NaN.
 
-**Step 5.** Select the band: the bins from `first_bin` up to `K_AA` where `Phi_obs(k) > 2 * Phi_noise(k)`, falling back to every such usable bin when fewer than 3 qualify. chi integrates the **contiguous** span from the first to the last selected bin on the original grid, `[K_min, K_max]` (bins inside it that fall below `2 * Phi_noise` contribute their own noise-clipped excess; issue #180 F03). `K_min` is bin `first_bin` or above, never bin 1 by default and never DC.
-
-**Step 6.** Integrate the noise-subtracted observed spectrum over the band:
+**Step 5.** Set the band `[K_min, K_max]` from the **model**, not from which bins of this window came out high ([Section 10](#noise-subtraction-and-the-band-noise_subtraction)). `K_min` is bin `first_bin` (never bin 1 by default and never DC). `K_max` is the last bin, no higher than `K_AA`, where the model signal `chi_0 * Phi_model(k; kB, chi=1) * |H(k)|^2` is at least one quarter of `Phi_noise(k)`; the band never has fewer than 3 bins. `chi_0` is a matched-filter amplitude over all the bins from `first_bin` to `K_AA`,
 
 ```
-V_obs = integral_{K_min}^{K_max}  max(Phi_obs(k) - Phi_noise(k), 0)  dk
+chi_0 = sum_i w_i (Phi_obs - Phi_noise)_i / sum_i w_i B_i,    w_i = B_i / (chi_0 B_i + N_i)^2,    B = Phi_model(k; kB, chi=1) * |H|^2,  N = Phi_noise
 ```
+
+started from the noise-only weights `B_i / N_i^2` and re-weighted twice, negative values counting as 0 in the weights. It sets the band edge and nothing else.
+
+**Step 6.** Integrate the observed spectrum over the band, subtracting the noise model **with its sign**:
+
+```
+V_obs = integral_{K_min}^{K_max}  ( Phi_obs(k) - Phi_noise(k) )  dk
+```
+
+A bin below the noise model contributes a negative area, so `V_obs` is unbiased for the in-band signal variance at any signal-to-noise ratio, and it can be zero or negative.
 
 and compute the correction factor for FP07 rolloff and for the variance outside the band, from the model at unit chi:
 
@@ -372,6 +380,8 @@ The correction `C` accounts for three effects simultaneously:
 ```
 chi = 6 * kappa_T * V_obs * C       [K^2/s]
 ```
+
+If `V_obs <= 0` in a window that passed Step 4, chi is NaN (warning `Noise-subtracted variance <= 0 ...`), not a small positive number.
 
 This linear-space (method-of-moments) estimator is unbiased for chi-squared Welch spectra and is the same amplitude form both Method-2 fits use. It replaced a log-space least-squares fit of the model to the observed spectrum, which is biased low by `exp(psi(d/2) - ln(d/2))`, about 6% at `d ~ 13` (issue #104 U3-C1).
 
@@ -424,20 +434,20 @@ epsilon = (2*pi * kB)^4 * nu * kappa_T^2       [W/kg]
 
 (This is the inverse of the `batchelor_kB` formula.)
 
-Chi is re-estimated from the *observed* spectrum with an unresolved-variance correction (the same construction as Method 1, Step 5):
+Chi is re-estimated from the *observed* spectrum with an unresolved-variance correction, exactly as in Method 1, Steps 5-7, at the fitted `kB`: the band `[K_min, K_max]` runs from bin `first_bin` to the edge the model sets, and the noise is subtracted with its sign:
 
 ```
-chi = 6 * kappa_T * integral_{fit range}  max(Phi_obs(k) - Phi_noise(k), 0)  dk  *  (V_total / V_resolved)
+chi = 6 * kappa_T * integral_{K_min}^{K_max}  ( Phi_obs(k) - Phi_noise(k) )  dk  *  (V_total / V_resolved)
 ```
 
 where the correction ratio is computed from the fitted model at unit chi:
 
 ```
 V_total    = integral over all k    of  Phi_model(k; kB_fit, chi=1)
-V_resolved = integral_{K_fit_low}^{K_max_fit} of  Phi_model(k; kB_fit, chi=1) * |H(k)|^2
+V_resolved = integral_{K_min}^{K_max} of  Phi_model(k; kB_fit, chi=1) * |H(k)|^2
 ```
 
-`V_resolved` includes the FP07 attenuation `|H|^2`, so the ratio simultaneously corrects for the unresolved band edges and for in-band sensor response. If the correction is not finite, the initial integrated estimate `chi_obs` is reported.
+`V_resolved` includes the FP07 attenuation `|H|^2`, so the ratio simultaneously corrects for the unresolved band edges and for in-band sensor response. A result `<= 0` is NaN. The fitting range above is the likelihood's and is unchanged: `kB` is still fitted on the bins above `2 * Phi_noise` ([Section 10](#noise-subtraction-and-the-band-noise_subtraction)).
 
 ### Properties
 
@@ -459,7 +469,7 @@ V_resolved = integral_{K_fit_low}^{K_max_fit} of  Phi_model(k; kB_fit, chi=1) * 
 chi_obs = 6 * kappa_T * integral_{k_1}^{k_u}  max(Phi_obs(k) - Phi_noise(k), 0)  dk
 ```
 
-where `k_1` and `k_u` are the initial low and high cutoffs (from the noise intersection criterion, at or above bin `first_bin`).
+where `k_1` and `k_u` are the initial low and high cutoffs (from the noise intersection criterion, at or above bin `first_bin`). This clipped integral over the bins above the noise only seeds the first `kB` fit; no reported chi is formed this way.
 
 **Each iteration:**
 
@@ -483,11 +493,13 @@ where `K[first_bin]` is the lowest usable wavenumber bin, bin 2 by default ([Sec
 
 This ensures the fit range lies within the viscous-convective and viscous-diffusive subranges where the Batchelor/Kraichnan model is valid, excluding the inertial-convective subrange where the spectrum follows a different power law.
 
-4. Recompute the band-limited chi with the refined limits:
+4. Recompute the band-limited chi with the refined limits, the noise subtracted with its sign:
 
 ```
-chi_band = 6 * kappa_T * integral_{k_l}^{k_u}  max(Phi_obs - Phi_noise, 0)  dk
+chi_band = 6 * kappa_T * integral_{k_l}^{k_u}  ( Phi_obs - Phi_noise )  dk
 ```
+
+Here `k_u` is no longer the initial cutoff: it is the edge the model sets at this iteration's `kB`, as in Method 1, Step 5, with the matched-filter amplitude taken over the bins from `k_l` to `K_AA`. `K_max` and `K_max_ratio` report the final iteration's `k_u`.
 
 5. Apply a model-based variance-ratio correction for the variance outside `[k_l, k_u]` *and* for in-band FP07 attenuation, computed from the fitted model at unit chi (amplitude cancels in the ratio):
 
@@ -500,7 +512,7 @@ chi_obs = chi_band * (V_total / V_resolved)
 
 The observed spectrum is never divided by `|H|^2`, so `V_resolved` carries the `|H|^2` factor instead. [Peterson & Fer (2014)](https://doi.org/10.1016/j.mio.2014.05.002) equivalently boost the measured spectrum by the response function before integrating.
 
-6. Re-fit `kB` by MLE with the updated `chi_obs`. The loop stops early when `kB` changes by less than 1% between iterations.
+6. Re-fit `kB` by MLE with the updated `chi_obs` (a `chi_obs <= 0` is replaced by `1e-14` for that fit only). The loop stops early when `kB` changes by less than 1% between iterations. The reported chi is step 4-5 evaluated at the final `kB`; if that is `<= 0`, chi is NaN.
 
 ### Quality control ([Peterson & Fer 2014](https://doi.org/10.1016/j.mio.2014.05.002))
 
@@ -528,7 +540,7 @@ The denominator is the fitted Batchelor/Kraichnan spectrum convolved with the FP
 
 Note: this is a simple variance ratio, **not** the MAD-based FM statistic of Lueck (2022a,b) used for the ATOMIX shear-probe QC (see [epsilon_mathematics.md](epsilon_mathematics.md#10-quality-control-metrics)).
 
-Because it is an *integral*, a mid-band deficit cancels against excesses at the band ends, so `fom ~ 1` does not mean the model has the right shape. On CASPER-West a model wrong by roughly a factor of two bin by bin scored `fom = 1.001` ([issue #191](https://github.com/mousebrains/turbulence/issues/191)); on Method 1 and the MLE fit, whose chi *is* the noise-subtracted band integral, `fom` is pinned near 1 by construction: only the clipping of bins below the noise model moves it (p10-p90 0.999-1.000 on ARCTERX-2025 SN479, 0.987-1.002 on the well-resolved CASPER-West windows). The iterative fit integrates chi over a different band from its `fom`, so its `fom` does vary. Read it with `mad_shape`.
+Because it is an *integral*, a mid-band deficit cancels against excesses at the band ends, so `fom ~ 1` does not mean the model has the right shape. On CASPER-West a model wrong by roughly a factor of two bin by bin scored `fom = 1.001` ([issue #191](https://github.com/mousebrains/turbulence/issues/191)); on Method 1 and the MLE fit, whose chi *is* the noise-subtracted integral over the same band, `fom` is 1 by construction, up to the difference between the grid's trapezoid sum and the correction's continuous integral. (Before the noise was subtracted with its sign, the clipping of bins below the noise model also moved it, downward: p10-p90 0.999-1.000 on ARCTERX-2025 SN479, 0.987-1.002 on the well-resolved CASPER-West windows. That made a `fom` below the QC band a marker of a noise-dominated window; it no longer is one.) The iterative fit's `fom` runs from bin `first_bin` to `k_u`, wider than its chi integral by the bins below `k_l`, so its `fom` does vary. Read it with `mad_shape`.
 
 ### Spectral shape (`mad_shape`)
 
@@ -619,6 +631,34 @@ The epsilon (shear) path is unchanged: its variance integral starts at DC, and i
 
 `chi.first_bin` (perturb and `rsi-tpw`; `chi_first_bin` in `run_pipeline`) changes it; `1` reproduces a product made before bin 1 was dropped, bit for bit. It must leave at least 3 bins up to Nyquist (checked at load against an explicit `fft_length`, and when chi runs); a window with too few bins from `first_bin` up to the anti-alias limit warns naming `first_bin`. A value other than 1 is recorded in the chi file's `first_bin` attribute and hashed into the chi stage signature; at 1 the key is left out of both, as before it existed (the written `config.yaml` keeps it).
 
+### Noise subtraction and the band (`noise_subtraction`)
+
+Until [issue #284](https://github.com/mousebrains/turbulence/issues/284) every chi path integrated `max(Phi_obs - Phi_noise, 0)` over the span of the bins **of the same window** that exceeded `2 * Phi_noise`. Both choices select on the window's own upward fluctuations: a bin that fluctuates below the noise is set to zero while one that fluctuates above keeps its excess, and the band reaches out to whichever far bin happened to come out high. chi therefore read high wherever noise mattered. On spectra drawn from the model the estimator assumes (Kraichnan x FP07 + the noise model, 9.5 degrees of freedom, n = 1000-2000 per cell), the mean of `chi_hat / chi` over detected windows was:
+
+| true chi [K^2/s] | glider, Method 2, 0.3-0.4 m/s, fft 512 | VMP, Method 1, 0.7 m/s, fft 256 | VMP, 1.05 m/s |
+|---|---|---|---|
+| 3e-10 | 1.06-1.30 | 1.02-1.04 | 1.00-1.02 |
+| 1e-10 | 1.19-2.2 | 1.05-1.15 | 1.02-1.09 |
+| 3e-11 | 1.8-5.0 | 1.16-1.51 | 1.06-1.30 |
+
+(ranges over epsilon 1e-10 to 1e-8 W/kg for the glider, to 1e-7 for the VMP; cells with more than half the windows detected). About half was the clip and the rest the band.
+
+`noise_subtraction: signed` (the default) subtracts the noise with its sign and takes the band from the model ([Section 6](#6-method-1-chi-from-known-epsilon), Steps 5-6; [`chi.py: _signed_amplitude`](../src/odas_tpw/chi/chi.py)). Why the band is chosen from the matched-filter amplitude `chi_0`: a band that depends on the data can still bias a signed integral (a band iterated to a fixed point on its own integral read 5-10% low in the weakest cells of a 300-draw trial), but `chi_0` is the minimum-variance linear estimate, and such an estimate is uncorrelated with the difference between itself and any other unbiased estimate, so to first order the band integral's error does not depend on which band `chi_0` picked. Near the floor its weights `B/N^2` do not depend on the data at all. The reported chi is still the variance integral, which uses the model only for the unresolved part; `chi_0` itself, which weights every bin by the model's shape, is not reported.
+
+The band's edge, model signal = one quarter of the noise, does not affect the bias (edges from 0.1 to 1 all gave 1.00). It is within 2% of the smallest rms error of the edges tried in every cell, and keeps the sensitivity to the noise model small: a noise model wrong by x% moves chi by less than 0.6 x% down to chi = 1e-11.
+
+What it achieves, same Monte Carlo:
+
+- **Given kB (Method 1, or the amplitude step of Method 2 at the true kB)**, the estimate with no gate applied has mean `chi_hat / chi` = 0.991 to 1.008 in every cell where more than half the windows are detected (118 cells, four geometries, n = 2000, standard error 0.3-1%), and mean 0 for a window of noise (16 cells, every |mean| below 3e-14 K^2/s). Its rms error is never larger than the clipped estimator's, and equal to it from chi = 1e-9 up, where the two means agree to 1% on a VMP.
+- **Through the real spectral estimator** (time series through `process_l3_chi`: cosine window, 50% overlap, linear detrend, Goodman against two accelerometers; n = 1200 windows per cell): 0.96 to 1.00 ungated, against 1.14-1.95 clipped at chi = 1e-11 to 3e-11 on a VMP at 0.7 m/s. The 1-2% deficit is the spectral estimate itself (it reads 0.989 of its target with Goodman on) and is there at every chi, in both estimators.
+- **Method 2** inherits the bias of its `kB` fit, which this change does not touch: the likelihood still sums over the bins above `2 * Phi_noise`, and the fitted `kB` reads 1.05-1.15 times the truth at chi = 3e-11 to 1e-10 (it read 1.2-2.9 times when the chi fed to it was biased). The mean of `chi_hat / chi` is 0.93-1.07 from chi = 3e-11 up (epsilon 1e-10 to 1e-8, 0.3 and 0.4 m/s) and 1.05-1.25 at 1e-11 where most windows are detected, against 1.8-5 and 5-12 before. Where `kB` exceeds `K_AA` (epsilon 1e-7 at glider speed) the fitted `kB` is 0.67-0.84 of the truth and chi is low by the same factor; the clipped estimator's high bias used to offset part of that.
+
+**What is left near the floor is censoring, not the estimator.** A window is reported only if it passes the detection gate (Step 4), and the gate passes the windows whose noise came out high. The mean over DETECTED windows of an unbiased estimate is therefore high where not all are detected: 1.00-1.02 with 85% or more detected, 1.05-1.2 near 50%, 1.2-1.6 at 15-30% (Method 1; the clipped estimator read 3-6 at 50%). The `K_max_ratio >= 0.5` QC acts the same way now that `K_max` follows `chi_0`: where only 15-65% of detected windows pass it, the passing ones average 1.1-1.3. So for a mean over a depth bin or a chi class, carry the fraction of windows detected (and passing QC) with it, and treat a bin where that fraction is well below 1 as an upper limit, not a measurement. An unbiased mean there needs the non-detections included at their signed values, zero and negative ones too; the products do not store those yet.
+
+A `noise_subtraction: signed` estimate is only as good as the noise model: the old band hid a noise model that is too low (it integrated the excess as chi over a band several `kB` wide), the new one mostly excludes it. On ten ARCTERX-2025 glider files the observed spectrum sits 1.2-1.3 times the noise model from 2 to 14 `kB` in every chi class.
+
+`chi.noise_subtraction` (perturb and `rsi-tpw`; `chi_noise_subtraction` in `run_pipeline`) selects it; `clipped` reproduces a product made before the change, bit for bit (with `first_bin: 1` for one from before that key, too). `signed` is recorded in the chi file's `noise_subtraction` attribute and hashed; `clipped` is left out of both, so a product without the attribute was clipped.
+
 ### Frequency to wavenumber conversion
 
 ```
@@ -706,6 +746,7 @@ The profile is divided into overlapping windows of length `diss_length` samples 
 | `spectrum_model` | `kraichnan` | Theoretical spectrum (batchelor or kraichnan) |
 | `fit_method` | `iterative` | Method 2 fitting algorithm (mle or iterative) |
 | `first_bin` | `2` | Lowest FFT bin any chi estimate uses, DC = bin 0 ([Section 10](#lowest-usable-bin-first_bin)) |
+| `noise_subtraction` | `signed` | Noise subtracted with its sign over a model-set band, or `clipped` ([Section 10](#noise-subtraction-and-the-band-noise_subtraction)) |
 | `goodman` | `True` | Goodman coherent noise removal using accelerometers |
 
 These are the `rsi-tpw` defaults ([`rsi/chi_io.py`](../src/odas_tpw/rsi/chi_io.py), [`rsi/config.py`](../src/odas_tpw/rsi/config.py)). The `perturb` campaign pipeline uses different, duration-based defaults — `fft_sec = 1.0` for both chi and epsilon, resolved to samples at each instrument's sampling rate (512 samples on a 512-Hz VMP-250; numerically identical to the old 512-sample chi default at that rate), see [`perturb/config.py`](../src/odas_tpw/perturb/config.py) and [perturb/dissipation_length.md](perturb/dissipation_length.md).
