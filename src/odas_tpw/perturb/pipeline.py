@@ -288,6 +288,7 @@ def _annotate_probe_pairs(ds, *, quantity: str, floor: float, context: str) -> N
     from odas_tpw.processing.probe_consistency import (
         annotate_probe_consistency,
         lueck_ln_sigma,
+        window_diss_length,
     )
 
     is_chi = quantity == "chi"
@@ -320,9 +321,7 @@ def _annotate_probe_pairs(ds, *, quantity: str, floor: float, context: str) -> N
     speed = np.asarray(ds["speed"].values, dtype=np.float64) if "speed" in ds else np.ones(n_time)
     nu = np.asarray(ds["nu"].values, dtype=np.float64) if "nu" in ds else np.full(n_time, 1e-6)
     try:
-        diss_length = float(
-            ds["diss_length"].values if "diss_length" in ds else ds.attrs["diss_length"]
-        )
+        diss_length = window_diss_length(ds)  # per window where the product has it
         fs = float(ds["fs_fast"].values if "fs_fast" in ds else ds.attrs["fs_fast"])
     except (KeyError, TypeError, ValueError):
         return
@@ -1218,7 +1217,7 @@ def _apply_spectral_qc(
 
     import numpy as np
 
-    from odas_tpw.processing.probe_consistency import lueck_ln_sigma
+    from odas_tpw.processing.probe_consistency import lueck_ln_sigma, window_diss_length
 
     if pair_policy not in PAIR_POLICIES:
         raise ValueError(
@@ -1326,11 +1325,7 @@ def _apply_spectral_qc(
                 if "nu" in ds
                 else np.full(n_time, 1e-6)
             )
-            diss_length = float(
-                ds["diss_length"].values
-                if "diss_length" in ds
-                else ds.attrs.get("diss_length", 512.0)
-            )
+            diss_length = window_diss_length(ds, default=512.0)
             sigma = lueck_ln_sigma(
                 eps, nu, speed, diss_length, fs, _stack_like(ds, "var_resolved", n_probe)
             )
