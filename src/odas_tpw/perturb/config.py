@@ -1719,7 +1719,7 @@ ctd:
   C_name: "JAC_C"         # conductivity channel
   variables: null         # channels to bin (null = auto-detect)
   method: "mean"          # aggregation method
-  diagnostics: false      # write n_samples, *_std per bin
+  diagnostics: false      # write n_samples, *_std, *_n per bin
 
 speed:
   # Through-water speed source. Computed AFTER the hotel merge, so
@@ -1784,7 +1784,10 @@ binning:
   diss_aggregation: null  # override aggregation for diss
   chi_width: null         # override bin width for chi
   chi_aggregation: null   # override aggregation for chi
-  diagnostics: false      # write n_samples, *_std per bin
+  diagnostics: false      # depth/altitude binning: add n_samples and, per
+                          # variable, *_std and *_n per bin. Chi binned
+                          # products with K_T / Gamma / K_rho carry n_samples,
+                          # K_T_n, Gamma_n and K_rho_n whatever this is
 
 netcdf:
   title: null

@@ -222,26 +222,47 @@ band still holds 77% of the model gradient variance (half at 0.30;
 [chi_mathematics.md](chi_mathematics.md#k_max-ratio)); what grows with epsilon
 is the share of the answer supplied by the FP07 response correction.
 
-**What the products record** (per-profile chi files, and the binned and combo
-products):
+**What the products record** (per-profile chi files, and the depth- and
+altitude-binned products and their combos; there is no time-binned chi product
+yet, see the end of this section):
 
 - `mixing_flag`, per window: a bitfield saying why `K_T`, `Gamma` or `K_rho` is
   absent (bit 2 = no probe reached the `K_max_ratio` minimum; 0 = all three
   present). In a binned product a bit is set when any window in the bin has it.
   `chiQCFallbackReason` carries the chi QC part alone.
-- `K_T_n`, `Gamma_n`, `K_rho_n` and `n_samples`, per bin: the windows
-  contributing to each coefficient, and the windows in the bin.
+- `K_T_n`, `Gamma_n`, `K_rho_n` and `n_samples`, per bin, whatever
+  `binning.diagnostics` is: the windows contributing to each coefficient, and
+  the chi windows in the bin.
 - `epsilon_paired_K_T`: `epsilon_paired` over `K_T`'s windows only, to set
   beside `epsilon_paired`.
 - Global attributes `chi_spectral_qc`, `chi_spectral_qc_fom_limit`,
-  `chi_spectral_qc_K_max_ratio_min`, `chi_mixing_use_qc_fallback`.
+  `chi_spectral_qc_K_max_ratio_min`, `chi_mixing_use_qc_fallback`. In a binned
+  or combo product each is the inputs' common value, or `"mixed"` when they
+  disagree. An input that does not carry an attribute disagrees with one that
+  does (a file from before the attributes existed does not say how it was
+  gated), except where it has nothing to state: no limits with
+  `chi_spectral_qc = "false"`, no `chi_mixing_use_qc_fallback` without a `K_T`
+  or `Gamma`.
 - The run summary carries a `notice:` line when more than 10% of a run's
-  windows lost their `K_T` to the `K_max_ratio` limit.
+  windows lost their `K_T` to the `K_max_ratio` limit. Under Method 1 it gives
+  the largest epsilon still carrying a `Gamma`; under Method 2
+  (`chi.use_epsilon: false`) `kB` is fitted to the temperature spectrum, the
+  limit selects on that fitted `kB` rather than on the shear epsilon, and the
+  line says so instead.
+
+Time binning (`binning.method: time`) writes no chi binned product at present:
+the time binner does not read the chi files' time axis (issue #284, M17), so
+none of the above reaches a time-binned product until that is fixed. The
+counts, flags and attributes are implemented on the time path and will appear
+with it.
 
 Products made before these variables existed carry the same conditioning;
-`chiQCFallback` (mean per bin = the excluded fraction of the bin) is what they
-have. `chi.mixing_use_qc_fallback: true` builds `K_T` and `Gamma` from every
-window instead.
+`chiQCFallback` is what they have. With mean aggregation
+(`binning.chi_aggregation`, else `binning.aggregation`; `mean` is the default)
+its per-bin value is the excluded fraction of the bin's windows; with `median`
+it is the median of the 0/1 marks, which says only whether most of the bin was
+excluded. `chi.mixing_use_qc_fallback: true` builds `K_T` and
+`Gamma` from every window instead.
 
 ## Ratio of Kinetic to Thermal Energy Dissipation
 

@@ -7,6 +7,59 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **The chi spectral-QC gate on `K_T` and `Gamma` is now visible in the perturb
+  products (issue #284, H2 and M29).** By default (`chi.spectral_qc: true`,
+  `chi.mixing_use_qc_fallback: false`) a chi window in which no probe has `fom`
+  in [1/1.15, 1.15] and `K_max_ratio >= 0.5` keeps its `chiMean` but gets no
+  `K_T` or `Gamma`, while `K_rho` is not gated. Under Method 1 `kB` comes from
+  the shear epsilon and `K_max` is capped by the FP07 band, so the limit is an
+  upper limit on epsilon (~3e-8 W/kg at 1 m/s) and every `K_T` / `Gamma`
+  statistic is conditioned on low epsilon. **The gate is unchanged and no
+  existing variable changes value**; what is new says what it did:
+  - Per chi window: `chiQCFallbackReason` (uint8 bitfield, nonzero exactly
+    where `chiQCFallback` is 1: 1 = no probe inside the `fom` band, 2 = no
+    probe reached the `K_max_ratio` minimum, both may be set; 4 = each limit
+    was met by some probe but by no single probe), `mixing_flag` (uint8
+    bitfield, why `K_T`, `Gamma` or `K_rho` is absent; 0 = all three present),
+    and `epsilon_paired_K_T` (`epsilon_paired` in the windows that carry a
+    `K_T`).
+  - `mixing_flag` bits: 1, 2, 4 = `chiQCFallbackReason`'s, set only where the
+    gate withheld `chiMean` from the coefficients (no `K_T`, no `Gamma`);
+    8 = `chiMean` is not a positive number; 16 = |dT/dz| below its floor;
+    32 = N2 below its floor (no `Gamma`, no `K_rho`); 64 = no epsilon paired;
+    128 = a coefficient exceeded its sanity ceiling. A window the gate withheld
+    with no recorded reason (a chi dataset from before `chiQCFallbackReason`)
+    gets bit 4 alone: no single probe passed both limits, which limit not
+    recorded. The binners OR-pool both bitfields: a bit is set in a bin when
+    any of its windows has it.
+  - Per bin, in the depth- and altitude-binned chi products and their combos,
+    with or without `binning.diagnostics`: `K_T_n`, `Gamma_n`, `K_rho_n` (the
+    windows contributing to each coefficient) and `n_samples` (the chi windows
+    in the bin). Products without these coefficients are as they were, with
+    diagnostics on or off. (`binning.method: time` writes no chi binned product
+    until the time-binning fix of issue #284, M17.)
+  - Global attributes `chi_spectral_qc` ("true"/"false"),
+    `chi_spectral_qc_fom_limit`, `chi_spectral_qc_K_max_ratio_min` and
+    `chi_mixing_use_qc_fallback`, on the per-profile chi files and merged onto
+    the binned and combo products: the inputs' common value, or "mixed" when
+    they disagree. An input without the attribute counts as disagreeing, unless
+    it has nothing to state (no limits when its `chi_spectral_qc` is "false";
+    no `chi_mixing_use_qc_fallback` when it has no `K_T` or `Gamma`).
+  - The `comment` of `K_T` and `Gamma` names the gate and its limits, and
+    `K_rho`'s says it is not gated.
+  - A run-summary `notice:` when more than 10% of the run's chi windows (finite
+    `chiMean` and epsilon) have no `K_T` because no probe reached the
+    `K_max_ratio` minimum. Under Method 1 it gives the largest epsilon still
+    carrying a `Gamma`; under Method 2 (`chi.use_epsilon: false`, `kB` fitted
+    to the temperature spectrum) it says the selection is on the fitted `kB`,
+    not on the shear epsilon. Only files processed in the run are counted.
+  - Docs: `chi.spectral_qc` and `chi.mixing_use_qc_fallback` in the perturb
+    configuration reference and the `perturb init` template; the probe
+    selection in `docs/chi_mathematics.md`; the conditioning, with its measured
+    size on two products, in `docs/mixing_efficiency.md` and
+    `docs/validation_and_limitations.md`. "`K_max_ratio` < 0.5 means most of the
+    variance is extrapolated" is corrected: the band holds 77% of the model
+    variance at 0.5 and half at 0.30.
 - **`speed.em_scale`: a gain factor on the EM flowmeter speed (perturb,
   `speed.method: em`).** Speed = `em_scale * |U_EM|`, applied before the
   coverage and gap checks, interpolation, smoothing and the `speed_cutout`

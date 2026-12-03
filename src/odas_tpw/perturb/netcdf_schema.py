@@ -325,6 +325,10 @@ COMBO_SCHEMA: dict[str, dict] = {
     },
 }
 
+# The long_name of a chi product's ``n_samples``, binned (perturb/binning.py)
+# and combo (CHI_SCHEMA) alike.
+N_SAMPLES_LONG_NAME = "number of chi windows in the bin"
+
 CHI_SCHEMA: dict[str, dict] = {
     # Headline combined chi products. Without these entries, binning strips all
     # per-variable attrs and the published combo carries chiMean/chiLnSigma with
@@ -460,7 +464,7 @@ CHI_SCHEMA: dict[str, dict] = {
     "n_samples": {
         "nc_name": "n_samples",
         "units": "1",
-        "long_name": "number of chi windows in the bin",
+        "long_name": N_SAMPLES_LONG_NAME,
     },
     "K_T_n": {
         "nc_name": "K_T_n",
