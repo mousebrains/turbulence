@@ -187,3 +187,95 @@ def test_an_identically_zero_spectrum_is_nan_not_an_epsilon(loaded):
     assert np.isnan(ds["epsilon"].values[1]).all()
     assert np.isnan(ds["FM"].values[1]).all()
     assert np.isfinite(ds["epsilon"].values[0]).mean() > 0.95
+
+
+# ---------------------------------------------------------------------------
+# chi: the same per-window length, used by every sigma_ln (#284 M3 follow-up)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def chi_bbl():
+    from odas_tpw.rsi.chi_io import _compute_chi
+
+    if not SAMPLE.exists():
+        pytest.skip("Test data not available")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        (ds,) = _compute_chi(SAMPLE, **LAYOUT)
+    return ds
+
+
+def test_chi_product_carries_each_windows_length(chi_bbl):
+    length = chi_bbl["diss_length_window"].values
+    bbl = length == 512
+    assert chi_bbl["diss_length_window"].dims == ("time",)
+    assert 3 <= bbl.sum() < 10 and (length[~bbl] == 1024).all()
+    assert chi_bbl.attrs["diss_length"] == 1024  # the regular window's
+    assert "bbl_diss_length" in chi_bbl["diss_length_window"].attrs["comment"]
+    np.testing.assert_array_equal(window_diss_length(chi_bbl), length.astype(float))
+    # without a near-bed group every window has the file's length
+    from odas_tpw.rsi.chi_io import _compute_chi
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        (plain,) = _compute_chi(SAMPLE, fft_length=256, diss_length=1024)
+    assert (plain["diss_length_window"].values == 1024).all()
+
+
+def test_chi_sigma_ln_uses_the_windows_own_length(chi_bbl):
+    """chiLnSigma (mk_chi_mean) takes L per window; regular windows are unchanged."""
+    from odas_tpw.processing.chi_combine import mk_chi_mean
+
+    length = chi_bbl["diss_length_window"].values.astype(float)
+    bbl = length == 512
+    fs = float(chi_bbl.attrs["fs_fast"])
+    one = chi_bbl.isel(probe=[0])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        new = mk_chi_mean(one.copy(deep=True))
+        old = mk_chi_mean(one.drop_vars("diss_length_window"))  # a product from before
+    args = (one["epsilon_T"].values, one["nu"].values, one["speed"].values)
+    vf = one["var_resolved"].values
+    got = new["chiLnSigma"].values
+    ok = np.isfinite(got)
+    assert ok[bbl].sum() >= 3
+    np.testing.assert_allclose(
+        got[ok], lueck_ln_sigma(*args, length, fs, vf)[0][ok], rtol=1e-10
+    )
+    np.testing.assert_array_equal(got[~bbl], old["chiLnSigma"].values[~bbl])
+    np.testing.assert_array_equal(new["chiMean"].values, old["chiMean"].values)
+    # half the length: sigma_ln is larger near the bed than the file's length gives
+    assert (got[bbl & ok] > 1.2 * old["chiLnSigma"].values[bbl & ok]).all()
+
+
+def test_chi_probe_pair_sigma_takes_the_windows_own_length(chi_bbl, monkeypatch):
+    """Both chi pair tests (chi_io's and perturb's) pass the per-window length."""
+    from odas_tpw.perturb.pipeline import _annotate_probe_pairs
+    from odas_tpw.processing import probe_consistency
+    from odas_tpw.processing.chi_combine import mk_chi_mean
+    from odas_tpw.rsi.chi_io import _compute_chi
+
+    seen: list = []
+    real = probe_consistency.lueck_ln_sigma
+
+    def spy(values, nu, speed, diss_length, fs, var_resolved=None):
+        seen.append(np.asarray(diss_length, dtype=float))
+        return real(values, nu, speed, diss_length, fs, var_resolved)
+
+    monkeypatch.setattr(probe_consistency, "lueck_ln_sigma", spy)
+    length = chi_bbl["diss_length_window"].values.astype(float)
+    assert chi_bbl.sizes["probe"] >= 2
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        _compute_chi(SAMPLE, **LAYOUT)  # rsi: the product's own chi_probe_ratio_*
+    assert len(seen) == 1
+    np.testing.assert_array_equal(seen.pop(), length)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        combined = mk_chi_mean(chi_bbl.copy(deep=True))
+    _annotate_probe_pairs(combined, quantity="chi", floor=1e-13, context="test")  # perturb
+    assert len(seen) == 1
+    np.testing.assert_array_equal(seen.pop(), length)

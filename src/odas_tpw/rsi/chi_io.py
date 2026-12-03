@@ -624,13 +624,15 @@ def _compute_chi(
             from odas_tpw.processing.probe_consistency import (
                 annotate_probe_consistency,
                 lueck_ln_sigma,
+                window_diss_length,
             )
 
+            # L is each window's own length: a BBL window is shorter (#284 M3).
             sigma_ln = lueck_ln_sigma(
                 l4_chi.epsilon_T,
                 l3_chi.nu,
                 l3_chi.pspd_rel,
-                diss_length,
+                window_diss_length(ds, default=float(diss_length)),
                 fs_fast,
                 l4_chi.var_resolved,
             )
@@ -939,7 +941,7 @@ def _build_chi_ds_from_pipeline(
     F_const = l3_chi.freq
     F_out = np.broadcast_to(F_const[:, np.newaxis], (n_freq, n_spec))
 
-    return _build_chi_dataset(
+    ds = _build_chi_dataset(
         chi_out=l4_chi.chi,
         eps_out=l4_chi.epsilon_T,
         kB_out=l4_chi.kB,
@@ -981,6 +983,28 @@ def _build_chi_ds_from_pipeline(
             else np.zeros_like(l4_chi.chi)
         ),
     )
+    # Each window's own length (#284 M3), the chi twin of the epsilon product's
+    # diss_length_window: with bbl_diss_length the near-bed group is shorter
+    # than diss_length, and sigma_ln's L is the window's length. getattr: an
+    # L3ChiData-like object from before the field still builds, without it.
+    win_len = np.asarray(getattr(l3_chi, "diss_length_window", ()), dtype=np.int64)
+    if win_len.shape == (n_spec,):
+        ds["diss_length_window"] = (
+            ["time"],
+            win_len.astype(np.int32),
+            {
+                "units": "1",
+                "long_name": "samples in this dissipation window",
+                "comment": (
+                    "The length of THIS window in fast samples. It equals the "
+                    "diss_length attribute except in the near-bed group laid out "
+                    "with bbl_diss_length, whose windows are shorter. sigma_ln "
+                    "(chiLnSigma, the probe-consistency test) uses this length. "
+                    "The dof_spec attribute is likewise the regular window's."
+                ),
+            },
+        )
+    return ds
 
 
 def _build_chi_dataset(

@@ -194,7 +194,13 @@ def mk_chi_mean(
     speed = ds["speed"].values if "speed" in ds else np.ones(n_time)
     nu = ds["nu"].values if "nu" in ds else np.full(n_time, 1e-6)
 
-    if "diss_length" in ds.attrs:
+    # Per window where the product says so (diss_length_window, #284 M3): a
+    # near-bed window laid out with bbl_diss_length is shorter than the file's
+    # diss_length, and L below is THAT window's length. As mk_epsilon_mean.
+    diss_length: float | np.ndarray
+    if "diss_length_window" in ds:
+        diss_length = np.asarray(ds["diss_length_window"].values, dtype=np.float64)
+    elif "diss_length" in ds.attrs:
         diss_length = float(ds.attrs["diss_length"])
     elif "diss_length" in ds:
         diss_length = float(ds["diss_length"].values)

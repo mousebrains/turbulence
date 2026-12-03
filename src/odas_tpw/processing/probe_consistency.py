@@ -139,9 +139,9 @@ def lueck_ln_sigma(
 def window_diss_length(ds: Any, default: float | None = None) -> float | np.ndarray:
     """Window length [samples] for the sigma_ln model of a diss/chi dataset.
 
-    Per window when the product carries ``diss_length_window`` (the epsilon
-    product since #284 M3), else the file's one ``diss_length`` (variable or
-    attribute; every chi product and older epsilon products). Raises
+    Per window when the product carries ``diss_length_window`` (epsilon and
+    chi products since #284 M3), else the file's one ``diss_length`` (variable
+    or attribute; older products). Raises
     ``KeyError`` when the dataset has none and *default* is None.
     """
     if "diss_length_window" in ds:
