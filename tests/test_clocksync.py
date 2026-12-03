@@ -299,12 +299,15 @@ def test_cache_is_reused_when_the_requested_rate_matches(tmp_path):
     out = extract_file(_SAMPLE_P, tmp_path, 16.0)
     with np.load(out) as z:
         assert float(z["fs"]) != 16.0  # the premise: decimated rate != requested
-    os.utime(out, ns=(1, 1))  # a marker a rewrite would erase
+    # A marker a rewrite would erase. One whole second: NTFS keeps 100 ns, so
+    # a 1 ns stamp reads back as 0 on Windows.
+    marker = 10**9
+    os.utime(out, ns=(marker, marker))
     assert extract_file(_SAMPLE_P, tmp_path, 16.0) == out
-    assert out.stat().st_mtime_ns == 1
+    assert out.stat().st_mtime_ns == marker
     # ...and a different request, or channel, does rebuild it
     extract_file(_SAMPLE_P, tmp_path, 8.0)
-    assert out.stat().st_mtime_ns != 1
+    assert out.stat().st_mtime_ns != marker
 
 
 def test_version_1_cache_entry_is_rebuilt(tmp_path):
