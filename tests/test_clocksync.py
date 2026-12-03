@@ -408,3 +408,44 @@ def test_template_config_is_valid(tmp_path):
 
     cfg = load_config(write_template(tmp_path / "clocksync.yaml"))
     assert cfg["analysis"]["max_lag"] == 900.0
+
+
+def test_solve_refuses_a_stale_cache_entry(tmp_path, capsys):
+    """`solve` reads whatever `*.npz` is in the cache; it must not mix time bases.
+
+    A version-1 entry starts on the raw header stamp, one record later than
+    ``PFile.start_time``, while the CSV's ``time_base`` column says
+    ``PFile.start_time``.  Only ``extract`` rebuilds entries, so ``solve``
+    refuses, names the files, and writes nothing.
+    """
+    from odas_tpw.clocksync.cli import main
+    from odas_tpw.clocksync.extract import CACHE_VERSION, StaleCacheError, load_cached
+
+    cache = tmp_path / "cache" / "MR"
+    cache.mkdir(parents=True)
+    p = synthetic_sea(4096, seed=3).astype(np.float32)
+    for stem, version in (("new_0001", CACHE_VERSION), ("old_0002", 1), ("old_0003", None)):
+        fields = dict(t0=1.7e9, fs=16.0, rate=16.0, channel="P", p=p, mtime=0.0,
+                      source=f"{stem}.p")
+        if version is not None:
+            fields["version"] = version
+        with open(cache / f"{stem}.npz", "wb") as fh:
+            np.savez_compressed(fh, **fields)
+    assert load_cached(cache / "new_0001.npz").p.size == p.size
+    for stem in ("old_0002", "old_0003"):  # version 1, and a layout with no version
+        with pytest.raises(StaleCacheError, match="extract"):
+            load_cached(cache / f"{stem}.npz")
+
+    cfg = tmp_path / "c.yaml"
+    cfg.write_text(
+        "reference:\n  file: ref.mat\n"
+        "targets:\n  - {name: MR, glob: 'a/*.p'}\n"
+        "cache: cache\noutput: out\n",
+        encoding="utf-8",
+    )
+    assert main(["solve", "-c", str(cfg)]) != 0
+    err = capsys.readouterr().err
+    assert "old_0002.npz" in err and "old_0003.npz" in err
+    assert "new_0001.npz" not in err
+    assert "mr-clocksync extract" in err
+    assert not (tmp_path / "out" / "clock_offsets.csv").exists()

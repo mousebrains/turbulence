@@ -175,7 +175,9 @@ quantised to 62.5 ms per window with no error bar at all.
   (1.0000 s on every file checked) later, so against a reference that is not
   itself a `.p` file its offsets are 1 s smaller than these. Against a `.p`
   reference with the same `recsize` the difference cancels. Cache entries from
-  before the change are rebuilt by `extract` (cache version 2).
+  before the change are rebuilt by `extract` (cache version 2); `solve`
+  refuses a cache holding any older entry, names the files and writes nothing,
+  so rerun `extract` first.
 - **For perturb's `hotel.time_offset` the sign flips.** That setting is added
   to the *hotel* timestamps to put them on the *instrument's* clock; here the
   instrument is the target and the hotel file is on the reference clock, so

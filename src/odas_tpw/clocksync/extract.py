@@ -146,8 +146,31 @@ def extract_file(src: Path, cache_dir: Path, rate: float, channel: str = "P",
     return out
 
 
-def load_cached(path: Path, name: str = "") -> PressureSeries:
+class StaleCacheError(ValueError):
+    """A cache entry from another cache layout (its ``version`` is not ours)."""
+
+
+def cache_version(path: Path) -> int | None:
+    """The ``version`` a cache entry was written with; None if it has none."""
     with np.load(path, allow_pickle=False) as z:
+        return int(z["version"]) if "version" in z else None
+
+
+def load_cached(path: Path, name: str = "") -> PressureSeries:
+    """One cache entry as a series; a stale entry is refused, never read.
+
+    Only ``extract`` rebuilds an entry.  ``solve`` loads whatever ``*.npz`` is
+    in the directory, so without this check a version-1 cache (first sample on
+    the raw header stamp, ``recsize`` later) gave offsets on the old time base
+    under a CSV column saying ``PFile.start_time``.
+    """
+    with np.load(path, allow_pickle=False) as z:
+        version = int(z["version"]) if "version" in z else None
+        if version != CACHE_VERSION:
+            raise StaleCacheError(
+                f"{Path(path).name}: cache version {version}, this code reads "
+                f"{CACHE_VERSION}; rerun 'mr-clocksync extract' to rebuild it"
+            )
         t0, fs, p = float(z["t0"]), float(z["fs"]), np.asarray(z["p"], dtype=np.float64)
         src = str(z["source"]) if "source" in z else ""
     t = t0 + np.arange(p.size, dtype=np.float64) / fs
