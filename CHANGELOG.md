@@ -437,10 +437,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Gamma medians x0.993 and x0.997; every 10th chi file of glider osu685
   (Method 2 as processed, 85,116 windows) 87.9 -> 95.1% (+7.2 points; 3,899
   windows newly detected), median chiMean x0.57, K_T x0.55, Gamma x0.63 among
-  eligible windows (x0.75 for chiMean over the 74,800 eligible in both); the
-  same glider spectra as Method 1 with the paired shear epsilon (not how they
-  were processed) 87.1 -> 86.4%, with 98 -> 40% at chi 1e-11 to 1e-10 and
-  epsilon 1e-8 to 1e-7 (n = 451). The cells that empty hold few windows in
+  eligible windows (x0.75 for chiMean over the 74,800 eligible in both). That
+  glider product's shear epsilon includes a probe that is faulty in 420 of its
+  797 files, so its Gamma factor is not established; its chiMean and K_T are
+  Method 2 and do not use epsilon. The cells that empty hold few windows in
   these two sets; a deployment with more low-chi water at high epsilon would
   lose more. No glider deployment processed with Method 1 was measured. The
   gate itself is left for a separate change.

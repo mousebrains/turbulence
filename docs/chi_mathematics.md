@@ -693,7 +693,6 @@ On real data it is there in the same cells, but those cells hold few windows in 
 |---|---|---|---|---|
 | ARCTERX-2025 Interior VMP, SN142 + SN194, Method 1, all 349 profiles | 49,145 | 69.4% | 68.8% | -0.6 [-0.7, -0.4] |
 | ARCTERX-2025 glider osu685 (MR SN435), Method 2 as processed, every 10th of 797 chi files (80) | 85,116 | 87.9% | 95.1% | +7.2 [+6.9, +7.5] |
-| the same 80 glider files, Method 1 with the product's paired shear epsilon (NOT how it was processed) | 85,116 | 87.1% | 86.4% | -0.7 [-0.8, -0.5] |
 
 Percent eligible, clipped -> signed, by decade of the paired shear epsilon and of the signed `chiMean` (n = windows with a finite signed `chiMean` in the cell; cells under 50 windows omitted):
 
@@ -703,11 +702,6 @@ Percent eligible, clipped -> signed, by decade of the paired shear epsilon and o
 | | 1e-9 to 1e-8 | 90 -> 0 (82) | 93 -> 69 (916) | 98 -> 99 (4,612) | 100 -> 100 (8,841) | 100 -> 100 (5,703) |
 | | 1e-8 to 1e-7 | | 23 -> 0 (125) | 20 -> 24 (1,298) | 33 -> 37 (3,308) | 47 -> 47 (5,513) |
 | | >= 1e-7 | | | 0 -> 0 (458) | 0 -> 0 (2,228) | 0 -> 0 (5,783) |
-| glider, Method 1 (hypothetical) | < 1e-10 | 95 -> 100 (3,338) | 99 -> 100 (9,793) | 100 -> 100 (12,566) | 100 -> 100 (4,411) | 100 -> 100 (313) |
-| | 1e-10 to 1e-9 | 95 -> 95 (1,625) | 99 -> 100 (4,999) | 100 -> 100 (7,767) | 100 -> 100 (8,240) | 100 -> 100 (2,924) |
-| | 1e-9 to 1e-8 | 94 -> 46 (552) | 99 -> 97 (1,942) | 100 -> 100 (2,869) | 100 -> 100 (3,849) | 100 -> 100 (4,069) |
-| | 1e-8 to 1e-7 | 90 -> 1 (100) | 98 -> 40 (451) | 99 -> 96 (893) | 100 -> 100 (1,148) | 100 -> 100 (1,807) |
-| | 1e-7 to 1e-6 | | 100 -> 0 (63) | 98 -> 19 (124) | 100 -> 94 (204) | 100 -> 100 (495) |
 | glider, Method 2 (as processed) | < 1e-10 | 78 -> 85 (2,446) | 95 -> 96 (10,057) | 99 -> 100 (12,762) | 100 -> 100 (4,683) | 100 -> 100 (433) |
 | | 1e-10 to 1e-9 | 77 -> 86 (1,209) | 94 -> 95 (4,878) | 99 -> 99 (7,695) | 100 -> 100 (8,188) | 100 -> 100 (3,569) |
 | | 1e-9 to 1e-8 | 76 -> 80 (489) | 92 -> 91 (1,883) | 98 -> 96 (2,786) | 100 -> 100 (3,662) | 99 -> 100 (4,445) |
@@ -718,7 +712,9 @@ Percent eligible, clipped -> signed, by decade of the paired shear epsilon and o
 
 What the totals did, among eligible windows, signed over clipped: VMP `chiMean` mean 1.007 [1.006, 1.009] and median 1.021 [1.018, 1.029], `K_T` mean 1.017 [1.000, 1.034] and median 0.993 [0.987, 0.997], `Gamma` mean 0.998 and median 0.997 (n = 33,559 `K_T`, 32,313 `Gamma`); the median rises because low-chi windows left the set. Glider as processed: `chiMean` mean 0.926 [0.915, 0.937] and median 0.571 [0.557, 0.585], `K_T` mean 0.912 and median 0.550 [0.536, 0.567], `Gamma` mean 0.830 [0.823, 0.837] and median 0.626 [0.610, 0.640] (n = 75,056 and 55,374). That is the estimator, not the floor: over the 74,800 windows eligible in both modes the median `chiMean` is 0.745 of the clipped one, and the rest is the 6,161 newly eligible windows, which are low.
 
-Not measured: a glider deployment actually processed with Method 1 (the glider row above borrows a shear epsilon the deployment's own processing set aside), any campaign other than ARCTERX-2025, and the binned and combo products. The measurement reuses each product's stored spectra and stratification, with `kappa_T` from the window temperature alone, and does not rerun the `.p` files. A deployment with more low-chi water at epsilon above 1e-8 than these two would lose a larger share (a weakly stratified, energetic layer is the likely case; that is a conjecture, not a measurement). Until the floor is revisited, read a `K_T` or `Gamma` average as conditioned on chi being large enough for its epsilon: carry the eligible fraction with it, and at Method-1 epsilon above ~1e-8 W/kg expect little or no `K_T` below chi of ~1e-10 (VMP) or ~3e-11 (glider), and a higher threshold at higher epsilon.
+The glider set is the deployment's product with both shear probes. One of them (sh1) is faulty in 420 of its 797 files, so that product's paired shear epsilon is wrong there (a median 2.8x high in those files, per a later check against the product that excludes the probe). The glider's `chiMean` and `K_T` come from Method 2 and do not use epsilon, so their numbers above stand. Its epsilon axis in the table and its `Gamma` do use it: read the glider rows of the table as binned by an unreliable epsilon, and the glider `Gamma` ratio as not established (the same epsilon divides both modes, so the ratio is probably little affected, but it was not re-measured). A Method 1 recomputation of this glider set, which took `kB` from that epsilon, was withdrawn for the same reason.
+
+Not measured: a glider deployment actually processed with Method 1, any campaign other than ARCTERX-2025, and the binned and combo products. The measurement reuses each product's stored spectra and stratification, with `kappa_T` from the window temperature alone, and does not rerun the `.p` files. A deployment with more low-chi water at epsilon above 1e-8 than these two would lose a larger share (a weakly stratified, energetic layer is the likely case; that is a conjecture, not a measurement). Until the floor is revisited, read a `K_T` or `Gamma` average as conditioned on chi being large enough for its epsilon: carry the eligible fraction with it, and at Method-1 epsilon above ~1e-8 W/kg expect little or no `K_T` below chi of ~1e-10 (VMP) or ~3e-11 (glider), and a higher threshold at higher epsilon.
 
 A `noise_subtraction: signed` estimate is only as good as the noise model: the old band hid a noise model that is too low (it integrated the excess as chi over a band several `kB` wide), the new one mostly excludes it. On ten ARCTERX-2025 glider files the observed spectrum sits 1.2-1.3 times the noise model from 2 to 14 `kB` in every chi class.
 
