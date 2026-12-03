@@ -2568,7 +2568,7 @@ def _add_mixing_quantities(
         # feed the mixing coefficients: K_T = chi/(2 dT/dz^2) from a chi that
         # failed every spectral test is a finite number with no evidence behind
         # it, and before issue #180 F04 nothing downstream could tell.
-        # `chi.mixing_use_qc_fallback: true` restores the old behaviour.
+        # `chi.mixing_use_qc_fallback: true` restores the old behavior.
         chi_for_mix = np.asarray(chi_ds["chiMean"].values, dtype=np.float64).copy()
         if "chiQCFallback" in chi_ds and not use_chi_qc_fallback:
             fb = np.asarray(chi_ds["chiQCFallback"].values).astype(bool)

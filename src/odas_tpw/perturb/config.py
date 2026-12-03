@@ -1727,7 +1727,7 @@ chi:
                           # spectral test is a finite number with no evidence
                           # behind it, and before issue #180 F04 nothing
                           # downstream could tell it apart.  true restores
-                          # the old behaviour.  K_rho = 0.2 eps / N2 uses no
+                          # the old behavior.  K_rho = 0.2 eps / N2 uses no
                           # chi and is not gated by this key.
   mixing: true            # derived mixing quantities (N2, dTdz, K_T, Gamma,
                           # K_rho) on the chi grid; N2 salinity follows the

@@ -739,7 +739,7 @@ def _resolve_max_gap(value, where: str) -> float | None:
             f"variable). Interpolating across an unbounded gap manufactures "
             f"data that ct, ctd, stratification, salinity:\"measured\" and "
             f"epsilon.T_source all read as measurement. To deliberately keep "
-            f"the old behaviour, set {where}: {UNLIMITED!r}."
+            f"the old behavior, set {where}: {UNLIMITED!r}."
         )
     gap = float(value)
     if not np.isfinite(gap) or gap <= 0:
