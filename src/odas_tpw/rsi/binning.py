@@ -41,6 +41,14 @@ _VAR_CF_ATTRS: dict[str, dict[str, str]] = {
         "units": "K m-1",
         "long_name": "background temperature gradient (positive down)",
     },
+    "N2_se": {
+        "units": "s-2",
+        "long_name": "standard error of N2 (one sigma; bin mean)",
+    },
+    "dTdz_se": {
+        "units": "K m-1",
+        "long_name": "standard error of dTdz (one sigma; bin mean)",
+    },
     "K_T": {
         "units": "m2 s-1",
         "long_name": "Osborn-Cox eddy diffusivity of heat",

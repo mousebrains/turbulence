@@ -444,6 +444,13 @@ DEFAULTS: dict[str, dict] = {
         # default before), or "none" (as measured)
         "dTdz_source": "ct",  # "ct" = ct.T_name; "fp07" = the FP07
         # thermistors (mean of per-probe slopes; N2 stays on the CT pair)
+        "sort_resolution": "noise",  # what the temperature sort orders:
+        # "noise" (the default since 2026-12) = a key averaged to the sensor's
+        # noise-limited vertical resolution, so sensor noise is not sorted into a
+        # gradient; "sample" = the raw samples (as before)
+        "significance": 3.0,  # K_T/Gamma need |dTdz| >= this x dTdz_se,
+        # Gamma/K_rho need N2 >= this x N2_se; 0 = no such gate (as before
+        # 2026-12)
     },
     "parallel": {
         "jobs": 1,
@@ -586,6 +593,25 @@ _WINDOW_SECTIONS = ("epsilon", "chi")
 DTDZ_SOURCES = ("ct", "fp07")
 
 
+def validate_stratification_noise_keys(strat: dict) -> None:
+    """Reject a bad ``stratification.sort_resolution`` / ``significance``."""
+    from odas_tpw.processing.mixing import SORT_RESOLUTIONS
+
+    res = strat.get("sort_resolution")
+    if res is not None and res not in SORT_RESOLUTIONS:
+        raise ValueError(
+            f"stratification.sort_resolution: expected one of {list(SORT_RESOLUTIONS)}, "
+            f"got {res!r}"
+        )
+    sig = strat.get("significance")
+    if sig is not None:
+        ok = isinstance(sig, (int, float)) and not isinstance(sig, bool)
+        if not ok or not (sig >= 0 and sig < float("inf")):
+            raise ValueError(
+                f"stratification.significance: expected a finite number >= 0, got {sig!r}"
+            )
+
+
 class _PerturbConfigManager(ConfigManager):
     """ConfigManager with perturb's window-duration key semantics.
 
@@ -614,6 +640,22 @@ class _PerturbConfigManager(ConfigManager):
                 mapping.pop("sort")
             if mapping.get("dTdz_source") in ("ct", None):
                 mapping.pop("dTdz_source", None)
+            # The same rule for the 2026-12 keys: what the code did before they
+            # existed is sort_resolution: sample and significance: 0 (NOT the
+            # defaults), so only those are dropped, and a config that leaves
+            # them unset hashes differently from the older products.
+            if mapping.get("sort_resolution") is None:
+                mapping["sort_resolution"] = DEFAULTS["stratification"]["sort_resolution"]
+            if mapping["sort_resolution"] == "sample":
+                mapping.pop("sort_resolution")
+            if mapping.get("significance") is None:
+                mapping["significance"] = DEFAULTS["stratification"]["significance"]
+            sig = mapping["significance"]
+            if isinstance(sig, (int, float)) and not isinstance(sig, bool):
+                if sig == 0:
+                    mapping.pop("significance")
+                else:
+                    mapping["significance"] = float(sig)
         if section in _WINDOW_SECTIONS:
             for samples_key, sec_key in _WINDOW_KEY_PAIRS:
                 if sec_key in mapping and (
@@ -774,6 +816,7 @@ class _PerturbConfigManager(ConfigManager):
                     f"stratification.dTdz_source: expected one of {list(DTDZ_SOURCES)}, "
                     f"got {src!r}"
                 )
+            validate_stratification_noise_keys(strat)
         # hotel.max_gap is required when the hotel merge is enabled; validate
         # it (and every per-channel override) here so a missing value fails
         # once at load time rather than once per file inside the worker pool.
@@ -1852,6 +1895,21 @@ stratification:
                           # of per-probe slopes. The bead that measured chi then
                           # sets the gradient chi is normalized by, so a bead gain
                           # error cancels in K_T and Gamma. N2 stays on the CT pair.
+  sort_resolution: noise  # what the temperature sort orders. noise (the default
+                          # since 2026-12) = the temperature box-car averaged to
+                          # the sensor's noise-limited vertical resolution (the
+                          # per-sample noise is measured in the data; the length
+                          # grows as the gradient weakens), so sensor noise is
+                          # not sorted into a gradient: sorting the raw 64 Hz
+                          # samples of a 2 mK JAC_T inflated dT/dz 1.1x at
+                          # 1e-2 K/m and 1.8x at 3e-3 K/m on a 2-s window.
+                          # sample = the raw samples, as before.
+  significance: 3.0       # K_T and Gamma are NaN where |dTdz| < this x dTdz_se,
+                          # Gamma and K_rho where N2 < this x N2_se (the standard
+                          # errors stored beside N2 and dTdz): a gradient not
+                          # distinguishable from zero makes a diffusivity out of
+                          # noise. 0 = no such gate, as before 2026-12 (the
+                          # 1e-4 K/m and 1e-9 s-2 floors always apply).
 
 parallel:
   jobs: 1

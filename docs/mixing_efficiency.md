@@ -66,6 +66,27 @@ diffusivity); `K_rho` where $N^2 < 10^{-9}$ s$^{-2}$ (unstratified — the
 Osborn scaling does not apply); and `Gamma` where *either* floor is crossed
 (it divides by both). So `K_T` survives in unstratified water and `K_rho`
 survives in well-mixed water — only their intersection removes both.
+
+Those absolute floors are a secondary bound. They sit inside the noise of a
+short window: over a 2-s chi window (128 samples of a JAC_T with 2 mK of white
+noise, about 2 m) the fitted slope has a standard error of 2.9e-4 K/m and
+$N^2$ one of about 6e-6 s$^{-2}$, so a perfectly mixed layer passed the
+$10^{-4}$ K/m floor in 72% of windows and got a `K_T` made of noise. Since
+2026-12 each window's `N2` and `dTdz` carry a one-sigma standard error
+(`N2_se`, `dTdz_se`: the residual scatter about the fitted line, not less than
+the sensor noise measured in the data; on a linear profile with white noise
+their z-scores have unit standard deviation), and the coefficients need a
+gradient distinguishable from zero: `K_T` and `Gamma` where
+$|\partial\overline{T}/\partial z| \ge k\,$`dTdz_se`, `Gamma` and `K_rho`
+where $N^2 \ge k\,$`N2_se`, with $k$ = `stratification.significance`
+(default 3, recorded in each coefficient's `significance` attribute; 0 turns
+the gate off and reproduces earlier products). On 17 ARCTERX-2025 Interior
+casts the gate removes 4% of the `K_T` windows, which carried 82% of the
+summed `K_T`, 27% of the `K_rho` windows (99% of the summed `K_rho`) and 18%
+of the `Gamma` windows: an arithmetic mean of either diffusivity over weakly
+stratified water was set by windows whose denominator was noise. In
+binned and combo products `N2_se` and `dTdz_se` are the bin mean of the
+per-window errors, not the error of the bin-mean gradient.
 `K_rho` is additionally masked where it exceeds an upper sanity bound
 (`K_rho_max`, default $10$ m$^2$ s$^{-1}$): as $N^2$ approaches the floor
 the Osborn diffusivity grows without bound (tens to thousands of
@@ -97,7 +118,18 @@ density is the same thing only when density and temperature orders coincide;
 a noisy salinity breaks that, which is why `stratification.sort` defaults to
 `temperature` (since 2026-10; `density` before, which flattened dT/dz on our
 own unpumped-CTD products; see the `stratification` section of the
-[configuration reference](perturb/configuration.md)). With
+[configuration reference](perturb/configuration.md)). A sort also turns
+sensor noise into a gradient, so since 2026-12 the temperature sort orders a
+key averaged to the sensor's noise-limited vertical resolution
+(`stratification.sort_resolution: noise`; `sample` sorts the raw samples as
+before). On 17 ARCTERX-2025 Interior casts (2,395 chi windows of 2 s, JAC_T at
+2.0 mK per sample; the FP07s read 0.07-0.15 mK in the same water), sorting the
+raw samples put N² 1.50x the unsorted value where N² is 1e-5 to 3e-5 s⁻² (19% of
+windows) and dT/dz 1.12-1.18x where it is 3e-3 to 1e-2 K/m (22%); the
+noise-resolved sort gives 1.03 and 1.00-1.03, and 0.96-0.97 of the FP07's own
+sorted gradient where the raw-sample sort gave 1.08-1.10. `K_rho` and `K_T` in
+those classes were 0.72-0.81x and 0.70-0.79x of what they are now. Above
+1e-4 s⁻² and 3e-2 K/m nothing moves (under 0.5%). With
 `stratification.dTdz_source: fp07` the gradient comes from the bead that
 measured $\chi$, so a static calibration gain error $g$ enters $\chi$ as $g^2$
 and $(\partial\overline{T}/\partial z)^2$ as $g^2$, and cancels in `K_T` and

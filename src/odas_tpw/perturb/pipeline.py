@@ -41,6 +41,61 @@ logger = logging.getLogger(__name__)
 
 # stratification.sort when the config leaves it unset (processing.mixing.DEFAULT_SORT).
 _DEFAULT_SORT: str = DEFAULTS["stratification"]["sort"]
+_DEFAULT_SORT_RESOLUTION: str = DEFAULTS["stratification"]["sort_resolution"]
+_DEFAULT_SIGNIFICANCE: float = DEFAULTS["stratification"]["significance"]
+
+
+def _strat_resolution(strat_cfg) -> str:
+    """``stratification.sort_resolution`` (null = the default)."""
+    return strat_cfg.get("sort_resolution") or _DEFAULT_SORT_RESOLUTION
+
+
+def _strat_significance(strat_cfg) -> float:
+    """``stratification.significance`` (null = the default; 0 = no gate)."""
+    v = strat_cfg.get("significance")
+    return _DEFAULT_SIGNIFICANCE if v is None else float(v)
+
+
+#: Variable attributes of the standard errors stored beside N2 and dTdz.
+_N2_SE_ATTRS = {
+    "units": "s-2",
+    "long_name": "standard error of N2 (one sigma)",
+    "comment": (
+        "g * s_b * sqrt(1/n1 + 1/n2) / dz for the two half-means dz apart, s_b "
+        "the rms residual of a line through the window's reordered buoyancy "
+        "variable beta*SA - alpha*CT, not less than its per-sample sensor noise "
+        "measured from second differences. No calibration or salinity bias is "
+        "in it."
+    ),
+}
+_DTDZ_SE_ATTRS = {
+    "units": "K m-1",
+    "long_name": "standard error of dTdz (one sigma)",
+    "comment": (
+        "s_T / sqrt(Sxx) of the least-squares line, s_T the rms residual of the "
+        "reordered temperature, not less than its per-sample sensor noise "
+        "measured from second differences. For an FP07 gradient, the per-probe "
+        "errors combined for their mean."
+    ),
+}
+_RESOLUTION_NOTE = {
+    "noise": (
+        " The temperature sort orders a key box-car averaged to the sensor's "
+        "noise-limited vertical resolution (sort_resolution = noise; the measured "
+        "order is kept where fewer than two such lengths fit the window)."
+    ),
+    "sample": " The temperature sort orders the raw samples (sort_resolution = sample).",
+}
+
+
+def _mean_se(se_stack):
+    """Standard error of the nanmean of independent estimates, per column."""
+    import numpy as np
+
+    se_stack = np.asarray(se_stack, dtype=np.float64)
+    n = np.sum(np.isfinite(se_stack), axis=0)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.where(n > 0, np.sqrt(np.nansum(se_stack**2, axis=0)) / n, np.nan)
 
 # Config keys that must NOT reach _compute_epsilon / _compute_chi.
 #
@@ -1507,7 +1562,8 @@ def _gate_reference_temperature(T, T_name: str, file_label: str):
 
 
 def _compute_slow_stratification(
-    pf, profiles, T_name, C_name, window, sal_source=None, sort=_DEFAULT_SORT, diag=None
+    pf, profiles, T_name, C_name, window, sal_source=None, sort=_DEFAULT_SORT, diag=None,
+    resolution=_DEFAULT_SORT_RESOLUTION,
 ):
     """Per-cast sorted N2/dT/dz on the full slow grid (NaN outside casts).
 
@@ -1653,6 +1709,8 @@ def _compute_slow_stratification(
 
     N2_full = np.full(n, np.nan)
     dTdz_full = np.full(n, np.nan)
+    N2_se_full = np.full(n, np.nan)
+    dTdz_se_full = np.full(n, np.nan)
     S_full = np.full(n, np.nan)
     kappas: list[Any] = []
     n_interp = n_held = n_in_cast = n_fallback_casts = 0
@@ -1685,7 +1743,9 @@ def _compute_slow_stratification(
                 n_held += n_h
         elif SP is not None:
             S_c = SP[sl]
-        res = profile_stratification_full(P_c, T_c, S=S_c, window=window, sort=sort)
+        res = profile_stratification_full(
+            P_c, T_c, S=S_c, window=window, sort=sort, resolution=resolution
+        )
         target_P, N2, dTdz = res.target_P, res.N2, res.dTdz
         # kappa needs a salinity that varies sample to sample; a fixed one
         # makes the density and temperature orders coincide.
@@ -1698,6 +1758,11 @@ def _compute_slow_stratification(
         good_d = np.isfinite(dTdz)
         if good_d.sum() >= 2:
             dTdz_full[sl] = np.interp(P_c, target_P[good_d], dTdz[good_d])
+        # The standard errors ride the same interpolation as their values.
+        for full, val, se in ((N2_se_full, N2, res.N2_se), (dTdz_se_full, dTdz, res.dTdz_se)):
+            ok_se = np.isfinite(val) & np.isfinite(se)
+            if ok_se.sum() >= 2:
+                full[sl] = np.interp(P_c, target_P[ok_se], se[ok_se])
 
     if hotel_raw is not None:
         sal_note = f"salinity from hotel channel {hv!r}" + _fill_note_annotation(
@@ -1724,6 +1789,8 @@ def _compute_slow_stratification(
     if diag is not None:
         diag["kappas"] = kappas
         diag["S_full"] = S_full
+        diag["N2_se_full"] = N2_se_full
+        diag["dTdz_se_full"] = dTdz_se_full
     return N2_full, dTdz_full, sal_note
 
 
@@ -1850,13 +1917,17 @@ def _fp07_dead(x, ref, mask) -> str | None:
     return None
 
 
-def _slow_fp07_gradient(pf, profiles, window: float, sort: str, S_full, file_label: str, ref):
+def _slow_fp07_gradient(
+    pf, profiles, window: float, sort: str, S_full, file_label: str, ref,
+    resolution: str = _DEFAULT_SORT_RESOLUTION,
+):
     """Per-cast FP07 dT/dz on the full slow grid.
 
     The FP07 analog of the dTdz half of :func:`_compute_slow_stratification`,
     on the same casts, after the FP07 calibration. Returns ``(dTdz_full, info)``
     with *info* ``{"probes": [(name, calibration tag)], "dropped": {name:
-    reason}}``, or ``(None, reason)`` when no FP07 channel yields a gradient.
+    reason}, "se": standard error of dTdz_full}``, or ``(None, reason)`` when no
+    FP07 channel yields a gradient.
     *ref* is the reference temperature on the slow grid for :func:`_fp07_dead`.
     """
     import numpy as np
@@ -1902,15 +1973,22 @@ def _slow_fp07_gradient(pf, profiles, window: float, sort: str, S_full, file_lab
 
     fsort = _fp07_sort(sort)
     per_probe = {name: np.full(n, np.nan) for name, _ in series}
+    per_probe_se = {name: np.full(n, np.nan) for name, _ in series}
     for s, e in profiles:
         sl = slice(s, e + 1)
         P_c = P[sl]
         S_c = None if S_full is None else S_full[sl]
         for name, x in series:
-            tp, d = profile_temperature_gradient(P_c, x[sl], S=S_c, window=window, sort=fsort)
+            tp, d, d_se = profile_temperature_gradient(
+                P_c, x[sl], S=S_c, window=window, sort=fsort, resolution=resolution,
+                return_se=True,
+            )
             good = np.isfinite(d)
             if good.sum() >= 2:
                 per_probe[name][sl] = np.interp(P_c, tp[good], d[good])
+                good_se = good & np.isfinite(d_se)
+                if good_se.sum() >= 2:
+                    per_probe_se[name][sl] = np.interp(P_c, tp[good_se], d_se[good_se])
     used = [name for name, arr in per_probe.items() if np.isfinite(arr).any()]
     for name in per_probe:
         if name not in used:
@@ -1924,7 +2002,10 @@ def _slow_fp07_gradient(pf, profiles, window: float, sort: str, S_full, file_lab
         (name, pf.channel_info.get(name, {}).get("calibration") or "embedded coefficients")
         for name in used
     ]
-    return dTdz_full, {"probes": probes, "dropped": dropped}
+    se_full = _mean_se(
+        [np.where(np.isfinite(per_probe[name]), per_probe_se[name], np.nan) for name in used]
+    )
+    return dTdz_full, {"probes": probes, "dropped": dropped, "se": se_full}
 
 
 def _kappa_report(summaries, label: str, sort: str) -> tuple[str, dict | None]:
@@ -1967,6 +2048,7 @@ def _inject_slow_stratification(pf, profiles, strat_cfg, ct_cfg, file_label: str
     """
     out: dict[str, Any] = {}
     sort = strat_cfg.get("sort") or _DEFAULT_SORT
+    resolution = _strat_resolution(strat_cfg)
     src = strat_cfg.get("dTdz_source") or "ct"
     T_name = ct_cfg.get("T_name", "JAC_T")
     C_name = ct_cfg.get("C_name", "JAC_C")
@@ -1974,7 +2056,8 @@ def _inject_slow_stratification(pf, profiles, strat_cfg, ct_cfg, file_label: str
     try:
         win = float(strat_cfg.get("window", 2.0))
         N2_full, dTdz_full, sal_note = _compute_slow_stratification(
-            pf, profiles, T_name, C_name, win, strat_cfg.get("salinity"), sort=sort, diag=diag
+            pf, profiles, T_name, C_name, win, strat_cfg.get("salinity"), sort=sort, diag=diag,
+            resolution=resolution,
         )
     except Exception as exc:
         logger.warning("stratification failed for %s: %s", file_label, exc)
@@ -1983,6 +2066,7 @@ def _inject_slow_stratification(pf, profiles, strat_cfg, ct_cfg, file_label: str
         return out
     scale = f"{win:g}-dbar pressure window"
     dtdz_comment = _ct_dtdz_note(T_name, sort, scale)
+    dTdz_se_full = diag.get("dTdz_se_full")
     source = f"ct ({T_name})"
     dtdz_order = sort  # the order the written dT/dz actually used (kappa wording)
     if src == "fp07":
@@ -1993,7 +2077,8 @@ def _inject_slow_stratification(pf, profiles, strat_cfg, ct_cfg, file_label: str
                 ref = None
         try:
             fp, info = _slow_fp07_gradient(
-                pf, profiles, win, sort, diag.get("S_full"), file_label, ref
+                pf, profiles, win, sort, diag.get("S_full"), file_label, ref,
+                resolution=resolution,
             )
         except Exception as exc:
             fp, info = None, f"the FP07 gradient raised {exc!r}"
@@ -2010,6 +2095,7 @@ def _inject_slow_stratification(pf, profiles, strat_cfg, ct_cfg, file_label: str
             out["fp07_fallback"] = str(info)
         else:
             dTdz_full = fp
+            dTdz_se_full = info.get("se")
             dtdz_order = _fp07_sort(sort)
             dtdz_comment = _fp07_note(info["probes"], sort, scale)
             source = "fp07 (" + ", ".join(name for name, _ in info["probes"]) + ")"
@@ -2024,6 +2110,21 @@ def _inject_slow_stratification(pf, profiles, strat_cfg, ct_cfg, file_label: str
     if kappa_rec:
         out["kappa"] = kappa_rec
     prov = f"sort={sort}; dTdz_source={source}"
+    res_note = _RESOLUTION_NOTE[resolution] if sort == "temperature" else ""
+    dtdz_res_note = _RESOLUTION_NOTE[resolution] if dtdz_order == "temperature" else ""
+    for se_name, se_full, se_attrs in (
+        ("N2_se", diag.get("N2_se_full"), _N2_SE_ATTRS),
+        ("dTdz_se", dTdz_se_full, _DTDZ_SE_ATTRS),
+    ):
+        if se_full is not None:
+            pf.channels[se_name] = se_full
+            pf.channel_info[se_name] = {
+                **se_attrs,
+                "type": "derived",
+                "name": se_name,
+                "stratification": prov,
+                "sort_resolution": resolution,
+            }
     pf.channels["N2"] = N2_full
     pf.channel_info["N2"] = {
         "units": "s-2",
@@ -2033,9 +2134,10 @@ def _inject_slow_stratification(pf, profiles, strat_cfg, ct_cfg, file_label: str
         "comment": (
             f"TEOS-10 N2 over a {scale}, {_SORT_PHRASE[sort]}; {sal_note}. "
             "Background (profile) scale -- distinct from the dissipation/chi-window "
-            f"N2 in the diss/chi products.{kappa_note}"
+            f"N2 in the diss/chi products.{kappa_note}{res_note}"
         ),
         "stratification": prov,
+        "sort_resolution": resolution,
     }
     pf.channels["dTdz"] = dTdz_full
     pf.channel_info["dTdz"] = {
@@ -2043,8 +2145,9 @@ def _inject_slow_stratification(pf, profiles, strat_cfg, ct_cfg, file_label: str
         "type": "derived",
         "name": "dTdz",
         "long_name": f"background temperature gradient (positive down, {win:g}-dbar window)",
-        "comment": dtdz_comment,
+        "comment": dtdz_comment + dtdz_res_note,
         "stratification": prov,
+        "sort_resolution": resolution,
     }
     return out
 
@@ -2071,8 +2174,13 @@ def _window_stratification_for_profile(
     dTdz_source: str = "ct",
     diag: dict | None = None,
     scale_name: str = "dissipation",
+    resolution: str = _DEFAULT_SORT_RESOLUTION,
 ):
     """Sorted N2/dTdz at window times *win_t* from a profile's CTD channels.
+
+    *resolution* is ``stratification.sort_resolution``. *diag*, when a dict,
+    also receives ``"N2_se"`` and ``"dTdz_se"``, the standard errors of the two
+    returned arrays, and ``"sort_resolution"``.
 
     Returns ``(N2, dTdz, sal_note)`` evaluated on the *win_t* grid, or ``None``
     when the profile cannot be read or lacks t_slow/P/T. *sal_source* selects the
@@ -2257,10 +2365,15 @@ def _window_stratification_for_profile(
                 fp07_series = _profile_fp07_series(prof, t_slow, file_label)
             except Exception as exc:
                 fp07_series = f"reading the FP07 channels raised {exc!r}"
-    strat = sorted_stratification(win_t, half_w, t_slow, P, T, S=S, lat=lat, lon=lon, sort=sort)
+    strat = sorted_stratification(
+        win_t, half_w, t_slow, P, T, S=S, lat=lat, lon=lon, sort=sort, resolution=resolution
+    )
     dTdz = strat.dTdz
     scale = f"{scale_name} window"
     if diag is not None:
+        diag["N2_se"] = strat.N2_se
+        diag["dTdz_se"] = strat.dTdz_se
+        diag["sort_resolution"] = resolution
         diag["dTdz_comment"] = _ct_dtdz_note(T_name, sort, scale)
         diag["stratification"] = f"sort={sort}; dTdz_source=ct ({T_name})"
         diag["kappa"] = None
@@ -2273,7 +2386,7 @@ def _window_stratification_for_profile(
     if dTdz_source == "fp07":
         try:
             fp, info = _window_fp07_gradient(
-                fp07_series, win_t, half_w, t_slow, P, T, S, lat, lon, sort
+                fp07_series, win_t, half_w, t_slow, P, T, S, lat, lon, sort, resolution
             )
         except Exception as exc:
             fp, info = None, f"the FP07 gradient raised {exc!r}"
@@ -2293,6 +2406,7 @@ def _window_stratification_for_profile(
         else:
             dTdz = fp
             if diag is not None:
+                diag["dTdz_se"] = info.get("se")
                 diag["dTdz_order"] = _fp07_sort(sort)
                 diag["dTdz_comment"] = _fp07_note(info["probes"], sort, scale)
                 diag["stratification"] = (
@@ -2337,7 +2451,10 @@ def _profile_fp07_series(prof, t_slow, file_label: str):
     return out if out else "no FP07 channel in the profile"
 
 
-def _window_fp07_gradient(series, win_t, half_w, t_slow, P, T_ref, S, lat, lon, sort):
+def _window_fp07_gradient(
+    series, win_t, half_w, t_slow, P, T_ref, S, lat, lon, sort,
+    resolution: str = _DEFAULT_SORT_RESOLUTION,
+):
     """FP07 dT/dz at window times, or ``(None, reason)``.
 
     *series* is :func:`_profile_fp07_series`'s result. Each probe passes
@@ -2354,26 +2471,28 @@ def _window_fp07_gradient(series, win_t, half_w, t_slow, P, T_ref, S, lat, lon, 
     T_ref = np.asarray(T_ref, dtype=np.float64)
     mask = np.ones(len(t_slow), dtype=bool)
     dropped: dict[str, str] = {}
-    slopes, probes = [], []
+    slopes, slope_ses, probes = [], [], []
     for name, x, cal in series:
         why = _fp07_dead(x, T_ref if len(T_ref) == len(x) else None, mask)
         if why:
             dropped[name] = why
             continue
-        d = window_temperature_gradient(
-            win_t, half_w, t_slow, P, x, S=S, lat=lat, lon=lon, sort=_fp07_sort(sort)
+        d, d_se = window_temperature_gradient(
+            win_t, half_w, t_slow, P, x, S=S, lat=lat, lon=lon, sort=_fp07_sort(sort),
+            resolution=resolution, return_se=True,
         )
         if not np.isfinite(d).any():
             dropped[name] = "yielded no gradient"
             continue
         slopes.append(d)
+        slope_ses.append(np.where(np.isfinite(d), d_se, np.nan))
         probes.append((name, cal))
     if not slopes:
         detail = "; ".join(f"{k} {v}" for k, v in dropped.items())
         return None, f"no usable FP07 channel ({detail})"
     with np.errstate(invalid="ignore"), _suppress_mean_of_empty():
         dTdz = np.nanmean(np.vstack(slopes), axis=0)
-    return dTdz, {"probes": probes, "dropped": dropped}
+    return dTdz, {"probes": probes, "dropped": dropped, "se": _mean_se(slope_ses)}
 
 
 def _attach_window_stratification(
@@ -2388,8 +2507,12 @@ def _attach_window_stratification(
     sort: str = _DEFAULT_SORT,
     dTdz_source: str = "ct",
     notices: list | None = None,
+    resolution: str = _DEFAULT_SORT_RESOLUTION,
 ):
-    """Attach sorted N2/dTdz to a window-grid dataset (e.g. diss). No-op on failure.
+    """Attach sorted N2/dTdz and their standard errors to a window-grid dataset.
+
+    (E.g. diss.) No-op on failure. *resolution* is
+    ``stratification.sort_resolution``.
 
     *half_w* is the window half-width [s]; *scale_name* names the window in the
     variable comments (e.g. "dissipation"). *sal_source*, *sort* and
@@ -2414,6 +2537,7 @@ def _attach_window_stratification(
         dTdz_source=dTdz_source,
         diag=diag,
         scale_name=scale_name,
+        resolution=resolution,
     )
     if out is None:
         return
@@ -2421,9 +2545,23 @@ def _attach_window_stratification(
     n2_attrs, dtdz_attrs = _window_strat_attrs(diag, sort, scale_name, sal_note)
     ds["N2"] = xr.DataArray(N2, dims=["time"], attrs=n2_attrs)
     ds["dTdz"] = xr.DataArray(dTdz, dims=["time"], attrs=dtdz_attrs)
+    for se_name, (se, se_attrs) in _window_se_specs(diag).items():
+        ds[se_name] = xr.DataArray(se, dims=["time"], attrs=se_attrs)
     rec = _window_strat_notice(diag, f"{file_label} {scale_name}", sort)
     if rec and notices is not None:
         notices.append(rec)
+
+
+def _window_se_specs(diag: dict) -> dict:
+    """``{name: (values, attrs)}`` for the N2/dTdz standard errors in *diag*."""
+    extra = {
+        k: diag[k] for k in ("stratification", "sort_resolution") if diag.get(k)
+    }
+    out = {}
+    for name, attrs in (("N2_se", _N2_SE_ATTRS), ("dTdz_se", _DTDZ_SE_ATTRS)):
+        if diag.get(name) is not None:
+            out[name] = (diag[name], {**attrs, **extra})
+    return out
 
 
 def _window_strat_attrs(diag: dict, sort: str, scale_name: str, sal_note: str):
@@ -2446,6 +2584,14 @@ def _window_strat_attrs(diag: dict, sort: str, scale_name: str, sal_note: str):
     if diag.get("stratification"):
         n2_attrs["stratification"] = diag["stratification"]
         dtdz_attrs["stratification"] = diag["stratification"]
+    resolution = diag.get("sort_resolution")
+    if resolution:
+        n2_attrs["sort_resolution"] = resolution
+        dtdz_attrs["sort_resolution"] = resolution
+        if sort == "temperature":
+            n2_attrs["comment"] += _RESOLUTION_NOTE[resolution]
+        if diag.get("dTdz_order", sort) == "temperature":
+            dtdz_attrs["comment"] += _RESOLUTION_NOTE[resolution]
     kappa = diag.get("kappa")
     if kappa is not None and np.isfinite(kappa.overall):
         n2_attrs["sort_kappa"] = float(kappa.overall)
@@ -2498,6 +2644,8 @@ def _add_mixing_quantities(
     sort: str = _DEFAULT_SORT,
     dTdz_source: str = "ct",
     notices: list | None = None,
+    resolution: str = _DEFAULT_SORT_RESOLUTION,
+    significance: float = _DEFAULT_SIGNIFICANCE,
 ):
     """Append stratification and (when available) mixing quantities to chi.
 
@@ -2512,6 +2660,10 @@ def _add_mixing_quantities(
     When epsilonMean (from the matching diss dataset) and chiMean are both
     present, additionally computes K_T (Osborn-Cox), Gamma (Oakey 1982), and
     K_rho (Osborn 1980, Gamma_0 = 0.2), pairing epsilonMean onto the chi grid.
+    *resolution* and *significance* are ``stratification.sort_resolution`` and
+    ``stratification.significance``: K_T and Gamma need ``|dTdz| >=
+    significance * dTdz_se``, Gamma and K_rho ``N2 >= significance * N2_se``
+    (0 = no such gate), with the standard errors stored beside N2 and dTdz.
 
     Mutates and returns *chi_ds*.  Returns it unchanged (with a log line) only
     when the profile lacks the t_slow/P/T channels or chi window attributes
@@ -2547,6 +2699,7 @@ def _add_mixing_quantities(
         dTdz_source=dTdz_source,
         diag=diag,
         scale_name="chi",
+        resolution=resolution,
     )
     if strat_out is None:
         return chi_ds
@@ -2556,7 +2709,13 @@ def _add_mixing_quantities(
     if rec and notices is not None:
         notices.append(rec)
 
-    var_specs = {"N2": (N2, n2_attrs), "dTdz": (dTdz, dtdz_attrs)}
+    var_specs = {"N2": (N2, n2_attrs), "dTdz": (dTdz, dtdz_attrs), **_window_se_specs(diag)}
+    if significance > 0:
+        sig_T = f" or |dT/dz| < {significance:g} x dTdz_se (not distinguishable from zero)"
+        sig_N = f" or N2 < {significance:g} x N2_se (not distinguishable from zero)"
+    else:
+        sig_T = sig_N = ""
+    sig_attr = {"significance": float(significance)}
 
     # K_T / Gamma / K_rho need epsilon and/or chi; only add them when available.
     if have_mix:
@@ -2580,7 +2739,15 @@ def _add_mixing_quantities(
                     "passed spectral QC); chiMean itself is unchanged",
                     n_fb,
                 )
-        mix = mixing_coefficients(eps_on_chi, chi_for_mix, N2, dTdz)
+        mix = mixing_coefficients(
+            eps_on_chi,
+            chi_for_mix,
+            N2,
+            dTdz,
+            N2_se=diag.get("N2_se"),
+            dTdz_se=diag.get("dTdz_se"),
+            significance=significance,
+        )
         var_specs.update(
             {
                 # The exact epsilon that entered Gamma/K_rho, stored for
@@ -2609,8 +2776,9 @@ def _add_mixing_quantities(
                         "comment": (
                             "K_T = chi / (2*(dT/dz)^2), Osborn & Cox (1972), "
                             "doi:10.1080/03091927208236085. NaN where "
-                            "|dT/dz| < 1e-4 K/m (well-mixed)."
+                            f"|dT/dz| < 1e-4 K/m{sig_T} (well-mixed)."
                         ),
+                        **sig_attr,
                     },
                 ),
                 "Gamma": (
@@ -2622,9 +2790,10 @@ def _add_mixing_quantities(
                             "Gamma = N2*chi / (2*epsilon*(dT/dz)^2), Oakey (1982), "
                             "doi:10.1175/1520-0485(1982)012<0256:DOTROD>2.0.CO;2. "
                             "epsilonMean paired from the nearest dissipation window. "
-                            "NaN where N2 < 1e-9 s-2 or |dT/dz| < 1e-4 K/m. "
-                            "Canonical value ~0.2." + epsilon_provenance
+                            f"NaN where N2 < 1e-9 s-2{sig_N} or |dT/dz| < 1e-4 K/m"
+                            f"{sig_T}. Canonical value ~0.2." + epsilon_provenance
                         ),
+                        **sig_attr,
                     },
                 ),
                 "K_rho": (
@@ -2636,12 +2805,13 @@ def _add_mixing_quantities(
                             "K_rho = 0.2*epsilon/N2, Osborn (1980), "
                             "doi:10.1175/1520-0485(1980)010<0083:EOTLRO>2.0.CO;2. "
                             "Compare with K_T: agreement implies the measured Gamma "
-                            "is near the canonical 0.2. NaN where N2 < 1e-9 s-2 or "
+                            f"is near the canonical 0.2. NaN where N2 < 1e-9 s-2{sig_N} or "
                             "K_rho > 10 m2 s-1 (physically implausible diffusivity: "
                             "the unbounded near-floor-N2 artifact, or contaminated "
                             "near-surface windows where epsilon is itself spurious)."
                             + epsilon_provenance
                         ),
+                        **sig_attr,
                     },
                 ),
             }
@@ -3155,7 +3325,7 @@ def _normalize_config_salinity(config: dict) -> None:
 
 
 def _validate_stratification_options(config: dict) -> None:
-    """Reject an unknown ``stratification.sort`` / ``dTdz_source``, per file.
+    """Reject an unknown ``stratification.sort`` / ``dTdz_source`` etc., per file.
 
     ``load_config`` validates these at load; a config built in code skips it,
     and an unknown value would otherwise fail inside the diss stage (costing
@@ -3173,6 +3343,9 @@ def _validate_stratification_options(config: dict) -> None:
         raise ValueError(
             f"stratification.dTdz_source: expected one of {list(DTDZ_SOURCES)}, got {src!r}"
         )
+    from odas_tpw.perturb.config import validate_stratification_noise_keys
+
+    validate_stratification_noise_keys(strat)
 
 
 def _resolve_salinity_cfg(value, prof_path, T_name: str, C_name: str, label: str):
@@ -3958,6 +4131,7 @@ def process_file(
                                 sort=strat_cfg.get("sort") or _DEFAULT_SORT,
                                 dTdz_source=strat_cfg.get("dTdz_source") or "ct",
                                 notices=strat_notices,
+                                resolution=_strat_resolution(strat_cfg),
                             )
                         out_name = Path(prof_path).name
                         out_path = output_dirs["diss"] / out_name
@@ -4173,6 +4347,8 @@ def process_file(
                                         sort=strat_cfg.get("sort") or _DEFAULT_SORT,
                                         dTdz_source=strat_cfg.get("dTdz_source") or "ct",
                                         notices=strat_notices,
+                                        resolution=_strat_resolution(strat_cfg),
+                                        significance=_strat_significance(strat_cfg),
                                     )
                                 finally:
                                     if mix_eps is not diss_ds:

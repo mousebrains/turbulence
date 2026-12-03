@@ -692,7 +692,9 @@ def _process_profile(
     if chi_primary is not None and chi_primary.n_spectra > 0 and l1.temp.size == l1.n_time:
         try:
             from odas_tpw.processing.mixing import (
+                DEFAULT_SIGNIFICANCE,
                 DEFAULT_SORT,
+                DEFAULT_SORT_RESOLUTION,
                 kappa_summary,
                 kappa_warning,
                 mixing_coefficients,
@@ -747,7 +749,22 @@ def _process_profile(
             chi_for_mixing = _qc_chi_final(
                 chi_primary.chi, chi_primary.fom, chi_primary.K_max_ratio
             )
-            mix = mixing_coefficients(eps_on_chi, chi_for_mixing, strat.N2, strat.dTdz)
+            # The library defaults: the temperature sort orders a key at the
+            # sensor's noise-limited resolution, and the coefficients need a
+            # gradient DEFAULT_SIGNIFICANCE standard errors from zero (#284 H3).
+            mix = mixing_coefficients(
+                eps_on_chi,
+                chi_for_mixing,
+                strat.N2,
+                strat.dTdz,
+                N2_se=strat.N2_se,
+                dTdz_se=strat.dTdz_se,
+                significance=DEFAULT_SIGNIFICANCE,
+            )
+            sig_T = f" or |dT/dz| < {DEFAULT_SIGNIFICANCE:g} x dTdz_se"
+            sig_N = f" or N2 < {DEFAULT_SIGNIFICANCE:g} x N2_se"
+            sig_attr = {"significance": float(DEFAULT_SIGNIFICANCE)}
+            res_attr = {"sort_resolution": DEFAULT_SORT_RESOLUTION}
             if measured_sal:
                 sal_note = "practical salinity from JAC_C/JAC_T/P (TEOS-10)"
             elif salinity is None:
@@ -771,6 +788,23 @@ def _process_profile(
                             f"(salinity noise makes some windows negative); {sal_note}."
                         ),
                         **kappa_attrs,
+                        **res_attr,
+                    },
+                ),
+                "N2_se": (
+                    strat.N2_se,
+                    {
+                        "units": "s-2",
+                        "long_name": "standard error of N2 (one sigma)",
+                        **res_attr,
+                    },
+                ),
+                "dTdz_se": (
+                    strat.dTdz_se,
+                    {
+                        "units": "K m-1",
+                        "long_name": "standard error of dTdz (one sigma)",
+                        **res_attr,
                     },
                 ),
                 "dTdz": (
@@ -782,8 +816,11 @@ def _process_profile(
                             "Least-squares slope of the temperature-sorted "
                             "conservative temperature vs depth over each chi "
                             "window (along the trend of a fit over five "
-                            "windows; as measured where that is unresolved)."
+                            "windows; as measured where that is unresolved). The "
+                            "sort orders a key averaged to the sensor's "
+                            "noise-limited vertical resolution."
                         ),
+                        **res_attr,
                     },
                 ),
                 "K_T": (
@@ -794,8 +831,9 @@ def _process_profile(
                         "comment": (
                             "K_T = chi / (2*(dT/dz)^2), Osborn & Cox (1972), "
                             "doi:10.1080/03091927208236085. NaN where "
-                            "|dT/dz| < 1e-4 K/m (well-mixed)."
+                            f"|dT/dz| < 1e-4 K/m{sig_T} (well-mixed)."
                         ),
+                        **sig_attr,
                     },
                 ),
                 "Gamma": (
@@ -807,9 +845,10 @@ def _process_profile(
                             "Gamma = N2*chi / (2*epsilon*(dT/dz)^2), Oakey "
                             "(1982), doi:10.1175/1520-0485(1982)012<0256:DOTROD>"
                             "2.0.CO;2. epsilon paired from the nearest shear-"
-                            "probe window. NaN where N2 < 1e-9 s-2 or "
-                            "|dT/dz| < 1e-4 K/m. Canonical value ~0.2."
+                            f"probe window. NaN where N2 < 1e-9 s-2{sig_N} or "
+                            f"|dT/dz| < 1e-4 K/m{sig_T}. Canonical value ~0.2."
                         ),
+                        **sig_attr,
                     },
                 ),
                 "K_rho": (
@@ -822,11 +861,12 @@ def _process_profile(
                             "doi:10.1175/1520-0485(1980)010<0083:EOTLRO>2.0.CO;2. "
                             "Compare with K_T: agreement implies the measured "
                             "Gamma is near the canonical 0.2. NaN where "
-                            "N2 < 1e-9 s-2 or K_rho > 10 m2 s-1 (physically "
+                            f"N2 < 1e-9 s-2{sig_N} or K_rho > 10 m2 s-1 (physically "
                             "implausible diffusivity: the unbounded near-floor-N2 "
                             "artifact, or contaminated near-surface windows where "
                             "epsilon is itself spurious)."
                         ),
+                        **sig_attr,
                     },
                 ),
             }

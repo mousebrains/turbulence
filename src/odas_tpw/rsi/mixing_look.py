@@ -250,7 +250,12 @@ class MixingLookViewer(ProfileViewer):
             self._eps_mix = self._mixing_epsilon(d)
             self._chi_mix = self._mixing_chi(d)
             self._mix = mixing_coefficients(
-                self._eps_mix, self._chi_mix, self._strat.N2, self._strat.dTdz
+                self._eps_mix,
+                self._chi_mix,
+                self._strat.N2,
+                self._strat.dTdz,
+                N2_se=self._strat.N2_se,
+                dTdz_se=self._strat.dTdz_se,
             )
 
         # Row 0

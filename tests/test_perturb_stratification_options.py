@@ -69,18 +69,56 @@ class TestConfig:
         merged = cfg.merge_config("stratification", user)
         return json.loads(cfg.canonicalize("stratification", merged))["stratification"]
 
+    # What the code did before stratification.sort_resolution / significance
+    # existed (2026-12, #284 H3).
+    PRE_284: ClassVar[dict] = {"sort_resolution": "sample", "significance": 0}
+
     def test_density_keeps_mains_canonical_form(self):
-        # sort: density is what main computed, so it keeps main's stage signature
-        # and its products stay valid.
-        assert self._canon({"sort": "density"}) == self.MAIN
-        assert self._canon({"sort": "density", "dTdz_source": "ct"}) == self.MAIN
+        # sort: density with the raw-sample sort and no significance gate is what
+        # main computed, so it keeps main's stage signature and its products
+        # stay valid.
+        assert self._canon({"sort": "density", **self.PRE_284}) == self.MAIN
+        assert self._canon({"sort": "density", "dTdz_source": "ct", **self.PRE_284}) == self.MAIN
+        # The significance gate moves K_T/Gamma/K_rho under every sort, so
+        # sort: density alone no longer reuses main's products.
+        assert self._canon({"sort": "density"}) != self.MAIN
 
     def test_default_hashes_apart_from_main(self):
         # The default is now the temperature sort: a config that leaves sort
         # unset must not reuse a density-sorted product from before the change.
-        assert self._canon({}) == {**self.MAIN, "sort": "temperature"}
-        assert self._canon({"sort": None}) == self._canon({})
-        assert self._canon({"sort": "temperature"}) == self._canon({})
+        assert self._canon(self.PRE_284) == {**self.MAIN, "sort": "temperature"}
+        assert self._canon({"sort": None, **self.PRE_284}) == self._canon(self.PRE_284)
+        assert self._canon({"sort": "temperature", **self.PRE_284}) == self._canon(self.PRE_284)
+
+    def test_noise_keys_hash_apart_from_products_before_them(self):
+        # Unset = the new defaults, which are NOT what the older products used.
+        default = {
+            **self.MAIN, "sort": "temperature", "sort_resolution": "noise", "significance": 3.0,
+        }
+        assert self._canon({}) == default
+        assert self._canon({"sort_resolution": None, "significance": None}) == default
+        assert self._canon({"significance": 3}) == default  # int and float hash alike
+        assert self._canon({"significance": 0.0}) == self._canon({"significance": 0})
+        assert self._canon({"sort_resolution": "sample"}) != default
+        assert self._canon({"significance": 0}) != default
+
+    @pytest.mark.parametrize(
+        "strat",
+        [
+            {"sort_resolution": "Noise"},
+            {"sort_resolution": 8},
+            {"significance": -1},
+            {"significance": "3"},
+            {"significance": True},
+            {"significance": float("nan")},
+            {"significance": float("inf")},
+        ],
+    )
+    def test_bad_noise_keys_rejected_at_load_and_per_file(self, strat):
+        with pytest.raises(ValueError, match="stratification"):
+            cfg.validate_config({"stratification": strat})
+        with pytest.raises(ValueError, match="stratification"):
+            _validate_stratification_options({"stratification": strat})
 
     def test_setting_a_key_changes_the_canonical_form(self):
         a = self._canon({})
@@ -98,7 +136,13 @@ class TestConfig:
             _validate_stratification_options({"stratification": strat})
 
     def test_good_values_accepted(self):
-        for strat in ({}, {"sort": "temperature", "dTdz_source": "fp07"}, {"sort": "none"}):
+        for strat in (
+            {},
+            {"sort": "temperature", "dTdz_source": "fp07"},
+            {"sort": "none"},
+            {"sort_resolution": "sample", "significance": 0},
+            {"sort_resolution": "noise", "significance": 2.5},
+        ):
             cfg.validate_config({"stratification": strat})
             _validate_stratification_options({"stratification": strat})
 
@@ -444,6 +488,60 @@ class TestProcessFileEndToEnd:
                     # sort_kappa is computed under every sort (JAC salinity is
                     # per-sample), so the default products keep the diagnostic.
                     assert "sort_kappa" in ds["N2"].attrs, stage
+
+    def test_standard_errors_and_conventions_reach_every_product(self, tmp_path):
+        # #284 H3: N2_se/dTdz_se beside N2/dTdz in every product, the sort
+        # resolution on them, and the significance gate on the coefficients.
+        _, dirs = self._run(tmp_path, {})
+        for stage in ("profiles", "diss", "chi"):
+            with xr.open_dataset(sorted(dirs[stage].glob("*.nc"))[0]) as ds:
+                for name in ("N2", "dTdz", "N2_se", "dTdz_se"):
+                    assert name in ds, (stage, name)
+                    assert ds[name].attrs["sort_resolution"] == "noise", (stage, name)
+                assert ds["N2_se"].dims == ds["N2"].dims, stage
+                assert ds["N2_se"].attrs["units"] == "s-2", stage
+                assert ds["dTdz_se"].attrs["units"] == "K m-1", stage
+                ok = np.isfinite(ds["dTdz"].values)
+                assert np.all(ds["dTdz_se"].values[ok] > 0), stage
+                assert "noise-limited" in ds["dTdz"].attrs["comment"], stage
+        with xr.open_dataset(sorted(dirs["chi"].glob("*.nc"))[0]) as ds:
+            for name in ("K_T", "Gamma", "K_rho"):
+                assert ds[name].attrs["significance"] == 3.0
+            assert "3 x dTdz_se" in ds["K_T"].attrs["comment"]
+            assert "3 x N2_se" in ds["K_rho"].attrs["comment"]
+            weak = np.abs(ds["dTdz"].values) < 3 * ds["dTdz_se"].values
+            assert not np.isfinite(ds["K_T"].values[weak]).any()
+            flat = ds["N2"].values < 3 * ds["N2_se"].values
+            assert not np.isfinite(ds["K_rho"].values[flat]).any()
+            assert not np.isfinite(ds["Gamma"].values[weak | flat]).any()
+
+    def test_pre_284_values_are_labeled_and_ungated(self, tmp_path):
+        _, dirs = self._run(tmp_path, {"sort_resolution": "sample", "significance": 0})
+        with xr.open_dataset(sorted(dirs["chi"].glob("*.nc"))[0]) as ds:
+            assert ds["dTdz"].attrs["sort_resolution"] == "sample"
+            assert "raw samples" in ds["dTdz"].attrs["comment"]
+            assert ds["K_T"].attrs["significance"] == 0.0
+            assert "dTdz_se" not in ds["K_T"].attrs["comment"]
+            # No gate: the 1e-4 K/m floor is all that stands between dT/dz and K_T.
+            kt = ds["K_T"].values
+            assert np.isfinite(kt).any()
+            assert np.all(np.abs(ds["dTdz"].values[np.isfinite(kt)]) >= 1e-4)
+
+    def test_fp07_source_carries_its_own_standard_error(self, tmp_path):
+        _, dirs = self._run(tmp_path, {"dTdz_source": "fp07"})
+        _, dirs_ct = self._run(tmp_path / "ct", {})
+        for stage in ("profiles", "diss", "chi"):
+            with xr.open_dataset(sorted(dirs[stage].glob("*.nc"))[0]) as ds, xr.open_dataset(
+                sorted(dirs_ct[stage].glob("*.nc"))[0]
+            ) as ct:
+                ok = np.isfinite(ds["dTdz"].values) & np.isfinite(ct["dTdz"].values)
+                assert ok.sum() > 10, stage
+                se = ds["dTdz_se"].values
+                assert np.all(se[ok] > 0), stage
+                # The FP07s' own error (two probes averaged), not the JAC_T's.
+                assert np.nanmedian(se[ok] / ct["dTdz_se"].values[ok]) < 1.0, stage
+                # N2 stays on the CT pair, and so does its error.
+                np.testing.assert_array_equal(ds["N2_se"].values, ct["N2_se"].values)
 
 
 class TestFastChannelRails:
