@@ -424,7 +424,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   is a pressure in dbar and the bin coordinate a depth in meters; the height
   was formed as `bottom_depth[dbar] - depth[m]`. On the SUNRISE
   height-above-bottom combos the difference is a median 0.167 m (5-95%
-  0.127-0.326 m, n = 46,369), against 0.25 m bins.
+  0.127-0.326 m, n = 46,369 profiles), against 0.25 m bins.
   - **Now:** the datum is converted where it is used, with the same
     `gsw.z_from_p` and latitude as the depth axis: height = z(bottom_depth) -
     z(P). A datum whose `units` say meters is used as is; any other unit is
