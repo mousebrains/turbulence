@@ -31,6 +31,10 @@ from odas_tpw.scor160.l4 import E_ISR_THRESHOLD, _estimate_epsilon
 from odas_tpw.scor160.nasmyth import _nasmyth_g2, nasmyth
 
 SAMPLE = Path(__file__).parent / "data" / "SN479_0006.p"
+# What origin/main 27aeaa1 (before issue #284) computed; see
+# tests/data/make_epsilon_main_fixture.py.
+LEGACY_REF = Path(__file__).parent / "data" / "epsilon_main_27aeaa1_SN479_0006.npz"
+LEGACY = {"e10_model": "odas", "isr_margin": 1.6, "isr_log_bias_correction": False}
 
 NU_WARM = 0.85e-6  # 28 degC
 NU_10C = 1.35e-6
@@ -94,12 +98,65 @@ class TestE10Model:
             hi = _estimate_epsilon(*_split(_nasmyth_on_grid(1.25 * E_ISR_THRESHOLD, nu), nu))[3]
             assert (lo, hi) == (0, 1), nu
 
-    def test_older_products_are_reproducible(self):
-        """odas + 1.6 is the estimator from before the change, bit for bit:
-        the cold case goes back to the ISR fit."""
+    def test_legacy_options_send_the_cold_case_back_to_the_isr_fit(self):
         K, spec, K_AA = _nasmyth_on_grid(1.2e-5, NU_COLD)
         out = _estimate_epsilon(K, spec, NU_COLD, K_AA, 3, e10_model="odas", isr_margin=1.6)
         assert out[3] == 1
+
+    def test_older_products_are_reproducible(self):
+        """The legacy options give the numbers of the code before the change.
+
+        The reference was computed with origin/main 27aeaa1 itself
+        (tests/data/make_epsilon_main_fixture.py): every output of
+        ``_estimate_epsilon`` for 21 spectra on both sides of the old and the
+        new switch, at three viscosities.  The two agree bit for bit where the
+        fixture was made; the tolerance is for other platforms' libm.
+        """
+        ref = np.load(LEGACY_REF)
+        assert set(ref["synth_out"][:, 3]) == {0.0, 1.0}  # both methods are in it
+        for (eps, nu), want in zip(ref["synth_cases"], ref["synth_out"], strict=True):
+            K = np.arange(513) * 512.0 / 1024 / 0.7
+            spec = np.zeros_like(K)
+            spec[1:] = nasmyth(eps, nu, K[1:])
+            spec *= np.exp(0.35 * np.sin(1.7 * np.arange(K.size)))
+            r = _estimate_epsilon(
+                K, spec, nu, 0.9 * 98.0 / 0.7, 3, num_ffts=5, n_v=2, **LEGACY
+            )
+            got = [float(r[i]) for i in (0, 1, 2, 3, 4, 5, 7, 8, 9, 10)]
+            np.testing.assert_allclose(got, want, rtol=1e-10, atol=0, err_msg=f"{eps} {nu}")
+
+    def test_new_defaults_do_not_reproduce_them(self):
+        """Guards the test above against a reference the defaults also match."""
+        ref = np.load(LEGACY_REF)
+        differ = 0
+        for (eps, nu), want in zip(ref["synth_cases"], ref["synth_out"], strict=True):
+            K = np.arange(513) * 512.0 / 1024 / 0.7
+            spec = np.zeros_like(K)
+            spec[1:] = nasmyth(eps, nu, K[1:])
+            spec *= np.exp(0.35 * np.sin(1.7 * np.arange(K.size)))
+            r = _estimate_epsilon(K, spec, nu, 0.9 * 98.0 / 0.7, 3, num_ffts=5, n_v=2)
+            differ += not np.isclose(r[0], want[0], rtol=1e-10, atol=0)
+        assert differ >= 5
+
+    def test_older_products_are_reproducible_from_a_p_file(self):
+        """Whole chain (.p -> L2 -> L3 -> L4) with all four legacy options
+        against main 27aeaa1's product of the same file: epsilon and its QC."""
+        from odas_tpw.rsi.dissipation import _compute_epsilon
+
+        if not SAMPLE.exists():
+            pytest.skip("Test data not available")
+        ref = np.load(LEGACY_REF)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            old = _compute_epsilon(SAMPLE, fft_length=512, hp_correction=False, **LEGACY)
+        for name in ("epsilon", "K_max", "fom", "FM", "mad", "var_resolved"):
+            got = np.concatenate([d[name].values for d in old], axis=1)
+            assert np.isfinite(ref[f"file_{name}"]).sum() > 150
+            np.testing.assert_allclose(
+                got, ref[f"file_{name}"], rtol=1e-10, atol=0, equal_nan=True, err_msg=name
+            )
+        got_m = np.concatenate([d["method"].values for d in old], axis=1)
+        np.testing.assert_array_equal(got_m, ref["file_method"])
 
 
 def _split(grid, nu):
@@ -464,3 +521,350 @@ class TestConfig:
         eps = cfg.load_config(path)["epsilon"]
         assert (eps["hp_correction"], eps["e10_model"], eps["isr_margin"]) == (False, "odas", 1.6)
         assert eps["isr_log_bias_correction"] is False
+
+
+# ---------------------------------------------------------------------------
+# Review of the above: BBL windows, the pipeline's products, a large
+# high-pass factor, noise from real time series, the pipeline refusal
+# ---------------------------------------------------------------------------
+
+
+class TestBblWindowsUseTheirOwnSegmentCount:
+    """A near-bed (``bbl_diss_length``) window averages fewer FFT segments, so
+    the log bias its ISR fit removes is that of ITS degrees of freedom.  One
+    ``num_ffts`` from the long window (7 where the window has 3) leaves the
+    estimate at 0.95 of the rightly corrected one with no accelerometers and
+    0.62 with two (time-series emulation, n = 1200)."""
+
+    @pytest.mark.parametrize(("goodman", "n_v"), [(False, 0), (True, 2)])
+    def test_each_window_is_estimated_with_its_group_s_count(self, monkeypatch, goodman, n_v):
+        import odas_tpw.rsi.dissipation as diss
+
+        if not SAMPLE.exists():
+            pytest.skip("Test data not available")
+        seen: list[tuple[int, int]] = []
+        real = diss._estimate_epsilon
+
+        def spy(*args, **kwargs):
+            seen.append((kwargs["num_ffts"], kwargs["n_v"]))
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(diss, "_estimate_epsilon", spy)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            out = diss._compute_epsilon(
+                SAMPLE,
+                fft_length=256,
+                diss_length=1024,  # 7 segments
+                anchor="bottom",
+                bbl_diss_length=512,  # 3 segments
+                bbl_overlap=256,
+                bbl_extent=2048,  # room for 7 half-overlapped BBL windows
+                goodman=goodman,
+            )
+        assert len(out) == 1
+        ds = out[0]
+        n_probe, n_win = ds["epsilon"].shape
+        assert len(seen) == n_probe * n_win
+        assert {v for _, v in seen} == {n_v}
+        per_window = np.array([n for n, _ in seen]).reshape(n_win, n_probe)
+        assert np.all(per_window == per_window[:, :1])  # both probes of a window alike
+        num_ffts = per_window[:, 0]
+        # The 7 BBL windows are the deepest ones; every other window is long.
+        deepest = np.argsort(ds["P_mean"].values)[-7:]
+        assert set(np.flatnonzero(num_ffts == 3)) == set(deepest)
+        assert np.all(np.delete(num_ffts, deepest) == 7)
+        # The file attribute still describes the regular window.
+        assert ds.attrs["dof_spec"] == pytest.approx(1.9 * (7 - n_v))
+
+
+class TestPipelineProductsRecordTheConventions:
+    """``rsi-tpw pipeline`` runs with every correction on; a product without
+    the attributes reads as one from before them."""
+
+    def test_l4_products_carry_the_attributes(self, tmp_path):
+        import xarray as xr
+
+        from odas_tpw.rsi.pipeline import run_pipeline
+
+        if not SAMPLE.exists():
+            pytest.skip("Test data not available")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            run_pipeline(
+                [SAMPLE],
+                tmp_path,
+                fft_length=256,
+                diss_length=1024,
+                overlap=512,
+                chi_fft_length=256,
+                chi_diss_length=1024,
+                chi_overlap=512,
+                compute_chi_epsilon=True,
+                compute_chi_fit=True,
+            )
+        want = {
+            "hp_correction": 1,
+            "e10_model": "lueck2024",
+            "isr_margin": 1.0,
+            "isr_log_bias_correction": 1,
+        }
+        eps_files = sorted(tmp_path.rglob("L4_epsilon.nc"))
+        chi_eps_files = sorted(tmp_path.rglob("L4_chi_epsilon.nc"))
+        assert eps_files and chi_eps_files
+        for path in eps_files + chi_eps_files:
+            with xr.open_dataset(path) as ds:
+                for key, value in want.items():
+                    assert ds.attrs[key] == value, (path.name, key)
+                assert ds.attrs["HP_cut"] == pytest.approx(0.5 * 512 / 256, rel=1e-3)
+        # The Method-2 fit uses no epsilon, so it does not claim its conventions.
+        for path in tmp_path.rglob("L4_chi_fit.nc"):
+            with xr.open_dataset(path) as ds:
+                assert "isr_margin" not in ds.attrs
+
+    def test_same_attributes_as_the_dissipation_product(self):
+        """One builder for both paths, so they cannot drift apart."""
+        from odas_tpw.rsi.dissipation import _compute_epsilon
+        from odas_tpw.scor160.l4 import estimator_attrs
+
+        if not SAMPLE.exists():
+            pytest.skip("Test data not available")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            ds = _compute_epsilon(SAMPLE, fft_length=512)[0]
+        built = estimator_attrs(ds.attrs["HP_cut"], True, "lueck2024", 1.0, True)
+        assert {k: ds.attrs[k] for k in built} == built
+        assert set(built) == {
+            "HP_cut", "hp_correction", "e10_model", "isr_margin", "isr_log_bias_correction"
+        }
+
+
+class TestLargeHighPassCorrectionIsReported:
+    """The recommended cutoff, half the first bin, gives x1.5625 there.  A
+    cutoff at the first bin (an API ``HP_cut``, a benchmark file) gives x4 on
+    bins the detrend has already depleted.  Reported, never capped."""
+
+    def _run(self, hp, caplog, **l3_kwargs):
+        import logging
+
+        fs, fft = 512.0, 512
+        l1 = _white_l1(int(60 * fs), fs, seed=8)
+        l2p, l3p = _params(fs, fft, hp, **l3_kwargs)
+        l2 = process_l2(l1, l2p)
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="odas_tpw.scor160.l3"):
+            l3 = process_l3(l2, l1, l3p)
+        hits = [r for r in caplog.records if "High-pass correction" in r.getMessage()]
+        return l3, hits
+
+    def test_warns_once_per_call_with_the_factor(self, caplog):
+        l3, hits = self._run(1.0, caplog)  # HP_cut = the first bin's frequency
+        assert l3.n_spectra > 10  # many windows, one message
+        assert len(hits) == 1
+        text = hits[0].getMessage()
+        assert "x4.00" in text and "detrend leakage" in text
+
+    def test_recommended_cutoff_is_silent(self, caplog):
+        assert self._run(0.5, caplog)[1] == []  # x1.5625
+
+    def test_threshold_is_a_factor_of_two(self, caplog):
+        # (1 + r^2)^2 = 2 at r = 0.6436
+        assert self._run(0.60, caplog)[1] == []
+        assert len(self._run(0.70, caplog)[1]) == 1
+
+    def test_silent_when_the_correction_is_off(self, caplog):
+        assert self._run(1.0, caplog, hp_correction=False)[1] == []
+
+    def test_numbers_are_not_capped(self, caplog):
+        from odas_tpw.scor160.l2 import hp_power_response
+
+        on, _ = self._run(1.0, caplog)
+        off, _ = self._run(1.0, caplog, hp_correction=False)
+        ratio = on.sh_spec_clean[:, 1, :] / off.sh_spec_clean[:, 1, :]
+        expect = 1.0 / hp_power_response(np.array([1.0]), 512.0, 1.0)[0]
+        assert expect == pytest.approx(4.0, rel=1e-3)
+        assert ratio == pytest.approx(np.full(ratio.shape, expect))
+
+
+def _nasmyth_l1(eps: float, n: int, fs: float, seed: int, n_vib: int, W: float = 0.7) -> L1Data:
+    """Gaussian shear whose spectrum is the Nasmyth one as a probe sees it
+    (attenuated where L3 restores it), with white accelerometers."""
+    rng = np.random.default_rng(seed)
+    f = np.fft.rfftfreq(n, 1 / fs)
+    k = f / W
+    psd = np.zeros_like(f)
+    psd[1:] = nasmyth(eps, NU_10C, k[1:]) / W  # per Hz
+    low = k <= 150
+    psd[low] /= 1 + (k[low] / 48.0) ** 2
+    amp = np.sqrt(psd * n * fs / 2.0)
+    shear = np.empty((2, n))
+    for i in range(2):
+        z = (rng.standard_normal(len(f)) + 1j * rng.standard_normal(len(f))) / np.sqrt(2)
+        z[0] = 0
+        shear[i] = np.fft.irfft(amp * z, n)
+    t = np.arange(n) / fs
+    return L1Data(
+        time=t / 86400.0,
+        pres=10 + W * t,
+        shear=shear,
+        vib=rng.standard_normal((n_vib, n)),
+        vib_type="ACC" if n_vib else "NONE",
+        fs_fast=fs,
+        f_AA=98.0,
+        vehicle="vmp",
+        profile_dir="down",
+        time_reference_year=2025,
+        pspd_rel=np.full(n, W),
+        temp=np.full(n, 10.0),
+    )
+
+
+class TestIsrLogBiasOnRealSpectralEstimates:
+    """The Monte Carlo above draws chi-squared noise AT the assumed degrees of
+    freedom.  Here the noise comes from time series through L2, the Welch
+    estimator and Goodman cleaning, so ``1.9 (num_ffts - n_v)`` is itself on
+    trial.  1200 s at 0.7 m/s, 1 s FFTs, epsilon 1e-3 W/kg, independent
+    windows; measured over three seeds: effective d 9.7-10.0 against 9.5 (7
+    segments, 2 vibration signals), 13.4-13.7 against 13.3 (7, 0), 5.8-5.9
+    against 5.7 (3, 0), 1.98-2.00 against 1.9 (3, 2)."""
+
+    EPS = 1e-3
+
+    def _spectra(self, n_segments_half: int, n_vib: int):
+        fs, fft = 512.0, 512
+        l1 = _nasmyth_l1(self.EPS, int(1200 * fs), fs, seed=21, n_vib=n_vib)
+        l2p, l3p = _params(fs, fft, hp=0.5 * fs / fft)
+        from dataclasses import replace
+
+        l3p = replace(l3p, diss_length=n_segments_half * fft, overlap=0, goodman=bool(n_vib))
+        return process_l3(process_l2(l1, l2p), l1, l3p)
+
+    def _isr(self, l3, num_ffts, n_v, **kwargs):
+        K_AA = 0.9 * 98.0 / 0.7
+        return np.array(
+            [
+                _estimate_epsilon(
+                    l3.kcyc[:, j], l3.sh_spec_clean[c, :, j], NU_10C, K_AA, 3,
+                    num_ffts=num_ffts, n_v=n_v, **kwargs,
+                )[9]
+                for j in range(l3.n_spectra)
+                for c in range(l3.n_shear)
+            ]
+        ) / self.EPS
+
+    @pytest.mark.parametrize(("half", "n_vib"), [(4, 2), (4, 0), (2, 0), (2, 2)])
+    def test_assumed_dof_is_the_estimator_s(self, half, n_vib):
+        """Effective d from E[ln X] - ln E[X] of the ISR bins, within 8%."""
+        from scipy.optimize import brentq
+
+        l3 = self._spectra(half, n_vib)
+        k = l3.kcyc[6:29, 0]
+        x = l3.sh_spec_clean[:, 6:29, :] / nasmyth(self.EPS, NU_10C, k)[None, :, None]
+        assert x.mean() == pytest.approx(1.0, abs=0.03)  # the level is right
+        m = np.log(x).mean() - np.log(x.mean())
+        d_eff = 2 * brentq(lambda h: digamma(h) - np.log(h) - m, 0.05, 500)
+        assumed = 1.9 * (2 * half - 1 - n_vib)
+        assert d_eff / assumed == pytest.approx(1.0, abs=0.08)
+
+    @pytest.mark.parametrize(("half", "n_vib"), [(4, 2), (4, 0), (2, 0)])
+    def test_corrected_fit_on_real_estimates(self, half, n_vib):
+        """Measured 0.96-0.97 (7, 2), 0.97-0.98 (7, 0), 0.95-0.96 (3, 0),
+        against 0.85, 0.88 and 0.80 uncorrected."""
+        l3 = self._spectra(half, n_vib)
+        num_ffts = 2 * half - 1
+        on = _gmean(self._isr(l3, num_ffts, n_vib))
+        off = _gmean(self._isr(l3, num_ffts, n_vib, isr_log_bias_correction=False))
+        assert 0.93 < on < 1.02
+        assert off < 0.90 and on / off > 1.08
+
+    def test_three_segments_two_accelerometers_stays_low(self):
+        """The known residual at d = 1.9: the conservative correction (a flyer
+        the 20% cap leaves in is not treated as noise) leaves the fit 35-40%
+        low (0.61-0.63, n = 1200; 0.30 uncorrected).  Pinned so the docs'
+        number is a tested one; with the long window's count (the defect fixed
+        above) it was 0.38."""
+        l3 = self._spectra(2, 2)
+        on = _gmean(self._isr(l3, 3, 2))
+        off = _gmean(self._isr(l3, 3, 2, isr_log_bias_correction=False))
+        wrong = _gmean(self._isr(l3, 7, 2))
+        assert 0.55 < on < 0.72
+        assert 0.25 < off < 0.35
+        assert wrong < 0.45 < on
+
+
+class TestPipelineRefusesEstimatorOptions:
+    """``rsi-tpw pipeline`` runs on the estimator defaults: a config that asks
+    for anything else is refused, not ignored."""
+
+    @pytest.mark.parametrize(
+        ("line", "key"),
+        [
+            ("hp_correction: false", "hp_correction"),
+            ("e10_model: odas", "e10_model"),
+            ("isr_margin: 1.6", "isr_margin"),
+            ("isr_log_bias_correction: false", "isr_log_bias_correction"),
+        ],
+    )
+    def test_non_default_value_exits_2(self, tmp_path, monkeypatch, capsys, line, key):
+        import sys
+
+        from odas_tpw.rsi.cli import main
+
+        if not SAMPLE.exists():
+            pytest.skip("Test data not available")
+        cfg = tmp_path / "rsi.yaml"
+        cfg.write_text(f"epsilon:\n  {line}\n", encoding="utf-8")
+        out = tmp_path / "out"
+        monkeypatch.setattr(
+            sys, "argv", ["rsi-tpw", "-c", str(cfg), "pipeline", str(SAMPLE), "-o", str(out)]
+        )
+        with pytest.raises(SystemExit) as exc:
+            main()
+        assert exc.value.code == 2
+        err = capsys.readouterr().err
+        assert f"does not apply [epsilon] {key}" in err
+        assert "rsi-tpw eps" in err
+        assert not out.exists() or not any(out.rglob("*.nc"))  # refused before any work
+
+    def test_every_changed_key_is_named(self, tmp_path, monkeypatch, capsys):
+        import sys
+
+        from odas_tpw.rsi.cli import main
+
+        if not SAMPLE.exists():
+            pytest.skip("Test data not available")
+        cfg = tmp_path / "rsi.yaml"
+        cfg.write_text("epsilon:\n  e10_model: odas\n  isr_margin: 1.6\n", encoding="utf-8")
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["rsi-tpw", "-c", str(cfg), "pipeline", str(SAMPLE), "-o", str(tmp_path / "out")],
+        )
+        with pytest.raises(SystemExit):
+            main()
+        assert "e10_model, isr_margin" in capsys.readouterr().err
+
+    def test_defaults_spelled_out_are_accepted(self, tmp_path, monkeypatch):
+        """Writing the defaults into the config is not a request to change them."""
+        import sys
+
+        import odas_tpw.rsi.pipeline as pipeline
+        from odas_tpw.rsi.cli import main
+
+        if not SAMPLE.exists():
+            pytest.skip("Test data not available")
+        cfg = tmp_path / "rsi.yaml"
+        cfg.write_text(
+            "epsilon:\n  hp_correction: true\n  e10_model: lueck2024\n  isr_margin: 1.0\n"
+            "  isr_log_bias_correction: true\n",
+            encoding="utf-8",
+        )
+        called = []
+        monkeypatch.setattr(pipeline, "run_pipeline", lambda *a, **k: called.append(a))
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["rsi-tpw", "-c", str(cfg), "pipeline", str(SAMPLE), "-o", str(tmp_path / "out")],
+        )
+        main()
+        assert len(called) == 1

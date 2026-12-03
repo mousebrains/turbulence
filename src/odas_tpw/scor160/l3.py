@@ -13,6 +13,8 @@ Steps:
 
 from __future__ import annotations
 
+import logging
+
 import numpy as np
 
 from odas_tpw.scor160.goodman import clean_shear_spec_batch
@@ -26,6 +28,16 @@ from odas_tpw.scor160.io import (
 )
 from odas_tpw.scor160.l2 import hp_power_response
 from odas_tpw.scor160.spectral import csd_matrix_batch
+
+logger = logging.getLogger(__name__)
+
+#: A high-pass correction above this at the first non-zero FFT bin is reported
+#: (never capped).  The recommended cutoff, half that bin's frequency, gives
+#: 1.5625; a cutoff AT the bin gives 4.  The per-segment detrend already
+#: removes part of what a segment holds at that bin (about 15% of white noise,
+#: more of a red spectrum), and the filter response is steep there, so a large
+#: factor multiplies leakage rather than restoring signal.
+HP_CORRECTION_WARN = 2.0
 
 # Macoun & Lueck (2004) spatial response correction constants
 MACOUN_LUECK_K_MAX = 150  # cpm — correction not applied above this wavenumber
@@ -278,6 +290,24 @@ def process_l3(l2: L2Data, l1: L1Data, params: L3Params) -> L3Data:
     all_interp_frac = []
 
     groups = window_groups(l2.section_number, params)
+
+    # Once per call, not per window: say so when the high-pass correction is
+    # large.  Nothing is capped or changed.
+    if params.hp_correction and params.HP_cut > 0 and n_freq > 1:
+        f1 = fs / nfft
+        hp_first = float(hp_spectral_correction(np.array([0.0, f1]), fs, params.HP_cut)[1])
+        if hp_first > HP_CORRECTION_WARN:
+            logger.warning(
+                "High-pass correction is x%.2f at the first non-zero FFT bin "
+                "(%.3g Hz; HP_cut %.3g Hz, fft_length %d): the lowest bins are "
+                "dominated by detrend leakage and filter transients, not by "
+                "shear the correction can restore.  The recommended cutoff is "
+                "half the first bin's frequency (x1.5625).  Nothing is capped.",
+                hp_first,
+                f1,
+                params.HP_cut,
+                nfft,
+            )
 
     for sec_id, starts, diss_length_g in groups:
         n_windows = len(starts)

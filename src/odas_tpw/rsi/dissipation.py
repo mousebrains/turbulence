@@ -43,6 +43,7 @@ from odas_tpw.scor160.l4 import (
     DOF_NUTTALL,
     E_ISR_THRESHOLD,
     _estimate_epsilon,
+    estimator_attrs,
 )
 from odas_tpw.scor160.nasmyth import E10_MODELS
 from odas_tpw.scor160.ocean import visc, visc35
@@ -206,8 +207,10 @@ def _compute_epsilon(
     the 1.5e-5 W/kg threshold at which ``e_1`` switches the estimate from
     spectral integration to the inertial-subrange fit.
     ``isr_log_bias_correction`` removes the log bias of that fit, which reads
-    low by ``exp(1.5 (psi(d/2) - ln(d/2)))`` for ``d = dof_spec`` (0.85 at
-    9.5); it departs from ODAS and from the ATOMIX reference values, which
+    low by ``exp(1.5 (psi(d/2) - ln(d/2)))`` for the window's own spectral
+    degrees of freedom ``d`` (0.85 at 9.5; a ``bbl_diss_length`` window has
+    fewer than the ``dof_spec`` attribute, which is the regular window's);
+    it departs from ODAS and from the ATOMIX reference values, which
     carry the bias (:func:`odas_tpw.scor160.l4.isr_log_bias`).
 
     ``speed_method`` selects the through-water speed model: ``None`` /
@@ -263,7 +266,7 @@ def _compute_epsilon(
     from odas_tpw.rsi.helpers import _validate_speed_selection, resolve_measured_salinity
     from odas_tpw.scor160.io import L2Params, L3Params
     from odas_tpw.scor160.l2 import process_l2
-    from odas_tpw.scor160.l3 import process_l3
+    from odas_tpw.scor160.l3 import process_l3, window_groups
 
     if diss_length is None:
         diss_length = 4 * fft_length
@@ -446,6 +449,25 @@ def _compute_epsilon(
 
         num_ffts = 2 * (diss_length // fft_length) - 1
         n_v = n_accel if goodman else 0
+        # The estimator needs each window's OWN segment count: a near-bed
+        # (bbl_diss_length) window averages fewer FFT segments, so the log
+        # bias its inertial-subrange fit removes is larger (d = 1.9 * (3 - n_v)
+        # against 1.9 * (7 - n_v) in the SUNRISE bottom-up layout).
+        # window_groups() is the layout process_l3 just used, in the order it
+        # emitted the spectra.  dof_spec (the product attribute) stays the regular
+        # window's.
+        num_ffts_isr = np.concatenate(
+            [
+                np.full(len(starts), 2 * (int(length) // fft_length) - 1, dtype=np.int64)
+                for _sec, starts, length in window_groups(l2.section_number, l3_params)
+            ]
+            or [np.zeros(0, dtype=np.int64)]
+        )
+        if num_ffts_isr.size != n_spec:
+            raise RuntimeError(
+                f"window layout mismatch: process_l3 returned {n_spec} spectra, "
+                f"window_groups lays out {num_ffts_isr.size}"
+            )
         dof_spec = DOF_NUTTALL * max(num_ffts - n_v, 1)
 
         epsilon = np.full((n_sh, n_spec), np.nan)
@@ -512,7 +534,7 @@ def _compute_epsilon(
                     K_AA,
                     fit_order,
                     e_isr_threshold=E_ISR_THRESHOLD,
-                    num_ffts=num_ffts,
+                    num_ffts=int(num_ffts_isr[j]),
                     n_v=n_v,
                     isr_margin=float(isr_margin),
                     e10_model=e10_model,
@@ -599,13 +621,7 @@ def _compute_epsilon(
         # attributes predates them: no high-pass correction, the ODAS e/e_10
         # constant, a 1.6 margin and no ISR log-bias correction.
         ds.attrs.update(
-            {
-                "HP_cut": float(hp_cut),
-                "hp_correction": int(bool(hp_correction)),
-                "e10_model": str(e10_model),
-                "isr_margin": float(isr_margin),
-                "isr_log_bias_correction": int(bool(isr_log_bias_correction)),
-            }
+            estimator_attrs(hp_cut, hp_correction, e10_model, isr_margin, isr_log_bias_correction)
         )
         ds.attrs.update(record_locked_attrs)
         stamp_provenance(ds.attrs, "epsilon")

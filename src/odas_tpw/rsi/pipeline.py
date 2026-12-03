@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import warnings
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import xarray as xr
@@ -32,7 +33,12 @@ from odas_tpw.rsi.combine import combine_profiles
 from odas_tpw.scor160.io import L1Data, L2Params, L3Data, L3Params, L4Data
 from odas_tpw.scor160.l2 import process_l2
 from odas_tpw.scor160.l3 import process_l3
-from odas_tpw.scor160.l4 import process_l4
+from odas_tpw.scor160.l4 import (
+    DEFAULT_E10_MODEL,
+    DEFAULT_ISR_MARGIN,
+    estimator_attrs,
+    process_l4,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -605,7 +611,16 @@ def _process_profile(
         chi_salinity, l1.time, l1.n_time, l3.time, l3.n_spectra
     )
 
-    # Step 4: L4 epsilon
+    # Step 4: L4 epsilon.  The pipeline takes no estimator options (the CLI
+    # refuses them): it runs on the defaults, and they are passed and recorded
+    # from this one dict so the products say what was really applied.
+    eps_conventions = estimator_attrs(
+        l3_params.HP_cut,
+        l3_params.hp_correction,
+        DEFAULT_E10_MODEL,
+        DEFAULT_ISR_MARGIN,
+        True,
+    )
     l4 = process_l4(
         l3,
         temp=l3.temp,
@@ -615,6 +630,9 @@ def _process_profile(
         num_ffts=2 * (l3_params.diss_length // l3_params.fft_length) - 1,
         n_v=l1.n_vib if l3_params.goodman else 0,
         diss_length_s=l3_params.diss_length / l1.fs_fast,
+        isr_margin=eps_conventions["isr_margin"],
+        e10_model=eps_conventions["e10_model"],
+        isr_log_bias_correction=bool(eps_conventions["isr_log_bias_correction"]),
     )
     logger.info(f"Epsilon: {l4.n_spectra} estimates")
 
@@ -901,6 +919,7 @@ def _process_profile(
         temperature_source=temperature_source,
         temperature_qc=temperature_qc,
         provenance=v1_provenance,
+        estimator=eps_conventions,
     )
 
     # Attach the mixing vars to whichever chi product they were computed on
@@ -914,6 +933,9 @@ def _process_profile(
             temperature_source=temperature_source,
             temperature_qc=temperature_qc,
             provenance=v1_provenance,
+            # Method 1 takes kB from this epsilon: its conventions are part of
+            # this product's lineage (the Method-2 fit uses no epsilon).
+            epsilon_estimator=eps_conventions,
         )
     if l4_chi_fit_result is not None:
         _write_l4_chi(
@@ -937,8 +959,14 @@ def _write_l4_epsilon(
     temperature_source: str | None = None,
     temperature_qc: str | None = None,
     provenance: dict[str, str] | None = None,
+    estimator: dict[str, Any] | None = None,
 ) -> None:
-    """Write L4 epsilon to NetCDF."""
+    """Write L4 epsilon to NetCDF.
+
+    ``estimator`` is :func:`odas_tpw.scor160.l4.estimator_attrs`: the
+    conventions the epsilon was estimated with (issue #284), the same
+    attributes ``rsi-tpw eps`` and perturb write.
+    """
     n_shear = l4.n_shear
     probe_names = [f"sh{i + 1}" for i in range(n_shear)]
     time_ref = pf.start_time.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -1056,6 +1084,8 @@ def _write_l4_epsilon(
         # Complete v1->v6 translation provenance (issue #141): the
         # setup-file md5 + sens source audit the sens^-2 epsilon scaling.
         ds.attrs.update({k: str(v) for k, v in provenance.items()})
+    if estimator:
+        ds.attrs.update(estimator)
     stamp_provenance(ds.attrs, "epsilon (L4)")
     ds.to_netcdf(path)
 
@@ -1068,8 +1098,13 @@ def _write_l4_chi(
     temperature_source: str | None = None,
     temperature_qc: str | None = None,
     provenance: dict[str, str] | None = None,
+    epsilon_estimator: dict[str, Any] | None = None,
 ) -> None:
     """Write L4 chi to NetCDF.
+
+    ``epsilon_estimator`` (Method 1 only) is the estimator conventions of the
+    epsilon the chi was computed from, written under the same attribute names
+    as on the epsilon product.
 
     ``extra_vars`` maps variable name -> (1-D array on the time dim,
     attrs dict); used for the derived mixing quantities (N2, dTdz, K_T,
@@ -1228,6 +1263,8 @@ def _write_l4_chi(
     if provenance:
         # Complete v1->v6 translation provenance (issue #141).
         ds.attrs.update({k: str(v) for k, v in provenance.items()})
+    if epsilon_estimator:
+        ds.attrs.update(epsilon_estimator)
     if extra_vars:
         for name, (arr, attrs) in extra_vars.items():
             ds[name] = xr.DataArray(arr, dims=["time"], attrs=attrs)

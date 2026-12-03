@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import warnings
 from functools import lru_cache
+from typing import Any
 
 import numpy as np
 from scipy.integrate import quad
@@ -98,6 +99,30 @@ ISR_FLYER_FRAC = 0.2
 # the bins within ISR_FLYER_THRESHOLD decades of the fitted model, which
 # truncates the same distribution, so the refit subtracts the expectation of
 # the truncated one instead -- nothing here is fitted to data.
+
+
+def estimator_attrs(
+    hp_cut: float,
+    hp_correction: bool,
+    e10_model: str,
+    isr_margin: float,
+    isr_log_bias_correction: bool,
+) -> dict[str, Any]:
+    """The estimator's conventions as product attributes (issue #284).
+
+    One builder for every epsilon product (``rsi-tpw eps``, perturb and
+    ``rsi-tpw pipeline``), so none can omit them: a product WITHOUT these
+    attributes predates them, i.e. no high-pass correction, the ODAS e/e_10
+    constant, a 1.6 margin and no ISR log-bias correction.  Booleans are
+    stored as 0/1 (NetCDF has no boolean attribute).
+    """
+    return {
+        "HP_cut": float(hp_cut),
+        "hp_correction": int(bool(hp_correction)),
+        "e10_model": str(e10_model),
+        "isr_margin": float(isr_margin),
+        "isr_log_bias_correction": int(bool(isr_log_bias_correction)),
+    }
 
 
 def spectral_dof(num_ffts: int, n_v: int = 0) -> float:
