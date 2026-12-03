@@ -46,8 +46,8 @@ _CHI_HP_CUT = 0.25
 # (K_T/Gamma) are the SINGLE source of truth in l4_chi.py (imported above), so
 # the reported L4ChiData.chi_final and the mixing products here are guaranteed
 # to filter with identical limits — they cannot drift out of sync. The band
-# mirrors the chi-from-epsilon fom_limit in window.py and the K_max_ratio < 0.5
-# "most variance extrapolated" convention (see CLAUDE.md).
+# mirrors the chi-from-epsilon fom_limit in window.py and the K_max_ratio >= 0.5
+# convention (77% of the model variance in band; see CLAUDE.md).
 
 
 def _qc_chi_final(

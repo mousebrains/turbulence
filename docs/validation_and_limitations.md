@@ -182,6 +182,27 @@ degrees of freedom), not at 0; on those CASPER-West windows it reads a median
 of 0.27 against a noise null of 0.16. See
 [chi_mathematics.md](chi_mathematics.md#spectral-shape-mad_shape).
 
+### `K_T` and `Gamma` exist only below an epsilon ceiling
+
+perturb's default chi QC (`chi.spectral_qc: true`, with
+`chi.mixing_use_qc_fallback: false`) gives a window a `K_T` and a `Gamma` only
+if at least one probe has `K_max/kB >= 0.5`. Under Method 1 `kB` is set by the
+shear epsilon and `K_max` by the FP07 band, so this is an upper limit on
+epsilon: no `K_T` above about 3e-8 W/kg at ~1 m/s. `K_rho` is not gated.
+Measured on two default products: ARCTERX-2025 Interior SN142, 39% of 896
+windows excluded, their median epsilon 45x that of the retained windows;
+SUNRISE 2022 SN194, 25% of 1340, 11x (one `.p` file each).
+
+Any `Gamma` or `K_T` statistic from a default product is therefore conditional
+on low epsilon: its mean omits the windows that carry most of the flux, its
+median shifts with the fraction of the deployment above the ceiling, and a
+bin's `K_T` and `K_rho` are averages over different windows. A paper using
+them must say so, or rebuild with `chi.mixing_use_qc_fallback: true` and report
+both. The products record the gate (`mixing_flag`, `K_T_n` / `K_rho_n` /
+`n_samples`, the `chi_spectral_qc_*` attributes); the mechanism, the full
+table and the implications are in
+[mixing_efficiency.md](mixing_efficiency.md#k_t-and-gamma-are-conditioned-on-low-epsilon).
+
 ### What chi is good for
 
 Relative structure -- vertical profiles, spatial patterns, time series,

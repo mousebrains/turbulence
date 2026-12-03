@@ -501,7 +501,7 @@ def process_l4_chi_fit(
 # Chi spectral-QC thresholds shared by chi_final and the mixing products, so the
 # reported chi and the chi that drives K_T/Gamma are filtered identically.
 _CHI_FOM_LIMIT = 1.15          # two-sided obs/model variance-ratio band [1/x, x]
-_CHI_K_MAX_RATIO_MIN = 0.5     # reject windows whose chi is mostly extrapolated
+_CHI_K_MAX_RATIO_MIN = 0.5     # band holds 77% of the model variance here (half at 0.30)
 
 # Method-2 (spectral-fit) applicability limit. The Batchelor wavenumber kB is
 # recovered from in-band spectrum only (K <= K_AA = f_AA_eff / speed); when the
