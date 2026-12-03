@@ -10,6 +10,8 @@ Reference: Code/Combo.json, Code/CTD.json
 
 import xarray as xr
 
+from odas_tpw.rsi.profile import BOTTOM_DEPTH_ATTRS
+
 # ---------------------------------------------------------------------------
 # UDUNITS fixups for unit strings emitted by RSI's INI config
 # ---------------------------------------------------------------------------
@@ -47,6 +49,14 @@ def canonicalize_units(units: str) -> str:
 #: differ in `positive` — they run in opposite directions, and a consumer that
 #: reads `positive: down` off an altitude axis plots it upside down while
 #: still looking plausible.
+#: What the altitude axis is measured from, stamped on the `bin` coordinate.
+ALTITUDE_DATUM_COMMENT = (
+    "Height above the detected seabed in meters: z(bottom_depth) - z(P), the "
+    "datum pressure and the window pressure both converted with gsw.z_from_p "
+    "at the profile's latitude. The zero is the pressure port where the "
+    "bottom stage detected the seabed, not the probes at the sediment."
+)
+
 ALTITUDE_BIN_ATTRS: dict = {
     "units": "m",
     "standard_name": "height_above_sea_floor",
@@ -63,11 +73,8 @@ COMBO_SCHEMA: dict[str, dict] = {
         "positive": "down",
         "axis": "Z",
     },
-    "bottom_depth": {
-        "units": "dbar",
-        "standard_name": "sea_floor_depth_below_sea_surface",
-        "long_name": "detected seabed depth for this profile",
-    },
+    # A pressure (dbar), so no CF depth standard_name (canonical unit m).
+    "bottom_depth": dict(BOTTOM_DEPTH_ATTRS),
     "profile": {
         "long_name": "profile index",
         "cf_role": "profile_id",

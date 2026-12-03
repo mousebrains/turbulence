@@ -16,6 +16,7 @@ import xarray as xr
 
 from odas_tpw._version_info import INPUTS_ATTR, SOFTWARE_ATTR, input_versions
 from odas_tpw.perturb.logging_setup import stage_log
+from odas_tpw.perturb.netcdf_schema import ALTITUDE_DATUM_COMMENT
 
 logger = logging.getLogger(__name__)
 
@@ -261,6 +262,29 @@ _DEPTH_CANDIDATES = ("depth", "P", "P_mean")
 _DEFAULT_BIN_LATITUDE = 45.0
 
 
+def _bin_latitude(scalars: dict) -> float:
+    """The latitude every pressure -> depth conversion of one profile uses."""
+    lat = scalars.get("lat")
+    if lat is None or not np.isfinite(lat):
+        return _DEFAULT_BIN_LATITUDE
+    return float(lat)
+
+
+def _depth_from_pressure(p, lat: float) -> np.ndarray:
+    """Depth in meters (positive down) of sea pressure *p* in dbar."""
+    import gsw
+
+    return -np.asarray(gsw.z_from_p(np.asarray(p, dtype=float), lat), dtype=float)
+
+
+# Units a stored ``bottom_depth`` may carry. Every perturb product writes the
+# datum as a PRESSURE (dbar): it is detected on the pressure record. A file
+# with no units attribute is read the same way. Meters are accepted so a
+# product that stores a true depth is not converted twice.
+_BOTTOM_PRESSURE_UNITS = ("dbar", "decibar", "decibars", "db")
+_BOTTOM_DEPTH_UNITS = ("m", "meter", "meters", "metre", "metres")
+
+
 def _decoded(var) -> np.ndarray:
     """Read a ``netCDF4`` variable applying CF mask + scale, fill/missing -> NaN.
 
@@ -374,6 +398,7 @@ def _load_profile_snapshot(profile_file: Path) -> dict | None:
 
         scalars: dict[str, float] = {}
         scalar_attrs: dict[str, dict] = {}
+        bottom_units = "dbar"
         for sname in _SCALAR_NAMES:
             if sname not in ds.variables:
                 continue
@@ -383,6 +408,10 @@ def _load_profile_snapshot(profile_file: Path) -> dict | None:
             # Fill-safe: a masked/filled scalar becomes NaN rather than crashing
             # float() or reading a raw sentinel as a real lat/lon/time.
             scalars[sname] = float(np.ma.filled(np.ma.asarray(sv[()]), np.nan))
+            if sname == "bottom_depth":
+                # Kept beside the value: `scalar_attrs` drops units, and the
+                # altitude conversion must know whether this is dbar or m.
+                bottom_units = str(getattr(sv, "units", "dbar")).strip()
             scalar_attrs[sname] = {
                 a: getattr(sv, a)
                 for a in sv.ncattrs()
@@ -394,12 +423,7 @@ def _load_profile_snapshot(profile_file: Path) -> dict | None:
         # (dbar) is converted via gsw.z_from_p using the profile's own latitude
         # when present, else the mid-latitude default (see _DEFAULT_BIN_LATITUDE).
         if depth_var in ("P", "P_mean"):
-            import gsw
-
-            _lat = scalars.get("lat")
-            if _lat is None or not np.isfinite(_lat):
-                _lat = _DEFAULT_BIN_LATITUDE
-            depth = -np.asarray(gsw.z_from_p(np.asarray(depth, dtype=float), _lat), dtype=float)
+            depth = _depth_from_pressure(depth, _bin_latitude(scalars))
 
         n_depth = len(depth)
         data: dict[str, np.ndarray] = {}
@@ -447,6 +471,7 @@ def _load_profile_snapshot(profile_file: Path) -> dict | None:
         "vars": data,
         "scalars": scalars,
         "scalar_attrs": scalar_attrs,
+        "bottom_depth_units": bottom_units,
         "var_attrs": var_attrs,
         "provenance": provenance,
     }
@@ -517,6 +542,14 @@ def _coordinate_from_snapshot(snapshot: dict, coordinate: str) -> np.ndarray:
     by the bottom stage before the ``bottom.height`` back-off. A file without
     it cannot be altitude-binned, and guessing from the deepest sample would
     be wrong by ``height`` plus the detector's own offset, so this refuses.
+
+    ``bottom_depth`` is stored as a PRESSURE in dbar (it is detected on the
+    pressure record), while the depth axis is in meters. The datum is
+    therefore converted to meters here, with the same ``gsw.z_from_p`` and the
+    same latitude as the depth axis, before the subtraction: height above the
+    seabed = z(bottom_depth) - z(P). Subtracting meters from dbar (issue #284
+    H4) put every window high by ~0.7% of the water depth: +0.13 m at 19 m,
+    +0.7 m at 100 m. A datum whose units attribute says meters is used as is.
     """
     depth = np.asarray(snapshot["depth"], dtype=np.float64)
     if coordinate == "depth":
@@ -542,7 +575,17 @@ def _coordinate_from_snapshot(snapshot: dict, coordinate: str) -> np.ndarray:
         # empty. Aborting the run instead would let one 3 m cast kill a
         # 78-file deployment.
         return np.full(np.shape(depth), np.nan, dtype=np.float64)
-    return float(bd) - np.asarray(depth, dtype=np.float64)
+    units = str(snapshot.get("bottom_depth_units", "dbar")).strip().lower()
+    if units in _BOTTOM_PRESSURE_UNITS:
+        bd_m = float(_depth_from_pressure(float(bd), _bin_latitude(scalars)))
+    elif units in _BOTTOM_DEPTH_UNITS:
+        bd_m = float(bd)
+    else:
+        raise ValueError(
+            f"altitude binning cannot use `bottom_depth` in units {units!r}: "
+            "expected dbar (a pressure, converted to meters here) or m"
+        )
+    return bd_m - np.asarray(depth, dtype=np.float64)
 
 
 def _bin_one_profile(
@@ -772,6 +815,8 @@ def bin_by_depth(
             "coordinate_kind": coordinate,
         }
     )
+    if coordinate == "altitude":
+        ds_out["bin"].attrs["comment"] = ALTITUDE_DATUM_COMMENT
     ds_out.attrs[INPUTS_ATTR] = input_versions(
         res.get("provenance", {}) for res in results if res["vars"] or res["scalars"]
     )
