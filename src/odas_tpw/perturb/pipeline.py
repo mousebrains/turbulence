@@ -1932,6 +1932,9 @@ def _compute_slow_stratification(
     # only when every cast is).
     cast_void: dict[str, list[str]] = {"N2": [], "dTdz": []}
     cast_basis: dict[str, list[str]] = {"N2": [], "dTdz": []}
+    # The same for EVERY cast, aligned with *profiles*: its own (basis, void),
+    # ("", "") where it has no window. Its profile file says what it rests on.
+    per_cast: list[dict[str, tuple[str, str]]] = []
     short_n = short_of = 0  # windows without an error, of those with a value
     # Which samples of a merged (hotel) temperature / conductivity / salinity
     # stand for a real source sample; None for the instrument's own channels.
@@ -1990,6 +1993,9 @@ def _compute_slow_stratification(
                 if res.dTdz_se_note or res.se_basis.startswith(SALINITY_BASIS)
                 else res.se_basis
             )
+            per_cast.append({k: (cast_basis[k][-1], cast_void[k][-1]) for k in cast_basis})
+        else:
+            per_cast.append({k: ("", "") for k in cast_basis})
         short_n += res.se_short[0]
         short_of += res.se_short[1]
         # kappa needs a salinity that varies sample to sample; a fixed one
@@ -2038,6 +2044,7 @@ def _compute_slow_stratification(
             basis, void = pool_se_basis(cast_basis[key], cast_void[key])
             diag[f"{key}_se_basis"] = basis
             diag[f"{key}_se_void"] = void
+        diag["cast_se"] = per_cast
         diag["se_short"] = (short_n, short_of)
     return N2_full, dTdz_full, sal_note
 
@@ -2174,15 +2181,22 @@ def _slow_fp07_gradient(
     The FP07 analog of the dTdz half of :func:`_compute_slow_stratification`,
     on the same casts, after the FP07 calibration. Returns ``(dTdz_full, info)``
     with *info* ``{"probes": [(name, calibration tag)], "dropped": {name:
-    reason}, "se": standard error of dTdz_full, "se_void": why a probe's standard
-    error is NaN ("" when none is)}``, or ``(None, reason)`` when no FP07 channel
-    yields a gradient.
+    reason}, "se": standard error of dTdz_full, "cast_se_void": per cast of
+    *profiles*, why its standard error is NaN ("" where it has one, or no
+    gradient), "se_basis" / "se_void": those pooled over the casts with a
+    gradient (``pool_se_basis``)}``, or ``(None, reason)`` when no FP07 channel
+    yields a gradient. A cast's error is void where no probe gives it one; the
+    reason is each used probe's in that cast.
     *ref* is the reference temperature on the slow grid for :func:`_fp07_dead`.
     """
     import numpy as np
 
     from odas_tpw.perturb.fp07_cal import _find_fp07_channels
-    from odas_tpw.processing.mixing import profile_temperature_gradient, sample_independence
+    from odas_tpw.processing.mixing import (
+        pool_se_basis,
+        profile_temperature_gradient,
+        sample_independence,
+    )
 
     P = pf.channels.get("P")
     if P is None:
@@ -2223,8 +2237,10 @@ def _slow_fp07_gradient(
     fsort = _fp07_sort(sort)
     per_probe = {name: np.full(n, np.nan) for name, _ in series}
     per_probe_se = {name: np.full(n, np.nan) for name, _ in series}
-    se_void: dict[str, str] = {}
+    cast_notes: list[dict[str, str]] = []  # per cast: why a probe's error is NaN
     for s, e in profiles:
+        notes: dict[str, str] = {}
+        cast_notes.append(notes)
         sl = slice(s, e + 1)
         P_c = P[sl]
         S_c = None if S_full is None else S_full[sl]
@@ -2239,11 +2255,11 @@ def _slow_fp07_gradient(
                 good_se = good & np.isfinite(d_se)
                 if good_se.sum() >= 2:
                     per_probe_se[name][sl] = np.interp(P_c, tp[good_se], d_se[good_se])
-                elif name not in se_void:
+                else:
                     ok_c = np.isfinite(P_c) & np.isfinite(x[sl])
                     why = sample_independence(x[sl][ok_c])
                     if why:
-                        se_void[name] = why
+                        notes[name] = why
     used = [name for name, arr in per_probe.items() if np.isfinite(arr).any()]
     for name in per_probe:
         if name not in used:
@@ -2260,11 +2276,30 @@ def _slow_fp07_gradient(
     se_full = _mean_se(
         [np.where(np.isfinite(per_probe[name]), per_probe_se[name], np.nan) for name in used]
     )
+    # Per cast, as the reference's casts are (_compute_slow_stratification): a
+    # note for the whole file put every cast's error in the void when any one
+    # cast's was (and said "dTdz_se is NaN" of a file whose other casts had one).
+    cast_void: list[str] = []
+    pooled_void: list[str] = []
+    for (s, e), notes in zip(profiles, cast_notes, strict=True):
+        sl = slice(s, e + 1)
+        has_gradient = bool(np.isfinite(dTdz_full[sl]).any())
+        void = (
+            "; ".join(f"{k}: {v}" for k, v in notes.items() if k in used)
+            if has_gradient and not np.isfinite(se_full[sl]).any()
+            else ""
+        )
+        cast_void.append(void)
+        if has_gradient:
+            pooled_void.append(void)
+    se_basis, se_void = pool_se_basis([""] * len(pooled_void), pooled_void)
     return dTdz_full, {
         "probes": probes,
         "dropped": dropped,
         "se": se_full,
-        "se_void": "; ".join(f"{k}: {v}" for k, v in se_void.items() if k in used),
+        "cast_se_void": cast_void,
+        "se_basis": se_basis,
+        "se_void": se_void,
     }
 
 
@@ -2299,13 +2334,22 @@ def _kappa_report(summaries, label: str, sort: str) -> tuple[str, dict | None]:
     return note, record
 
 
-def _inject_slow_stratification(pf, profiles, strat_cfg, ct_cfg, file_label: str) -> dict:
+def _inject_slow_stratification(
+    pf, profiles, strat_cfg, ct_cfg, file_label: str, cast_attrs: list | None = None
+) -> dict:
     """Compute the profile product's N2/dTdz and inject them as slow channels.
 
     Returns the run-notice record for this file (``kappa``, ``fp07_fallback``,
     ``se_void`` and/or ``se_basis`` keys; empty when there is nothing to say).
     Never raises:
     a failure logs a warning and leaves the channels out, as before.
+
+    ``pf.channel_info`` describes the FILE: its ``se_basis`` / ``se_void`` pool
+    every cast. *cast_attrs*, when a list, is filled with one entry per cast of
+    *profiles*: ``{channel: {attribute: text}}``, the cast's own ``se_basis`` /
+    ``se_void`` ("" for none), which ``extract_profiles`` writes in place of the
+    file's into that cast's profile file. A profile file holding the file's text
+    counted each cast as all of them when the profiles were binned.
     """
     out: dict[str, Any] = {}
     sort = strat_cfg.get("sort") or _DEFAULT_SORT
@@ -2335,6 +2379,7 @@ def _inject_slow_stratification(pf, profiles, strat_cfg, ct_cfg, file_label: str
     dtdz_se_basis = diag.get("dTdz_se_basis", "")
     source = f"ct ({T_name})"
     dtdz_order = sort  # the order the written dT/dz actually used (kappa wording)
+    fp07_cast_void: list[str] | None = None  # set where the FP07 gives dT/dz
     if src == "fp07":
         ref = pf.channels.get(T_name)
         if ref is not None:
@@ -2363,7 +2408,8 @@ def _inject_slow_stratification(pf, profiles, strat_cfg, ct_cfg, file_label: str
             dTdz_full = fp
             dTdz_se_full = info.get("se")
             dtdz_se_void = info.get("se_void", "")
-            dtdz_se_basis = ""
+            dtdz_se_basis = info.get("se_basis", "")
+            fp07_cast_void = info.get("cast_se_void")
             dtdz_order = _fp07_sort(sort)
             dtdz_comment = _fp07_note(info["probes"], sort, scale)
             source = "fp07 (" + ", ".join(name for name, _ in info["probes"]) + ")"
@@ -2395,8 +2441,14 @@ def _inject_slow_stratification(pf, profiles, strat_cfg, ct_cfg, file_label: str
     if void_text:
         _warn_se_void(file_label, void_text)
         out["se_void"] = void_text
-    if n2_se_basis or dtdz_se_basis:
-        out["se_basis"] = n2_se_basis or dtdz_se_basis
+    # A partial void is stated, with its counts, on the basis line (the run
+    # summary's too), not as a void: the file's other casts have errors. An
+    # FP07 dT/dz's says whose it is; the reference's is N2's or the same.
+    bases = [n2_se_basis or ("" if fp07_cast_void is not None else dtdz_se_basis)]
+    if fp07_cast_void is not None and dtdz_se_basis:
+        bases.append(f"FP07 dTdz_se: {dtdz_se_basis}")
+    if any(bases):
+        out["se_basis"] = ". ".join(b for b in bases if b)
         _log_se_basis(file_label, out["se_basis"])
     for se_name, se_full, se_attrs, extra, basis in (
         ("N2_se", diag.get("N2_se_full"), _N2_SE_ATTRS, n2_extra, n2_se_basis),
@@ -2437,7 +2489,60 @@ def _inject_slow_stratification(pf, profiles, strat_cfg, ct_cfg, file_label: str
         "stratification": prov,
         **dtdz_extra,
     }
+    per_cast = diag.get("cast_se")
+    if cast_attrs is not None and per_cast is not None:
+        if fp07_cast_void is not None:  # an FP07 dT/dz: its own casts' texts
+            per_cast = [
+                {**cast, "dTdz": ("", void)}
+                for cast, void in zip(per_cast, fp07_cast_void, strict=True)
+            ]
+        cast_attrs[:] = [_cast_se_attrs(cast, ("N2", "dTdz")) for cast in per_cast]
     return out
+
+
+def _profile_cast_attrs(
+    profiles: list[tuple[int, int]],
+    casts: list[tuple[int, int]],
+    cast_attrs: list[dict[str, dict[str, str]]],
+) -> list[dict[str, dict[str, str]]] | None:
+    """Each profile's entry of *cast_attrs*: that of the detected cast it lies in.
+
+    The top-trim and bottom adjustment only shorten a cast, so every profile
+    lies in exactly one of *casts*. None when there are no per-cast attributes
+    (stratification off or failed: the file's own, if any, stand). A profile in
+    no cast or in several is an internal error, raised rather than given
+    another cast's text, or the file's, which counts each cast as all of them.
+    """
+    if not cast_attrs:
+        return None
+    if len(cast_attrs) != len(casts):
+        raise RuntimeError(
+            f"{len(cast_attrs)} per-cast standard-error records for {len(casts)} casts"
+        )
+    out = []
+    for s, e in profiles:
+        owners = [i for i, (cs, ce) in enumerate(casts) if cs <= s and e <= ce]
+        if len(owners) != 1:
+            raise RuntimeError(
+                f"profile at slow samples {s}-{e} lies in {len(owners)} detected casts, "
+                "not one: its standard-error text cannot be told"
+            )
+        out.append(cast_attrs[owners[0]])
+    return out
+
+
+def _cast_se_attrs(cast: dict, keys: tuple[str, ...]) -> dict[str, dict[str, str]]:
+    """One cast's ``se_basis`` / ``se_void`` for its profile file ("" removes one).
+
+    As the file's are set: a void error on the error and its value, a basis on
+    the error only and never beside a void.
+    """
+    attrs: dict[str, dict[str, str]] = {}
+    for key in keys:
+        basis, void = cast[key]
+        attrs[f"{key}_se"] = {"se_void": void, "se_basis": "" if void else basis}
+        attrs[key] = {"se_void": void}
+    return attrs
 
 
 @contextlib.contextmanager
@@ -4530,9 +4635,12 @@ def process_file(
         # channel) reads calibrated temperatures, and on the DETECTED casts
         # (before the top-trim/bottom adjustment), as it always has.
         strat_cfg = merge_config("stratification", config.get("stratification"))
+        # Each cast's own standard-error texts, for its profile file
+        # (_profile_cast_attrs: each profile lies in its detected cast).
+        cast_se_attrs: list[dict[str, dict[str, str]]] = []
         if bool(strat_cfg.get("enable", True)):
             strat_out = _inject_slow_stratification(
-                pf, detected_profiles, strat_cfg, ct_cfg, p_path.name
+                pf, detected_profiles, strat_cfg, ct_cfg, p_path.name, cast_attrs=cast_se_attrs
             )
             if strat_out:
                 result.setdefault("stratification", {})["profile"] = strat_out
@@ -4552,6 +4660,9 @@ def process_file(
                     output_stem=output_stem,
                     extra_attrs=speed_attrs,
                     bottom_depths=profile_bottom_depths,
+                    profile_channel_attrs=_profile_cast_attrs(
+                        profiles, detected_profiles, cast_se_attrs
+                    ),
                 )
                 result["profiles"] = [str(p) for p in prof_paths]
                 prof_scalars_cache = {str(p): s for p, s in zip(prof_paths, prof_scalars)}
