@@ -17,9 +17,11 @@ import xarray as xr
 from odas_tpw._version_info import INPUTS_ATTR, input_versions, stamp_provenance
 from odas_tpw.perturb.binning import (
     _PRESERVE_GLOBAL_ATTRS,
+    MERGED_GLOBAL_ATTRS,
     VERTICAL_BIN_METHODS,
     _carries_mixing,
     _merge_global_attrs,
+    _merge_input_attrs,
 )
 from odas_tpw.perturb.netcdf_schema import GLOBAL_ATTRS, apply_schema
 
@@ -112,6 +114,8 @@ def make_combo(
     # cleaner to keep numeric times throughout.
     datasets = [xr.open_dataset(f, decode_times=False) for f in nc_files]
     inputs = input_versions(ds.attrs for ds in datasets)
+    # noise_subtraction etc.: the inputs' common value or "mixed" (binning).
+    merged_attrs = _merge_input_attrs(ds.attrs for ds in datasets)
     # The chi QC gate each binned input states (#284 H2). xr.concat keeps the
     # FIRST input's attributes, which would state one file's gate for all.
     gate_attrs = _merge_global_attrs(
@@ -219,6 +223,10 @@ def make_combo(
     # this step appended to it.
     stamp_provenance(combo.attrs, "combo")
     combo.attrs[INPUTS_ATTR] = inputs
+    # Not the first input's value, which the concat carried over.
+    for name in MERGED_GLOBAL_ATTRS:
+        combo.attrs.pop(name, None)
+    combo.attrs.update(merged_attrs)
 
     # Auto-fill geospatial/temporal attributes
     has_lat = "lat" in combo and np.any(np.isfinite(combo["lat"].values))

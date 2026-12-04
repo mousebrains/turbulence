@@ -71,6 +71,11 @@ DEFAULTS: dict[str, dict] = {
         # At 1, the band before the key existed, it is dropped from the
         # canonical view so those hashes are unchanged.
         "first_bin": 2,
+        # How the noise model is subtracted in the chi amplitude
+        # (chi.chi.NOISE_SUBTRACTION, issue #284). At "clipped", the estimator
+        # before the key existed, it is dropped from the canonical view so
+        # those hashes are unchanged.
+        "noise_subtraction": "signed",
         "salinity": None,
         "temperature": "auto",
         "conductivity": "auto",
@@ -112,6 +117,10 @@ class _RsiConfigManager(ConfigManager):
         out = super()._canonicalize_section(section, params)
         if section == "chi" and out.get("first_bin") == 1:
             out = {k: v for k, v in out.items() if k != "first_bin"}
+        # chi.noise_subtraction = "clipped" is the estimator from before the
+        # key existed (issue #284): out of the hash, kept in config.yaml, the same.
+        if section == "chi" and out.get("noise_subtraction") == "clipped":
+            out = {k: v for k, v in out.items() if k != "noise_subtraction"}
         return out
 
     def validate_config(self, config: dict) -> None:
@@ -133,6 +142,11 @@ class _RsiConfigManager(ConfigManager):
             fft = chi.get("fft_length") or DEFAULTS["chi"]["fft_length"]
             if isinstance(fft, int) and not isinstance(fft, bool) and fft > 0:
                 check_first_bin_fits(first_bin, fft // 2 + 1, where="[chi] first_bin")
+        noise_subtraction = chi.get("noise_subtraction")
+        if noise_subtraction is not None:
+            from odas_tpw.chi.chi import validate_noise_subtraction
+
+            validate_noise_subtraction(noise_subtraction, where="[chi] noise_subtraction")
         slow = (config.get("chi") or {}).get("fp07_slow_response")
         if slow is not None:
             from odas_tpw.chi.fp07_slow import parse_slow_response
@@ -229,6 +243,12 @@ chi:
                         # linear detrend leaves bin 1 ~30% low on a red
                         # spectrum (issue #191); 1 reproduces a product
                         # made before bin 1 was dropped
+  noise_subtraction: signed  # chi amplitude: signed = noise subtracted with
+                        # its sign over a band the model sets; clipped =
+                        # negative differences zeroed over the bins above 2x
+                        # noise, which reads high near the noise floor
+                        # (issue #284) and reproduces a product made
+                        # before the change
   salinity: null        # PSU value, or "measured" (JAC/selected C+T) (null = 35, fixed S)
   temperature: auto     # reference temperature for viscosity/kappa_T: auto =
                         # first plausible of T1..Tn, T, JAC_T; a channel name

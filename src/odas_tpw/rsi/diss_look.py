@@ -190,7 +190,14 @@ class DissLookViewer(ProfileViewer):
             ax.set_xlabel("\u03c7 [K\u00b2/s]")
             ax.set_ylabel("Pressure [dbar]")
             ax.legend(fontsize=6, loc="lower left")
-            ax.set_title("\u03c7 profile M1 (Batch. + Kraich.)", fontsize=9)
+            # Recomputed here with the default amplitude, not read from a
+            # product: say which, since a clipped product differs near the floor.
+            from odas_tpw.chi.chi import NOISE_SUBTRACTION
+
+            ax.set_title(
+                f"\u03c7 profile M1 (Batch. + Kraich.; {NOISE_SUBTRACTION} noise subtraction)",
+                fontsize=9,
+            )
             ax.grid(True, alpha=0.3, which="both")
         else:
             ax.text(0.5, 0.5, "No valid \u03c7", transform=ax.transAxes, ha="center", va="center")

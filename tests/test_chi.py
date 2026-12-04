@@ -471,9 +471,9 @@ class TestChiFromEpsilon:
         least-squares fit was biased LOW by ~6% (geomean ~0.94) here and would
         FAIL this test; the noise-subtracted variance integral is unbiased.
 
-        The near-detection-floor overshoot (a pre-existing property of the
-        above-2x-noise band selection, shared with Method 2) is intentionally
-        NOT exercised here -- it is not an estimator defect.
+        The noise floor is exercised in test_chi_noise_floor.py: the overshoot
+        there was an estimator defect (issue #284 H1), removed by the signed
+        noise subtraction over a model-set band.
         """
         from odas_tpw.chi.batchelor import batchelor_grad, batchelor_kB
         from odas_tpw.chi.chi import _chi_from_epsilon
@@ -1686,6 +1686,9 @@ class TestMLEFitKBBranches:
             98.0,
             speed,
             "batchelor",
+            # the band read off the bins above 2x noise (before issue #284);
+            # the signed band's correction is pinned in test_chi_noise_floor.py
+            noise_subtraction="clipped",
         )
         assert np.isfinite(result.chi)
 
@@ -1825,6 +1828,9 @@ class TestIterativeFitBranches:
             98.0,
             speed,
             "batchelor",
+            # the clipped integral this test reconstructs (before issue #284);
+            # the signed one is pinned in test_chi_noise_floor.py
+            noise_subtraction="clipped",
         )
         assert np.isfinite(result.kB) and np.isfinite(result.chi)
 

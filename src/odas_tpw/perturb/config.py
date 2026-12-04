@@ -296,6 +296,11 @@ DEFAULTS: dict[str, dict] = {
         # (chi.chi.FIRST_BIN, issue #191). At 1,
         # the band before the key existed, it is
         # dropped from the canonical view.
+        "noise_subtraction": "signed",  # How the noise model is subtracted
+        # in the chi amplitude (chi.chi.NOISE_SUBTRACTION,
+        # issue #284). At "clipped", the estimator before
+        # the key existed, it is dropped from the
+        # canonical view.
         "salinity": None,
         "mixing": True,  # Derived mixing quantities (N2, dTdz,
         # K_T, Gamma, K_rho) on the chi grid.
@@ -658,6 +663,10 @@ class _PerturbConfigManager(ConfigManager):
         out = super()._canonicalize_section(section, params)
         if section == "chi" and out.get("first_bin") == 1:
             out = {k: v for k, v in out.items() if k != "first_bin"}
+        # chi.noise_subtraction = "clipped" is the estimator from before the
+        # key existed (issue #284): out of the hash, kept in config.yaml, the same.
+        if section == "chi" and out.get("noise_subtraction") == "clipped":
+            out = {k: v for k, v in out.items() if k != "noise_subtraction"}
         return out
 
     def validate_config(self, config: dict) -> None:
@@ -757,6 +766,11 @@ class _PerturbConfigManager(ConfigManager):
             fft = chi.get("fft_length")
             if isinstance(fft, int) and not isinstance(fft, bool) and fft > 0:
                 check_first_bin_fits(first_bin, fft // 2 + 1, where="chi.first_bin")
+        noise_subtraction = chi.get("noise_subtraction")
+        if noise_subtraction is not None:
+            from odas_tpw.chi.chi import validate_noise_subtraction
+
+            validate_noise_subtraction(noise_subtraction, where="chi.noise_subtraction")
         # stratification.sort / dTdz_source pick a code path by membership, so a
         # typo would otherwise fall through to a default silently.
         strat = config.get("stratification") or {}
@@ -1674,6 +1688,12 @@ chi:
                           # linear detrend leaves bin 1 ~30% low on a red
                           # spectrum (issue #191); 1 reproduces a product
                           # made before bin 1 was dropped
+  noise_subtraction: "signed"  # chi amplitude: signed = noise subtracted
+                          # with its sign over a band the model sets;
+                          # clipped = negative differences zeroed over the
+                          # bins above 2x noise, which reads high near the
+                          # noise floor (issue #284) and reproduces a
+                          # product made before the change
   salinity: null          # viscosity salinity [PSU]: null = fixed 35; a
                           # number = that fixed S; "measured" = per-profile
                           # from JAC_C/JAC_T/P (TEOS-10); "hotel" (or
