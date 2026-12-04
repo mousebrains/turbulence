@@ -27,6 +27,13 @@ import warnings
 import numpy as np
 import xarray as xr
 
+# chiQCFallbackReason bits: why a window has no probe that passed the soft
+# spectral QC (issue #284 H2). A uint8 bitfield, so the binners OR-pool it.
+QC_NO_FOM = np.uint8(1)
+QC_NO_K_MAX_RATIO = np.uint8(2)
+QC_NO_SINGLE_PROBE = np.uint8(4)
+QC_REASON_MEANINGS = "no_probe_in_fom_band no_probe_with_K_max_ratio no_single_probe_passed_both"
+
 
 def _probe_sort_key(name: str) -> tuple[int, str]:
     """Order probe variables by their trailing integer so chi_2 sorts before
@@ -157,6 +164,7 @@ def mk_chi_mean(
     # largest chiMean changes (x0.08-x2.9).
     qc_comment: str | None = None
     qc_fallback = np.zeros(n_time, dtype=bool)
+    qc_reason = np.zeros(n_time, dtype=np.uint8)
     if fom_limit is not None and k_max_ratio_min is not None:
         n_probe = chi.shape[1]
         fom = _stack_probe_var(ds, "fom", n_probe)
@@ -180,6 +188,21 @@ def mk_chi_mean(
             # indistinguishable from a window every probe passed, and perturb
             # feeds chiMean straight into K_T / Gamma (issue #180 F04).
             qc_fallback = (~any_pass) & np.any(finite_chi, axis=1)
+            # WHICH limit left the window without a passing probe (issue #284
+            # H2). Under Method 1 it is almost always K_max_ratio: kB comes from
+            # the shear epsilon while K_max is capped by the FP07 band, so the
+            # ratio is a step function of epsilon. Judged over the probes that
+            # hold a chi, like `passes` above. Nothing here changes chiMean.
+            with np.errstate(invalid="ignore"):
+                fom_ok = np.isfinite(fom) & (fom <= fom_limit) & (fom >= 1.0 / fom_limit)
+                kmr_ok = np.isfinite(kmr) & (kmr >= k_max_ratio_min)
+            any_fom = np.any(fom_ok & finite_chi, axis=1)
+            any_kmr = np.any(kmr_ok & finite_chi, axis=1)
+            qc_reason[qc_fallback & ~any_fom] |= QC_NO_FOM
+            qc_reason[qc_fallback & ~any_kmr] |= QC_NO_K_MAX_RATIO
+            qc_reason[qc_fallback & any_fom & any_kmr] |= QC_NO_SINGLE_PROBE
+            ds.attrs["chi_spectral_qc_fom_limit"] = float(fom_limit)
+            ds.attrs["chi_spectral_qc_K_max_ratio_min"] = float(k_max_ratio_min)
             qc_comment = (
                 f"soft spectral QC applied: probes preferred inside fom band "
                 f"[{1.0 / fom_limit:.4g}, {fom_limit:.4g}] with K_max_ratio >= "
@@ -330,5 +353,27 @@ def mk_chi_mean(
             ),
         },
     )
+
+    ds["chiQCFallbackReason"] = xr.DataArray(
+        qc_reason,
+        dims=["time"],
+        attrs={
+            "units": "1",
+            "long_name": "why no probe passed chi's soft spectral QC",
+            "flag_masks": np.array(
+                [QC_NO_FOM, QC_NO_K_MAX_RATIO, QC_NO_SINGLE_PROBE], dtype=np.uint8
+            ),
+            "flag_meanings": QC_REASON_MEANINGS,
+            "comment": (
+                "Nonzero exactly where chiQCFallback is 1. Bit 1: no probe's fom "
+                "was inside the band; bit 2: no probe's K_max_ratio reached the "
+                "minimum (both may be set); bit 4: each limit was met by some "
+                "probe but by no single probe. Under Method 1 kB comes from the "
+                "shear epsilon and K_max is capped by the FP07 band, so bit 2 is "
+                "a threshold on EPSILON: see docs/mixing_efficiency.md."
+            ),
+        },
+    )
+    ds.attrs["chi_spectral_qc"] = "true" if qc_comment is not None else "false"
 
     return ds

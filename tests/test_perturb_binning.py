@@ -711,8 +711,102 @@ class TestAltitudeCoordinate:
     """
 
     def _snap(self, depth, bottom=None):
-        scalars = {} if bottom is None else {"bottom_depth": bottom}
+        """*depth* and *bottom* in METERS. The datum is stored the way every
+        product stores it, as a pressure in dbar (issue #284 H4), so these
+        tests give it in meters and convert."""
+        import gsw
+
+        scalars = {}
+        if bottom is not None:
+            scalars["bottom_depth"] = float(
+                gsw.p_from_z(-float(bottom), binning._DEFAULT_BIN_LATITUDE)
+            )
         return {"depth": np.asarray(depth, float), "scalars": scalars}
+
+    def test_datum_in_dbar_is_converted_to_meters(self):
+        """The defect of #284 H4: dbar minus meters. 100 m of water is
+        100.69 dbar at 30 N, so the old subtraction read 0.69 m high."""
+        import gsw
+
+        lat = 30.0
+        snap = {
+            "depth": np.array([95.0, 99.0, 100.0]),
+            "scalars": {"bottom_depth": float(gsw.p_from_z(-100.0, lat)), "lat": lat},
+        }
+        out = binning._coordinate_from_snapshot(snap, "altitude")
+        assert np.allclose(out, [5.0, 1.0, 0.0], atol=1e-6)
+
+    def test_datum_already_in_meters_is_not_converted(self):
+        snap = {
+            "depth": np.array([95.0, 100.0]),
+            "scalars": {"bottom_depth": 100.0, "lat": 30.0},
+            "bottom_depth_units": "m",
+        }
+        out = binning._coordinate_from_snapshot(snap, "altitude")
+        assert np.allclose(out, [5.0, 0.0], atol=1e-12)
+
+    def test_datum_in_unknown_units_is_refused(self):
+        snap = {
+            "depth": np.array([95.0]),
+            "scalars": {"bottom_depth": 100.0},
+            "bottom_depth_units": "fathoms",
+        }
+        with pytest.raises(ValueError, match="fathoms"):
+            binning._coordinate_from_snapshot(snap, "altitude")
+
+    @pytest.mark.parametrize("water_depth", [20.0, 100.0])
+    @pytest.mark.parametrize("lat", [28.5, None])
+    def test_altitude_bins_from_per_profile_files(self, tmp_path, water_depth, lat):
+        """End to end through the files perturb writes: `P_mean` in dbar, the
+        datum in dbar, the profile's own latitude (or none: the default).
+        Windows are placed at exactly known heights above the seabed; each
+        must land in the bin holding that height, to the millimeter."""
+        import gsw
+        import netCDF4
+
+        from odas_tpw.rsi.profile import BOTTOM_DEPTH_ATTRS
+
+        used_lat = binning._DEFAULT_BIN_LATITUDE if lat is None else lat
+        heights = np.array([0.30, 0.55, 0.80, 1.05, 2.30, 4.80])
+        p_mean = gsw.p_from_z(-(water_depth - heights), used_lat)
+        path = tmp_path / "cast_prof001.nc"
+        with netCDF4.Dataset(str(path), "w") as ds:
+            ds.createDimension("time", heights.size)
+            v = ds.createVariable("P_mean", "f8", ("time",))
+            v[:] = p_mean
+            v.units = "dbar"
+            v = ds.createVariable("height_truth", "f8", ("time",))
+            v[:] = heights
+            if lat is not None:
+                ds.createVariable("lat", "f8", ())[...] = lat
+            v = ds.createVariable("bottom_depth", "f8", ())
+            v[...] = float(gsw.p_from_z(-water_depth, used_lat))
+            for key, val in BOTTOM_DEPTH_ATTRS.items():
+                v.setncattr(key, val)
+
+        snap = binning._load_profile_snapshot(path)
+        alt = binning._coordinate_from_snapshot(snap, "altitude")
+        assert np.max(np.abs(alt - heights)) < 1e-3
+
+        out = bin_by_depth([path], bin_width=0.25, coordinate="altitude")
+        binned = out["height_truth"].values[:, 0]
+        ok = np.isfinite(binned)
+        assert ok.sum() == heights.size
+        # every window alone in its bin, and the bin is the one holding it
+        assert np.allclose(np.sort(binned[ok]), heights, atol=1e-9)
+        assert np.all(np.abs(out["bin"].values[ok] - binned[ok]) <= 0.125 + 1e-9)
+        assert "z(bottom_depth) - z(P)" in out["bin"].attrs["comment"]
+
+    def test_bottom_depth_attrs_say_pressure_not_depth(self):
+        """`units: dbar` must not sit under a CF depth standard_name."""
+        from odas_tpw.perturb.netcdf_schema import COMBO_SCHEMA
+        from odas_tpw.rsi.profile import BOTTOM_DEPTH_ATTRS
+
+        for attrs in (BOTTOM_DEPTH_ATTRS, COMBO_SCHEMA["bottom_depth"]):
+            assert attrs["units"] == "dbar"
+            assert "standard_name" not in attrs
+            assert "pressure" in attrs["long_name"]
+            assert "z(bottom_depth) - z(P)" in attrs["comment"]
 
     def test_depth_is_passed_through_unchanged(self):
         s = self._snap([1.0, 2.0, 3.0], bottom=20.0)

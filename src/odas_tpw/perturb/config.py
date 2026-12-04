@@ -1698,6 +1698,19 @@ chi:
                           # number = that fixed S; "measured" = per-profile
                           # from JAC_C/JAC_T/P (TEOS-10); "hotel" (or
                           # "hotel:<var>") = a hotel-injected salinity channel
+  spectral_qc: true       # Soft spectral QC on chiMean: a probe enters only
+                          # with fom within a factor 1.15 of 1 AND K_max_ratio
+                          # (K_max/kB) >= 0.5; where NO probe passes, all are
+                          # kept and the window is marked chiQCFallback = 1
+                          # (chiQCFallbackReason says which limit). The limits
+                          # are fixed in code and written to the products'
+                          # chi_spectral_qc_* attributes. Under Method 1 kB
+                          # comes from the shear epsilon and K_max is capped by
+                          # the FP07 band, so the K_max_ratio limit is an UPPER
+                          # LIMIT ON EPSILON (~3e-8 W/kg at 1 m/s): with
+                          # mixing_use_qc_fallback: false, K_T and Gamma exist
+                          # only below it, and K_rho is not gated. See
+                          # docs/mixing_efficiency.md. false = unfiltered chiMean
   mixing_use_qc_fallback: false
                           # May a window kept ONLY by chi's soft spectral-QC
                           # fallback (chiQCFallback == 1 -- NO probe inside the
@@ -1726,7 +1739,7 @@ ctd:
   C_name: "JAC_C"         # conductivity channel
   variables: null         # channels to bin (null = auto-detect)
   method: "mean"          # aggregation method
-  diagnostics: false      # write n_samples, *_std per bin
+  diagnostics: false      # write n_samples, *_std, *_n per bin
 
 speed:
   # Through-water speed source. Computed AFTER the hotel merge, so
@@ -1791,7 +1804,10 @@ binning:
   diss_aggregation: null  # override aggregation for diss
   chi_width: null         # override bin width for chi
   chi_aggregation: null   # override aggregation for chi
-  diagnostics: false      # write n_samples, *_std per bin
+  diagnostics: false      # depth/altitude binning: add n_samples and, per
+                          # variable, *_std and *_n per bin. Chi binned
+                          # products with K_T / Gamma / K_rho carry n_samples,
+                          # K_T_n, Gamma_n and K_rho_n whatever this is
 
 netcdf:
   title: null

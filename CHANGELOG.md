@@ -7,6 +7,59 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **The chi spectral-QC gate on `K_T` and `Gamma` is now visible in the perturb
+  products (issue #284, H2 and M29).** By default (`chi.spectral_qc: true`,
+  `chi.mixing_use_qc_fallback: false`) a chi window in which no probe has `fom`
+  in [1/1.15, 1.15] and `K_max_ratio >= 0.5` keeps its `chiMean` but gets no
+  `K_T` or `Gamma`, while `K_rho` is not gated. Under Method 1 `kB` comes from
+  the shear epsilon and `K_max` is capped by the FP07 band, so the limit is an
+  upper limit on epsilon (~3e-8 W/kg at 1 m/s) and every `K_T` / `Gamma`
+  statistic is conditioned on low epsilon. **The gate is unchanged and no
+  existing variable changes value**; what is new says what it did:
+  - Per chi window: `chiQCFallbackReason` (uint8 bitfield, nonzero exactly
+    where `chiQCFallback` is 1: 1 = no probe inside the `fom` band, 2 = no
+    probe reached the `K_max_ratio` minimum, both may be set; 4 = each limit
+    was met by some probe but by no single probe), `mixing_flag` (uint8
+    bitfield, why `K_T`, `Gamma` or `K_rho` is absent; 0 = all three present),
+    and `epsilon_paired_K_T` (`epsilon_paired` in the windows that carry a
+    `K_T`).
+  - `mixing_flag` bits: 1, 2, 4 = `chiQCFallbackReason`'s, set only where the
+    gate withheld `chiMean` from the coefficients (no `K_T`, no `Gamma`);
+    8 = `chiMean` is not a positive number; 16 = |dT/dz| below its floor;
+    32 = N2 below its floor (no `Gamma`, no `K_rho`); 64 = no epsilon paired;
+    128 = a coefficient exceeded its sanity ceiling. A window the gate withheld
+    with no recorded reason (a chi dataset from before `chiQCFallbackReason`)
+    gets bit 4 alone: no single probe passed both limits, which limit not
+    recorded. The binners OR-pool both bitfields: a bit is set in a bin when
+    any of its windows has it.
+  - Per bin, in the depth- and altitude-binned chi products and their combos,
+    with or without `binning.diagnostics`: `K_T_n`, `Gamma_n`, `K_rho_n` (the
+    windows contributing to each coefficient) and `n_samples` (the chi windows
+    in the bin). Products without these coefficients are as they were, with
+    diagnostics on or off. (`binning.method: time` writes no chi binned product
+    until the time-binning fix of issue #284, M17.)
+  - Global attributes `chi_spectral_qc` ("true"/"false"),
+    `chi_spectral_qc_fom_limit`, `chi_spectral_qc_K_max_ratio_min` and
+    `chi_mixing_use_qc_fallback`, on the per-profile chi files and merged onto
+    the binned and combo products: the inputs' common value, or "mixed" when
+    they disagree. An input without the attribute counts as disagreeing, unless
+    it has nothing to state (no limits when its `chi_spectral_qc` is "false";
+    no `chi_mixing_use_qc_fallback` when it has no `K_T` or `Gamma`).
+  - The `comment` of `K_T` and `Gamma` names the gate and its limits, and
+    `K_rho`'s says it is not gated.
+  - A run-summary `notice:` when more than 10% of the run's chi windows (finite
+    `chiMean` and epsilon) have no `K_T` because no probe reached the
+    `K_max_ratio` minimum. Under Method 1 it gives the largest epsilon still
+    carrying a `Gamma`; under Method 2 (`chi.use_epsilon: false`, `kB` fitted
+    to the temperature spectrum) it says the selection is on the fitted `kB`,
+    not on the shear epsilon. Only files processed in the run are counted.
+  - Docs: `chi.spectral_qc` and `chi.mixing_use_qc_fallback` in the perturb
+    configuration reference and the `perturb init` template; the probe
+    selection in `docs/chi_mathematics.md`; the conditioning, with its measured
+    size on two products, in `docs/mixing_efficiency.md` and
+    `docs/validation_and_limitations.md`. "`K_max_ratio` < 0.5 means most of the
+    variance is extrapolated" is corrected: the band holds 77% of the model
+    variance at 0.5 and half at 0.30.
 - **`speed.em_scale`: a gain factor on the EM flowmeter speed (perturb,
   `speed.method: em`).** Speed = `em_scale * |U_EM|`, applied before the
   coverage and gap checks, interpolation, smoothing and the `speed_cutout`
@@ -366,6 +419,37 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   "Record framing".
 
 ### Changed
+- **Standalone `perturb bin` and `perturb combo` read only the given
+  configuration's own directories, and exit 1 when there are none (issue #284
+  H7).** Both used to glob every `{stage}_NN` directory under the output root
+  into the one directory the current configuration resolves to, the highest NN
+  winning, and printed "complete" with exit status 0 on an empty root.
+  - **Now:** each upstream directory is found by the signature `perturb run`
+    gives it, without creating anything. The configuration is read as given
+    (what `perturb run` writes) and with `files.trim`/`files.merge` false (what
+    `perturb profiles|diss|chi|ctd` write). A reading is used only when every
+    stage the configuration runs resolves under it, one reading serves all
+    stages, and of two usable readings the one with the better worst match
+    wins: the exact signature, then the one directory of the same
+    configuration and code under another output root text (INFO), then the one
+    written by another code version (WARNING, once per directory).
+  - **Refusal:** when no reading is complete the command lists what each
+    reading found for each stage, once, on stderr, exits 1, and writes
+    nothing: not `logs/`, not a missing output root.
+  - **Same options as the run:** `bin` and `combo` take `--p-file-root` and
+    `--hotel-file`, applied by the function `perturb run` uses. Both rewrite
+    hashed configuration, so without them the directories of a run that was
+    given either could not be found.
+  - **A stage disabled in the YAML:** `perturb chi` and `perturb ctd` force
+    their stage on. With `chi.enable` (or `ctd.enable`) false, the directory is
+    looked up with the same forcing; an exact match is binned/combined with an
+    INFO line saying so, and no match is skipped silently. A chi directory of
+    another configuration is no longer binned because it is there.
+  - **Not done:** the output root text is still hashed verbatim. Normalizing
+    it (`results/` to `results`) would change the signature of every directory
+    already on disk, so `-o root/` against `-o root` is recognized and named
+    in the log instead of being called another code version.
+  - Docs: `docs/perturb/cli.md`.
 - **`speed.method: pressure` on a glider is an error (perturb).** On a glider,
   \|dP/dt\| is the vertical rate, not the flow past the sensors, and it used
   to be accepted with a warning that only the worker logs showed. The RIOT 2026
@@ -465,6 +549,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the unrounded `k_l`; clipped is as it was). The viewers (`rsi-tpw ql`,
   `dl`) recompute chi with the default whatever a product was made with, and
   now say so in the chi panel's title.
+- **Altitude-binned heights were high by ~0.7% of the water depth (perturb,
+  `binning.method: altitude`; issue #284 H4).** The per-profile `bottom_depth`
+  is a pressure in dbar and the bin coordinate a depth in meters; the height
+  was formed as `bottom_depth[dbar] - depth[m]`. On the SUNRISE
+  height-above-bottom combos the difference is a median 0.167 m (5-95%
+  0.127-0.326 m, n = 46,369 profiles), against 0.25 m bins.
+  - **Now:** the datum is converted where it is used, with the same
+    `gsw.z_from_p` and latitude as the depth axis: height = z(bottom_depth) -
+    z(P). A datum whose `units` say meters is used as is; any other unit is
+    refused. Altitude-binned and altitude combo products change by that
+    amount when rebuilt.
+  - **Existing per-profile files bin correctly without a rebuild** (the stored
+    value was always dbar), but keep the old `bottom_depth` metadata until
+    they are rebuilt. New files no longer give it the CF name
+    `sea_floor_depth_below_sea_surface` over units of dbar; the `long_name` and
+    `comment` say it is a pressure and give the height formula, and the
+    altitude `bin` coordinate's `comment` states the datum and conversion.
+- **Standalone `perturb bin` sent `binning.method: altitude` profiles down the
+  time branch (issue #284 H7).** It tested `bin_method == "depth"`; it now
+  routes on `VERTICAL_BIN_METHODS`, as the pipeline does.
+- **`perturb bin -c A` and `perturb combo -c A` after runs of A and B filed
+  B's numbers under A (issue #284 H7).** See "Changed" above: only A's own
+  directories are read.
 - **chi's FP07 noise model on generic defaults is no longer silent (issue
   #282).** The noise model takes `e_b`, `b`, `g`, `adc_fs`, `adc_bits`,
   `beta_1` and `t_0` from the thermistor's configuration section and replaced

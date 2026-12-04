@@ -476,7 +476,7 @@ python -m pytest tests/test_p_file.py::test_header  # single test
   VMP-6000 at 0.67 m/s vs 8 ms·(U/1 m/s)^−½ on Slocum MicroRiders). They absorb
   q and the fitting method, are all faster than `lueck`, and are not the
   per-bead pair tau in the calibration sheet.
-- **K_max_ratio**: K_max/K_95 (epsilon) or K_max/kB (chi). Values < 0.5 mean most variance is extrapolated.
+- **K_max_ratio**: K_max/K_95 (epsilon) or K_max/kB (chi). At 0.5 the band holds 77% of the model variance (Nasmyth and Kraichnan alike); half at 0.30, so "most variance is extrapolated" is true only below ~0.30. perturb's default `chi.spectral_qc` keeps a probe only at K_max_ratio >= 0.5, which under Method 1 is an upper limit on EPSILON (~3e-8 W/kg at 1 m/s): K_T and Gamma exist only below it, K_rho is not gated (`mixing_flag`, `K_T_n`/`K_rho_n`; docs/mixing_efficiency.md).
 - **chi noise subtraction (`chi.noise_subtraction`, #284)**: `signed` (default) subtracts the noise model
   with its sign over a band the MODEL sets (`chi.chi._signed_amplitude`: from bin `first_bin` to the last bin
   where the model signal is >= 1/4 of the noise, the edge chosen from a matched-filter amplitude), so chi is
