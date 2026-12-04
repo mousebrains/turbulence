@@ -75,6 +75,10 @@ def _mixed(tmp_path, eps, qc=True, **kwargs):
         {"epsilonMean": (["time"], eps)},
         coords={"t": ("time", chi_ds["t"].values, {"units": UNITS})},
     )
+    # These tests are about the chi QC gate. The synthetic profile is a
+    # noiseless ramp, which has no standard error to test a gradient against,
+    # so the stratification significance gate (#284 H3) is off here.
+    kwargs.setdefault("significance", 0.0)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         return _add_mixing_quantities(chi_ds, diss_ds, _profile(tmp_path), file_label="t", **kwargs)
@@ -208,7 +212,10 @@ class TestMixingFlag:
         diss_ds = xr.Dataset(
             {"epsilonMean": (["time"], np.full(4, 1e-9))}, coords={"t": chi_ds["t"]}
         )
-        out = _add_mixing_quantities(chi_ds, diss_ds, _profile(tmp_path), file_label="t")
+        # significance=0: the noiseless ramp has no standard error (see _mixed).
+        out = _add_mixing_quantities(
+            chi_ds, diss_ds, _profile(tmp_path), file_label="t", significance=0.0
+        )
         k_t = np.isfinite(out["K_T"].values)
         np.testing.assert_array_equal(k_t, [True, False, True, True])
         # 0 asserts that K_T is present, so the withheld window cannot be 0. Bit 4
@@ -224,7 +231,7 @@ class TestMixingFlag:
         # Told to include the fallback windows, nothing is withheld or flagged.
         out = _add_mixing_quantities(
             chi_ds.copy(deep=True), diss_ds, _profile(tmp_path), file_label="t",
-            use_chi_qc_fallback=True,
+            use_chi_qc_fallback=True, significance=0.0,
         )
         assert np.isfinite(out["K_T"].values).all() and not out["mixing_flag"].values.any()
         assert "INCLUDED" in out["K_T"].attrs["comment"]
@@ -621,3 +628,36 @@ class TestDocumentation:
         c = cdf(x, nasmyth_nondim(x))
         assert np.interp(0.5 * X_95, x, c) == pytest.approx(0.77, abs=0.005)
         assert np.interp(0.5, c, x) / X_95 == pytest.approx(0.30, abs=0.005)
+
+
+def test_mixing_flag_follows_the_significance_gate():
+    """A gradient that fails `stratification.significance` is flagged as below
+    its floor (bits 16 / 32), not as a coefficient over its ceiling (128)."""
+    import numpy as np
+    import xarray as xr
+
+    from odas_tpw.perturb.pipeline import _mixing_flag
+    from odas_tpw.processing.mixing import mixing_coefficients
+
+    eps = np.full(3, 1e-9)
+    chi = np.full(3, 1e-9)
+    N2 = np.array([1e-4, 1e-5, 1e-4])
+    dTdz = np.array([1e-2, 1e-2, 5e-4])
+    N2_se = np.array([1e-6, 1e-5, 1e-6])  # window 1: N2 = 1 se
+    dTdz_se = np.array([1e-4, 1e-4, 4e-4])  # window 2: dTdz = 1.25 se
+    mix = mixing_coefficients(eps, chi, N2, dTdz, N2_se=N2_se, dTdz_se=dTdz_se, significance=3.0)
+    flag, _ = _mixing_flag(
+        xr.Dataset(),
+        chi,
+        np.zeros(3, dtype=bool),
+        eps,
+        N2,
+        dTdz,
+        mix,
+        N2_se=N2_se,
+        dTdz_se=dTdz_se,
+        significance=3.0,
+    )
+    assert flag.tolist() == [0, 32, 16]
+    assert np.isfinite(mix.K_T[1]) and np.isnan(mix.K_rho[1])
+    assert np.isnan(mix.K_T[2]) and np.isfinite(mix.K_rho[2])

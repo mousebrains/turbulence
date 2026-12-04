@@ -3313,8 +3313,12 @@ class TestAddMixingQuantities:
         t = np.arange(n) / fs_slow  # file-relative seconds
         P = 10.0 + 0.7 * t
         depth = -gsw.z_from_p(P, 0.0)
-        T = 20.0 - 0.05 * depth
-        C = gsw.C_from_SP(np.full(n, 35.0), T, P)
+        # A sensor has sample noise: a noise-free curve cannot be told from an
+        # interpolated record, and gets no standard error (so no K_T at the
+        # default significance).
+        rng = np.random.default_rng(0)
+        T = 20.0 - 0.05 * depth + 1e-4 * rng.standard_normal(n)
+        C = gsw.C_from_SP(np.full(n, 35.0), T, P) + 1e-4 * rng.standard_normal(n)
 
         units = "seconds since 2025-01-16T01:57:58"
         prof = xr.Dataset(

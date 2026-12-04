@@ -343,7 +343,18 @@ def _decoded(var) -> np.ndarray:
 # same first-file caveat: a profile whose FP07 dT/dz fell back to the CT says so
 # in its own file and in the run summary, not in the combo.
 _PRESERVE_DATAVAR_ATTRS: frozenset[str] = frozenset(
-    {"calibration", "flag_meanings", "flag_masks", "stratification"}
+    {
+        "calibration",
+        "flag_meanings",
+        "flag_masks",
+        "stratification",
+        # stratification.sort_resolution on N2/dTdz and their standard errors;
+        # stratification.significance on K_T/Gamma/K_rho (same first-file caveat).
+        "sort_resolution",
+        "significance",
+        # why a standard error is NaN throughout (processing.mixing.sample_independence)
+        "se_void",
+    }
 )
 
 # Global attributes of the per-profile inputs that say HOW a number was made

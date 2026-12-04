@@ -66,6 +66,27 @@ diffusivity); `K_rho` where $N^2 < 10^{-9}$ s$^{-2}$ (unstratified — the
 Osborn scaling does not apply); and `Gamma` where *either* floor is crossed
 (it divides by both). So `K_T` survives in unstratified water and `K_rho`
 survives in well-mixed water — only their intersection removes both.
+
+Those absolute floors are a secondary bound. They sit inside the noise of a
+short window: over a 2-s chi window (128 samples of a JAC_T with 2 mK of white
+noise, about 2 m) the fitted slope has a standard error of 2.9e-4 K/m and
+$N^2$ one of about 6e-6 s$^{-2}$, so a perfectly mixed layer passed the
+$10^{-4}$ K/m floor in 72% of windows and got a `K_T` made of noise. Since
+2026-12 each window's `N2` and `dTdz` carry a one-sigma standard error
+(`N2_se`, `dTdz_se`: the residual scatter about the fitted line, not less than
+the sensor noise measured in the data; on a linear profile with white noise
+their z-scores have unit standard deviation), and the coefficients need a
+gradient distinguishable from zero: `K_T` and `Gamma` where
+$|\partial\overline{T}/\partial z| \ge k\,$`dTdz_se`, `Gamma` and `K_rho`
+where $N^2 \ge k\,$`N2_se`, with $k$ = `stratification.significance`
+(default 3, recorded in each coefficient's `significance` attribute; 0 turns
+the gate off and reproduces earlier products). On 17 ARCTERX-2025 Interior
+casts the gate removes 4% of the `K_T` windows, which carried 82% of the
+summed `K_T`, 27% of the `K_rho` windows (99% of the summed `K_rho`) and 18%
+of the `Gamma` windows: an arithmetic mean of either diffusivity over weakly
+stratified water was set by windows whose denominator was noise. In
+binned and combo products `N2_se` and `dTdz_se` are the bin mean of the
+per-window errors, not the error of the bin-mean gradient.
 `K_rho` is additionally masked where it exceeds an upper sanity bound
 (`K_rho_max`, default $10$ m$^2$ s$^{-1}$): as $N^2$ approaches the floor
 the Osborn diffusivity grows without bound (tens to thousands of
@@ -77,6 +98,83 @@ only physically implausible magnitudes are removed: the unbounded
 near-floor-$N^2$ artifact, or contaminated near-surface windows whose
 epsilon is itself spurious. The number of masked windows is reported via a
 warning.
+
+### What the significance gate does to a mean
+
+The gate tests a noisy estimate of the denominator, so it does not only remove
+windows: it selects them. Near the threshold a window passes when noise made
+its gradient read large, and a large gradient gives a small `K_T` and `K_rho`.
+The values that survive are therefore biased LOW. Without the gate the same
+windows give a mean that is heavy-tailed and HIGH, set by the few whose
+gradient read near zero. The gate trades the second for the first: a tighter
+distribution with a low bias near the threshold.
+
+Monte Carlo, 2,000 windows per row (linear profile, 2 mK of white noise at
+64 Hz, 1 m/s, 2-s windows, fixed salinity, default sort; the standard error of
+each gated mean is at most 0.01). Each ratio is the estimate over the truth,
+$K_T \propto (\partial T/\partial z)^{-2}$ and $K_\rho \propto 1/N^2$:
+
+| True $\lvert\partial T/\partial z\rvert$ / `dTdz_se` | `K_T` windows kept | kept: mean | kept: median | no gate: mean | no gate: median |
+|---:|---:|---:|---:|---:|---:|
+| 0 (mixed layer) | 0.3% | | | | |
+| 1.5 | 6% | 0.20 | 0.21 | 2.2 | 0.88 |
+| 2.4 | 29% | 0.49 | 0.49 | 2.2 | 0.99 |
+| 3.0 | 51% | 0.69 | 0.67 | 1.7 | 0.99 |
+| 3.4 | 64% | 0.80 | 0.77 | 1.5 | 1.00 |
+| 3.9 | 79% | 0.93 | 0.87 | 1.3 | 1.00 |
+| 4.2 | 86% | 0.99 | 0.92 | 1.3 | 1.00 |
+| 4.8 | 97% | 1.08 | 0.98 | 1.15 | 1.00 |
+| 6.3 | 100% | 1.07 | 0.99 | 1.08 | 0.99 |
+| 8.2 | 100% | 1.04 | 0.99 | 1.04 | 0.99 |
+| 12 | 100% | 1.02 | 1.00 | 1.02 | 1.00 |
+
+| True $N^2$ / `N2_se` | `K_rho` windows kept | kept: mean | kept: median | no gate: mean | no gate: median |
+|---:|---:|---:|---:|---:|---:|
+| 0 (mixed layer) | 0.3% | | | | |
+| 1.3 | 4% | 0.39 | 0.40 | 2.7 | 0.93 |
+| 2.1 | 21% | 0.63 | 0.63 | 2.1 | 0.98 |
+| 2.7 | 38% | 0.75 | 0.76 | 1.3 | 0.99 |
+| 3.0 | 48% | 0.82 | 0.81 | 1.4 | 1.00 |
+| 3.4 | 63% | 0.88 | 0.87 | 1.4 | 1.00 |
+| 3.6 | 72% | 0.93 | 0.92 | 1.1 | 1.01 |
+| 4.2 | 87% | 0.98 | 0.97 | 1.06 | 1.00 |
+| 5.5 | 99% | 1.02 | 0.99 | 1.03 | 0.99 |
+| 7.1 | 100% | 1.02 | 0.99 | 1.02 | 0.99 |
+| 10 | 100% | 1.01 | 1.00 | 1.01 | 1.00 |
+
+The "no gate" columns apply only the absolute floors (and no upper bound on
+the coefficient); their means are not stable numbers, a longer run moves them.
+Above about 5 standard errors the two agree, and the mean is high by the few
+percent that the convexity of $1/x^2$ gives any unbiased gradient.
+
+What follows for use:
+
+- A bin or cast mean of `K_T` or `K_rho` in weakly stratified water is a mean
+  over the windows that passed, not over the water. It is conditional on
+  passing, and where only part of a bin passes it is low by the table's
+  factor for those windows.
+- Report the retained fraction with any such mean. With
+  `binning.diagnostics: true` a depth-binned product carries `n_samples` (the
+  windows in the bin) and `K_T_n`, `K_rho_n`, `Gamma_n` (those with a finite
+  value), and `chiMean_n` and `dTdz_n` to separate the gate from windows that
+  had no chi or no gradient (checked on a binned chi product: `K_T_n` summed
+  to the 30 finite `K_T` of its 99 windows, `n_samples` to 99). Time-binned products have no such counts;
+  there, and for `rsi-tpw pipeline`, count the finite values in the per-profile
+  files (`np.isfinite(ds.K_T)` against `np.isfinite(ds.dTdz)`), or compare each
+  window's `abs(dTdz) / dTdz_se` and `N2 / N2_se` with the gate directly: both
+  are stored.
+- The median of the kept values is biased the same way; only the ungated
+  median is unbiased (0.88-1.00 in every row), which is an argument for
+  `significance: 0` with medians, and for the default with means.
+
+The standard errors themselves have a scope, given in the
+[configuration reference](perturb/configuration.md#what-the-standard-errors-cover):
+honest for white sensor noise, too small for red noise and for a window lying
+inside one overturn. They are NaN, and the gate then passes nothing, for an
+input with no measurable sample noise, such as a hotel temperature
+interpolated onto the instrument's grid
+([details](perturb/configuration.md#inputs-without-sample-noise)).
+
 
 `K_T` and `Gamma` carry their **own** upper ceilings for the same reason,
 gated per variable rather than wherever `K_rho` is masked (they blow up in
@@ -97,7 +195,18 @@ density is the same thing only when density and temperature orders coincide;
 a noisy salinity breaks that, which is why `stratification.sort` defaults to
 `temperature` (since 2026-10; `density` before, which flattened dT/dz on our
 own unpumped-CTD products; see the `stratification` section of the
-[configuration reference](perturb/configuration.md)). With
+[configuration reference](perturb/configuration.md)). A sort also turns
+sensor noise into a gradient, so since 2026-12 the temperature sort orders a
+key averaged to the sensor's noise-limited vertical resolution
+(`stratification.sort_resolution: noise`; `sample` sorts the raw samples as
+before). On 17 ARCTERX-2025 Interior casts (2,395 chi windows of 2 s, JAC_T at
+2.0 mK per sample; the FP07s read 0.07-0.15 mK in the same water), sorting the
+raw samples put N² 1.50x the unsorted value where N² is 1e-5 to 3e-5 s⁻² (19% of
+windows) and dT/dz 1.12-1.18x where it is 3e-3 to 1e-2 K/m (22%); the
+noise-resolved sort gives 1.03 and 1.00-1.03, and 0.96-0.97 of the FP07's own
+sorted gradient where the raw-sample sort gave 1.08-1.10. `K_rho` and `K_T` in
+those classes were 0.72-0.81x and 0.70-0.79x of what they are now. Above
+1e-4 s⁻² and 3e-2 K/m nothing moves (under 0.5%). With
 `stratification.dTdz_source: fp07` the gradient comes from the bead that
 measured $\chi$, so a static calibration gain error $g$ enters $\chi$ as $g^2$
 and $(\partial\overline{T}/\partial z)^2$ as $g^2$, and cancels in `K_T` and

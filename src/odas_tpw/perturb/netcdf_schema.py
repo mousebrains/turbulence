@@ -330,6 +330,19 @@ COMBO_SCHEMA: dict[str, dict] = {
         "units": "K m-1",
         "long_name": "background temperature gradient (positive down)",
     },
+    # One-sigma standard errors of the two (processing.mixing._stable_window).
+    # In binned/combo products each is the bin mean of the per-window standard
+    # errors, NOT the standard error of the bin-mean N2/dTdz.
+    "N2_se": {
+        "nc_name": "N2_se",
+        "units": "s-2",
+        "long_name": "standard error of N2 (one sigma)",
+    },
+    "dTdz_se": {
+        "nc_name": "dTdz_se",
+        "units": "K m-1",
+        "long_name": "standard error of dTdz (one sigma)",
+    },
 }
 
 # The long_name of a chi product's ``n_samples``, binned (perturb/binning.py)
@@ -424,6 +437,8 @@ CHI_SCHEMA: dict[str, dict] = {
     # Stratification + derived mixing quantities on the chi grid.
     "N2": COMBO_SCHEMA["N2"],
     "dTdz": COMBO_SCHEMA["dTdz"],
+    "N2_se": COMBO_SCHEMA["N2_se"],
+    "dTdz_se": COMBO_SCHEMA["dTdz_se"],
     "K_T": {
         "nc_name": "K_T",
         "units": "m2 s-1",
