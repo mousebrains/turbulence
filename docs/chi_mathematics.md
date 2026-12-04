@@ -504,7 +504,7 @@ The observed spectrum is never divided by `|H|^2`, so `V_resolved` carries the `
 
 ### Quality control ([Peterson & Fer 2014](https://doi.org/10.1016/j.mio.2014.05.002))
 
-The following checks (not yet enforced as hard filters in the code, but available for post-processing):
+The following checks are not enforced as hard filters in the code; they are available for post-processing. What the code does enforce by default is a different, soft selection on `fom` and `K_max_ratio` when probes are combined: see [Probe selection in `chiMean` / `chi_final`](#probe-selection-in-chimean--chi_final) in Section 9.
 
 - At least 6 wavenumber points in the fit range
 - The model-based correction should not dominate the observed variance: the variance restored by the correction should not exceed the directly observed band-limited variance (correction factor `V_total / V_resolved <~ 2`; Peterson & Fer express this as `chi_low + chi_high <= chi_obs` for their additive out-of-band tail corrections)
@@ -572,7 +572,19 @@ Two published treatments of the low-wavenumber end bear on issue #191; they are 
 K_max_ratio = K_max / kB
 ```
 
-where `K_max` is the upper limit of the fit/integration range and `kB` is the Batchelor wavenumber. Values < 0.5 mean the resolved band ends well below the spectral rolloff, so most of the variance is extrapolated through the model-based variance correction and the chi estimate should be treated with caution.
+where `K_max` is the upper limit of the fit/integration range and `kB` is the Batchelor wavenumber. At `K_max_ratio = 0.5` the band holds 77% of the model gradient variance (Kraichnan, `q = 5.26`: 0.770 below `0.5 kB`; Batchelor 0.789), and half of it at `K_max_ratio = 0.30`: "most of the variance is extrapolated" is true only below about 0.30. What the sensor actually measured is less than that band fraction, because the FP07 response `|H|^2` attenuates the band's upper part and the correction restores it: with the default 10 ms single pole at ~1 m/s the full correction factor `V_total / V_resolved` is about 5.7 at `K_max_ratio = 0.5` (recomputed from the stored `kB`, `K_max` and speed of two VMP products, 2236 windows; its 1st percentile is 2.3, so the `<~ 2` of Section 8's list is met almost nowhere).
+
+### Probe selection in `chiMean` / `chi_final`
+
+Enforced by default (`perturb`: `chi.spectral_qc: true`; `rsi-tpw pipeline`: always): a probe enters the combined chi of a window only when
+
+```
+1/1.15 <= fom <= 1.15     and     K_max_ratio >= 0.5
+```
+
+(`_CHI_FOM_LIMIT`, `_CHI_K_MAX_RATIO_MIN` in [`l4_chi.py`](../src/odas_tpw/chi/l4_chi.py); not configuration keys). The selection is soft: where no probe passes, all probes are kept, so no window loses its `chiMean`, and the window is marked (`chiQCFallback = 1` in perturb, `chi_qc_fallback` in rsi-tpw; perturb's `chiQCFallbackReason` records which limit no probe met). Per-probe `chi` is never altered. The marked windows do not feed `K_T` and `Gamma` unless `chi.mixing_use_qc_fallback: true`.
+
+Under Method 1 `fom` is close to 1 by construction ([above](#figure-of-merit-fom)), so the limit that acts is `K_max_ratio`. There `kB` comes from the shear epsilon while `K_max` is capped by the FP07 band, so `K_max_ratio >= 0.5` is an upper limit on epsilon, about 3e-8 W/kg at 1 m/s. The consequence for `K_T` and `Gamma` is in [mixing_efficiency.md](mixing_efficiency.md#k_t-and-gamma-are-conditioned-on-low-epsilon).
 
 ### Resolved-variance fraction (`var_resolved`)
 

@@ -302,6 +302,8 @@ serves both stages (there is no `chi.T_source`).
 | `salinity` | float \| `"measured"` \| `"hotel"` \| `null` | `null` | Salinity [PSU] for the viscosity in the chi spectral fit. `null` = fixed 35; a number = that fixed value; `"measured"` = per-profile practical salinity from the profile's own `JAC_C`/`JAC_T`/`P` (TEOS-10); `"hotel"` (or `"hotel:<var>"`) = a [hotel](#hotel--hotel-file-external-telemetry)-injected salinity channel |
 | `mixing` | bool | `true` | Append derived mixing quantities (`N2`, `dTdz`, `K_T`, `Gamma`, `K_rho`, plus the paired `epsilon_paired` for traceability) to the chi NetCDFs, on the chi window grid. The `N2` salinity follows the `stratification.salinity` setting (conductivity by default, or a hotel channel); see [mixing_efficiency.md](../mixing_efficiency.md) for definitions and masking |
 | `chi_minimum` | float | `1e-13` | Floor for `mk_chi_mean`: values <= this go to NaN |
+| `spectral_qc` | bool | `true` | Soft spectral QC on `chiMean`: a probe enters only with `fom` in `[1/1.15, 1.15]` **and** `K_max_ratio >= 0.5` (limits fixed in code, `chi/l4_chi.py`, the ones `rsi-tpw`'s `chi_final` uses; written to the products as `chi_spectral_qc_fom_limit` / `chi_spectral_qc_K_max_ratio_min`). Where no probe passes, all are kept and the window is marked `chiQCFallback = 1`, with `chiQCFallbackReason` naming the limit. Under Method 1 the `K_max_ratio` limit is an upper limit on epsilon: see [the conditioning of `K_T` and `Gamma`](../mixing_efficiency.md#k_t-and-gamma-are-conditioned-on-low-epsilon). `false` = unfiltered `chiMean`, and nothing is withheld from `K_T` / `Gamma` |
+| `mixing_use_qc_fallback` | bool | `false` | May a window with `chiQCFallback = 1` feed `K_T` and `Gamma`? `false`: `chiMean` is still reported there, `K_T` and `Gamma` are NaN, and `mixing_flag` says why. `K_rho` is not gated either way, so with `false` one bin's `K_T` and `K_rho` average different windows (`K_T_n`, `K_rho_n`, `n_samples` in the depth- and altitude-binned products and their combos, with or without `binning.diagnostics`; a time-binned chi product does not exist until the time-binning fix of issue #284, M17). `true` builds them from every window (the behavior before issue #180 F04) |
 | `fom_max` | float | `null` | Per-probe figure-of-merit cut (null = no cut). Same mechanism as `epsilon.fom_max` but on the chi NetCDFs: NaNs `chi[probe,seg]` / `chi_N` where `fom[probe,seg]` >= `fom_max` |
 | `diagnostics` | bool | `false` | Include diagnostic variables |
 
@@ -319,7 +321,7 @@ Controls time-binning of CTD channels per file.
 | `C_name` | string | `"JAC_C"` | Conductivity channel name |
 | `variables` | list | `null` | Explicit list of channels to bin (null = auto-detect) |
 | `method` | string | `"mean"` | Aggregation method: `"mean"` or `"median"` |
-| `diagnostics` | bool | `false` | Include diagnostic variables (n_samples, *_std) |
+| `diagnostics` | bool | `false` | Include diagnostic variables (`n_samples`, `*_std`, `*_n`) |
 
 ---
 
@@ -402,7 +404,7 @@ Controls binning of per-profile and per-diss NetCDFs.
 | `diss_aggregation` | string | `null` | Override aggregation for diss |
 | `chi_width` | float | `null` | Override bin width for chi |
 | `chi_aggregation` | string | `null` | Override aggregation for chi |
-| `diagnostics` | bool | `false` | Include diagnostic variables |
+| `diagnostics` | bool | `false` | Depth and altitude binning: add `n_samples` (samples in the bin) and, per variable, `*_std` and `*_n` (finite samples averaged). Not implemented for time binning (a warning says so). A chi binned product with the mixing quantities carries `n_samples`, `K_T_n`, `Gamma_n` and `K_rho_n` **whatever this is** (see [`chi.mixing_use_qc_fallback`](#chi--thermal-variance-dissipation-rate)); only there does `n_samples` have `units` and a `long_name` ("number of chi windows in the bin") |
 
 ---
 
@@ -820,4 +822,4 @@ instruments:
 
 ## Diagnostics
 
-Several sections include a `diagnostics` flag. When set to `true`, additional diagnostic variables (standard deviations, sample counts, etc.) are included in the output. Toggling diagnostics does **not** create a new output directory — the hash excludes the `diagnostics` key.
+Several sections include a `diagnostics` flag. When set to `true`, additional diagnostic variables (standard deviations, sample counts, etc.) are included in the output. The chi binned and combo products' `n_samples`, `K_T_n`, `Gamma_n` and `K_rho_n` are not diagnostics in this sense: they are always written. Toggling diagnostics does **not** create a new output directory — the hash excludes the `diagnostics` key.

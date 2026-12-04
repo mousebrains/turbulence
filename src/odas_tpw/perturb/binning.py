@@ -16,7 +16,7 @@ import xarray as xr
 
 from odas_tpw._version_info import INPUTS_ATTR, SOFTWARE_ATTR, input_versions
 from odas_tpw.perturb.logging_setup import stage_log
-from odas_tpw.perturb.netcdf_schema import ALTITUDE_DATUM_COMMENT
+from odas_tpw.perturb.netcdf_schema import ALTITUDE_DATUM_COMMENT, N_SAMPLES_LONG_NAME
 
 logger = logging.getLogger(__name__)
 
@@ -345,6 +345,86 @@ _PRESERVE_DATAVAR_ATTRS: frozenset[str] = frozenset(
 )
 
 
+# Variables whose per-bin contributing-window count (``<name>_n``) is ALWAYS
+# written, with ``n_samples`` (all windows in the bin), not only under
+# ``binning.diagnostics``: chi's spectral QC gates K_T and Gamma but not K_rho,
+# so one bin's K_T and K_rho average different windows, and without the counts
+# nothing in a binned product shows it (issue #284 H2).
+#
+# Only a product that carries one of these variables (a chi product with the
+# mixing quantities) is affected. Any other product is as it was: no counts
+# without ``binning.diagnostics``, and with it the same bare ``n_samples`` /
+# ``<name>_n`` (no attributes) as before.
+_ALWAYS_COUNT_VARS: tuple[str, ...] = ("K_T", "Gamma", "K_rho")
+# n_samples carries netcdf_schema's long_name, the one the combo's CHI_SCHEMA
+# applies, so the binned and combo products name it alike.
+_COUNT_ATTRS: dict[str, dict] = {
+    **{
+        f"{v}_n": {"units": "1", "long_name": f"number of windows contributing to {v} in the bin"}
+        for v in _ALWAYS_COUNT_VARS
+    },
+    "n_samples": {"units": "1", "long_name": N_SAMPLES_LONG_NAME},
+}
+
+# Global attributes of the per-profile inputs carried onto the binned product
+# (and from there the combo): the chi QC gate behind K_T / Gamma (#284 H2).
+_PRESERVE_GLOBAL_ATTRS: tuple[str, ...] = (
+    "chi_spectral_qc",
+    "chi_spectral_qc_fom_limit",
+    "chi_spectral_qc_K_max_ratio_min",
+    "chi_mixing_use_qc_fallback",
+)
+
+
+# The limits exist only where the QC ran: an input that says
+# ``chi_spectral_qc = "false"`` legitimately carries neither.
+_QC_LIMIT_ATTRS: frozenset[str] = frozenset(
+    {"chi_spectral_qc_fom_limit", "chi_spectral_qc_K_max_ratio_min"}
+)
+
+
+def _carries_mixing(names) -> bool:
+    """Does an input with these variable names hold a gated mixing coefficient?"""
+    return "K_T" in names or "Gamma" in names
+
+
+def _merge_global_attrs(per_input: list[dict], carries_mixing: list[bool] | None = None) -> dict:
+    """One value per :data:`_PRESERVE_GLOBAL_ATTRS` key over *per_input*, the
+    preserved attributes of each contributing input (binning: per-profile
+    files; combo: binned files).
+
+    ``"mixed"`` when the inputs disagree, so a product never states one input's
+    gate for all of them. An input WITHOUT the key disagrees with one that has
+    it: saying nothing is not saying the same thing (a file written before the
+    attributes existed was gated or not, and does not record which). The
+    exceptions are the inputs with nothing to state:
+
+    - a key no input carries is left out (a product with no chi in it gains
+      nothing);
+    - an input whose ``chi_spectral_qc`` is ``"false"`` has no limits;
+    - an input with no K_T or Gamma (*carries_mixing* False for it; a profile
+      whose mixing quantities could not be built) has no
+      ``chi_mixing_use_qc_fallback``. Default: every input carries them.
+    """
+    if carries_mixing is None:
+        carries_mixing = [True] * len(per_input)
+    out: dict = {}
+    for key in _PRESERVE_GLOBAL_ATTRS:
+        vals = [d[key] for d in per_input if key in d]
+        if not vals:
+            continue
+        silent = [
+            d for d, has_mix in zip(per_input, carries_mixing)
+            if key not in d
+            and not (key in _QC_LIMIT_ATTRS and str(d.get("chi_spectral_qc")) == "false")
+            and not (key == "chi_mixing_use_qc_fallback" and not has_mix)
+        ]
+        first = vals[0]
+        agree = not silent and all(bool(v == first) for v in vals[1:])
+        out[key] = first if agree else "mixed"
+    return out
+
+
 def _load_profile_snapshot(profile_file: Path) -> dict | None:
     """Read a profile NC once and return a snapshot for binning.
 
@@ -463,6 +543,7 @@ def _load_profile_snapshot(profile_file: Path) -> dict | None:
                 var_attrs[str(vname)] = preserved
         # Which code wrote this input, for the aggregate's INPUTS_ATTR.
         provenance = {a: ds.getncattr(a) for a in (SOFTWARE_ATTR, INPUTS_ATTR) if a in ds.ncattrs()}
+        global_attrs = {a: ds.getncattr(a) for a in _PRESERVE_GLOBAL_ATTRS if a in ds.ncattrs()}
     finally:
         ds.close()
 
@@ -474,6 +555,7 @@ def _load_profile_snapshot(profile_file: Path) -> dict | None:
         "bottom_depth_units": bottom_units,
         "var_attrs": var_attrs,
         "provenance": provenance,
+        "global_attrs": global_attrs,
     }
 
 
@@ -492,8 +574,14 @@ def _bin_snapshot(snapshot: dict, bin_edges: np.ndarray, agg, diagnostics: bool)
         "scalar_attrs": snapshot["scalar_attrs"],
         "var_attrs": snapshot.get("var_attrs", {}),
         "provenance": snapshot.get("provenance", {}),
+        "global_attrs": snapshot.get("global_attrs", {}),
     }
     depth = snapshot["depth"]
+    out["always_counts"] = {
+        v: _bin_finite_counts(snapshot["vars"][v], depth, bin_edges)
+        for v in _ALWAYS_COUNT_VARS
+        if v in snapshot["vars"]
+    }
     for vname, arr in snapshot["vars"].items():
         if arr.dtype.kind == "u":
             # QC flag bitfields (uint dtype): OR-pool, never average.
@@ -656,7 +744,9 @@ def bin_by_depth(
     aggregation : str
         "mean" or "median".
     diagnostics : bool
-        Include n_samples and *_std per bin.
+        Include n_samples and, per variable, *_std and *_n per bin. A chi
+        product with the mixing quantities carries n_samples, K_T_n, Gamma_n
+        and K_rho_n whatever this is (``_ALWAYS_COUNT_VARS``).
     log_dir : Path, optional
         When supplied, the per-input-file binning loop is wrapped in
         :func:`~odas_tpw.perturb.logging_setup.stage_log` so each source
@@ -771,12 +861,27 @@ def bin_by_depth(
                     if key in result_vars:
                         result_vars[key][:, pi] = n_arr
 
-    if diagnostics:
+    # Contributing-window counts for the mixing coefficients, diagnostics or not
+    # (_ALWAYS_COUNT_VARS). Same definition as the diagnostics' `<name>_n`.
+    always_count = any(res.get("always_counts") for res in results)
+    for pi, res in enumerate(results):
+        for vname, n_arr in res.get("always_counts", {}).items():
+            key = f"{vname}_n"
+            if key not in result_vars:
+                result_vars[key] = np.full((n_bins, n_profiles), np.nan)
+            result_vars[key][:, pi] = n_arr
+            profile_var_attrs[key] = dict(_COUNT_ATTRS[key])
+
+    if diagnostics or always_count:
         counts = np.zeros((n_bins, n_profiles), dtype=float)
         for pi, res in enumerate(results):
             if res.get("counts") is not None:
                 counts[:, pi] = res["counts"]
         result_vars["n_samples"] = counts
+        if always_count:
+            # Attributes only on a chi product's: a diagnostics-only n_samples
+            # (profiles, diss) stays bare, as it was.
+            profile_var_attrs["n_samples"] = dict(_COUNT_ATTRS["n_samples"])
 
     data_vars: dict = {}
     for vname, arr in result_vars.items():
@@ -820,6 +925,14 @@ def bin_by_depth(
     ds_out.attrs[INPUTS_ATTR] = input_versions(
         res.get("provenance", {}) for res in results if res["vars"] or res["scalars"]
     )
+    # Over the inputs that put something in the product, like the provenance.
+    contributing = [res for res in results if res["vars"] or res["scalars"]]
+    ds_out.attrs.update(
+        _merge_global_attrs(
+            [res.get("global_attrs", {}) for res in contributing],
+            [_carries_mixing(res["vars"]) for res in contributing],
+        )
+    )
     return ds_out
 
 
@@ -853,11 +966,14 @@ def bin_by_time(
         )
     all_binned = []
     inputs: list[dict] = []  # the contributing files' provenance attributes
+    gate_attrs: list[dict] = []  # ... and their _PRESERVE_GLOBAL_ATTRS
+    gate_mixing: list[bool] = []
 
     for f in profile_files:
         with stage_log(log_dir, _source_stem(f)):
             with xr.open_dataset(f) as ds:
                 provenance = {a: ds.attrs[a] for a in (SOFTWARE_ATTR, INPUTS_ATTR) if a in ds.attrs}
+                file_gate = {a: ds.attrs[a] for a in _PRESERVE_GLOBAL_ATTRS if a in ds.attrs}
                 # Use the time coordinate
                 for time_name in ("t_slow", "t_fast", "time"):
                     if time_name in ds:
@@ -920,21 +1036,34 @@ def bin_by_time(
                         )
                         binned_data[str(vname)] = np.sqrt(bvar)
                         continue
-                    b, _ = _bin_array(arr, t, bin_edges, agg)
+                    b, n_in_bin = _bin_array(arr, t, bin_edges, agg)
                     binned_data[str(vname)] = b
+                    if str(vname) in _ALWAYS_COUNT_VARS:
+                        # See _ALWAYS_COUNT_VARS: float, like the depth path's.
+                        binned_data[f"{vname}_n"] = _bin_finite_counts(
+                            arr, t, bin_edges
+                        ).astype(float)
+                        binned_data["n_samples"] = n_in_bin.astype(float)
 
             if len(binned_data) > 1:
                 bds = xr.Dataset(
-                    {k: (["time"], v) for k, v in binned_data.items() if k != "time"},
+                    {
+                        k: (["time"], v, dict(_COUNT_ATTRS.get(k, {})))
+                        for k, v in binned_data.items()
+                        if k != "time"
+                    },
                     coords={"time": binned_data["time"]},
                 )
                 all_binned.append(bds)
                 inputs.append(provenance)
+                gate_attrs.append(file_gate)
+                gate_mixing.append(_carries_mixing(binned_data))
 
     if not all_binned:
         return xr.Dataset()
     out = xr.concat(all_binned, dim="time")
     out.attrs[INPUTS_ATTR] = input_versions(inputs)
+    out.attrs.update(_merge_global_attrs(gate_attrs, gate_mixing))
     return out
 
 

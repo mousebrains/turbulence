@@ -15,7 +15,12 @@ import numpy as np
 import xarray as xr
 
 from odas_tpw._version_info import INPUTS_ATTR, input_versions, stamp_provenance
-from odas_tpw.perturb.binning import VERTICAL_BIN_METHODS
+from odas_tpw.perturb.binning import (
+    _PRESERVE_GLOBAL_ATTRS,
+    VERTICAL_BIN_METHODS,
+    _carries_mixing,
+    _merge_global_attrs,
+)
 from odas_tpw.perturb.netcdf_schema import GLOBAL_ATTRS, apply_schema
 
 
@@ -107,6 +112,12 @@ def make_combo(
     # cleaner to keep numeric times throughout.
     datasets = [xr.open_dataset(f, decode_times=False) for f in nc_files]
     inputs = input_versions(ds.attrs for ds in datasets)
+    # The chi QC gate each binned input states (#284 H2). xr.concat keeps the
+    # FIRST input's attributes, which would state one file's gate for all.
+    gate_attrs = _merge_global_attrs(
+        [{a: ds.attrs[a] for a in _PRESERVE_GLOBAL_ATTRS if a in ds.attrs} for ds in datasets],
+        [_carries_mixing(ds.data_vars) for ds in datasets],
+    )
 
     try:
         combo = (
@@ -194,6 +205,11 @@ def make_combo(
         )
     combo.attrs["date_created"] = datetime.now(UTC).isoformat()
     combo.attrs.pop("history", None)  # the first input's: it misdescribes the rest
+    # Likewise the first input's gate attributes: replaced by the merge over all
+    # inputs ("mixed" where they disagree or some say nothing).
+    for key in _PRESERVE_GLOBAL_ATTRS:
+        combo.attrs.pop(key, None)
+    combo.attrs.update(gate_attrs)
 
     if netcdf_attrs:
         for k, v in netcdf_attrs.items():

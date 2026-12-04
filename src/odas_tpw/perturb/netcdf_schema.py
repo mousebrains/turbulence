@@ -332,6 +332,10 @@ COMBO_SCHEMA: dict[str, dict] = {
     },
 }
 
+# The long_name of a chi product's ``n_samples``, binned (perturb/binning.py)
+# and combo (CHI_SCHEMA) alike.
+N_SAMPLES_LONG_NAME = "number of chi windows in the bin"
+
 CHI_SCHEMA: dict[str, dict] = {
     # Headline combined chi products. Without these entries, binning strips all
     # per-variable attrs and the published combo carries chiMean/chiLnSigma with
@@ -435,6 +439,58 @@ CHI_SCHEMA: dict[str, dict] = {
         "units": "m2 s-1",
         "long_name": "Osborn diapycnal diffusivity (Gamma_0 = 0.2)",
     },
+    # Which windows the mixing coefficients are built from (issue #284 H2):
+    # chi's spectral QC gates K_T and Gamma, not K_rho, so one bin's K_T and
+    # K_rho can average different windows. New variables; nothing was renamed.
+    "epsilon_paired_K_T": {
+        "nc_name": "epsilon_paired_K_T",
+        "units": "W/kg",
+        "long_name": "epsilon_paired over the windows that carry a K_T",
+        "comment": (
+            "Bin aggregate of epsilon_paired over the windows contributing to "
+            "K_T only. Where it is below epsilon_paired, the bin's K_T leaves "
+            "out its more energetic windows (docs/mixing_efficiency.md)."
+        ),
+    },
+    "mixing_flag": {
+        "nc_name": "mixing_flag",
+        "units": "1",
+        "long_name": "why K_T, Gamma or K_rho is absent (OR over the bin's windows)",
+        "comment": (
+            "Bitfield: 1/2/4 no probe passed chi's spectral QC (fom band / "
+            "K_max_ratio / no single probe both), 8 chiMean missing, 16 |dT/dz| "
+            "below floor, 32 N2 below floor, 64 no epsilon, 128 above a sanity "
+            "ceiling. A bit is set when ANY window in the bin has it."
+        ),
+    },
+    "chiQCFallbackReason": {
+        "nc_name": "chiQCFallbackReason",
+        "units": "1",
+        "long_name": "why no probe passed chi's soft spectral QC (OR over the bin's windows)",
+    },
+    "n_samples": {
+        "nc_name": "n_samples",
+        "units": "1",
+        "long_name": N_SAMPLES_LONG_NAME,
+    },
+    "K_T_n": {
+        "nc_name": "K_T_n",
+        "units": "1",
+        "long_name": "number of windows contributing to K_T in the bin",
+        "comment": "Compare with n_samples and K_rho_n: K_T is gated by chi's spectral QC.",
+    },
+    "Gamma_n": {
+        "nc_name": "Gamma_n",
+        "units": "1",
+        "long_name": "number of windows contributing to Gamma in the bin",
+        "comment": "Compare with n_samples and K_rho_n: Gamma is gated by chi's spectral QC.",
+    },
+    "K_rho_n": {
+        "nc_name": "K_rho_n",
+        "units": "1",
+        "long_name": "number of windows contributing to K_rho in the bin",
+        "comment": "K_rho is not gated by chi's spectral QC: not K_T's sample of windows.",
+    },
 }
 
 CTD_SCHEMA: dict[str, dict] = {
@@ -493,6 +549,11 @@ _COVERAGE_CONTENT_TYPE: dict[str, str] = {
     "K_max_T_2": "auxiliaryInformation",
     "epsilonLnSigma": "auxiliaryInformation",
     "n_samples": "auxiliaryInformation",
+    "K_T_n": "auxiliaryInformation",
+    "Gamma_n": "auxiliaryInformation",
+    "K_rho_n": "auxiliaryInformation",
+    "mixing_flag": "qualityInformation",
+    "chiQCFallbackReason": "qualityInformation",
     "Gnd": "auxiliaryInformation",
     "PV": "auxiliaryInformation",
     "P_dP": "auxiliaryInformation",
