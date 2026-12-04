@@ -555,7 +555,8 @@ def _interp_one(
     if int(finite.sum()) < 2:
         if stats is not None:
             stats.update(n_target=int(target_t.size), n_gap=int(target_t.size),
-                         n_outside=0, widest_gap=float("inf"), median_dt=float("nan"))
+                         n_outside=0, widest_gap=float("inf"), median_dt=float("nan"),
+                         measured=np.zeros(np.shape(target_t), dtype=bool))
         return np.full(np.shape(target_t), np.nan, dtype=np.float64)
     hotel_t = np.asarray(hotel_t, dtype=np.float64)[finite]
     data = np.asarray(data, dtype=np.float64)[finite]
@@ -615,10 +616,54 @@ def _interp_one(
         out[rejected] = np.nan
     if not extrapolate:
         out[outside] = np.nan
+    if stats is not None:
+        stats["measured"] = _measured_mask(hotel_t, target_t, out)
     return out
 
 
-def interpolate_hotel(hotel_data: HotelData, pf, hotel_cfg: dict) -> dict[str, np.ndarray]:
+def _measured_mask(hotel_t: np.ndarray, target_t: np.ndarray, out: np.ndarray) -> np.ndarray:
+    """Which target samples stand for a real source sample.
+
+    For each (finite, sorted) source time inside the target's time range, the
+    target sample nearest to it is marked: the interpolant passes through the
+    source value there, or within half a target interval of it. Where the
+    merge blanked that target (the source sample is the last before a gap
+    wider than ``max_gap``, or the first of the coverage, and falls just on
+    the blanked side of a target sample), the target on its other side is
+    marked instead when that one is finite: the source sample still sets the
+    finite values there, and a mask without it gave weights 1.20x too large
+    at a gap edge. A source sample with no finite target beside it is not
+    marked, and neither is one outside the target's
+    range. Everything else on the target axis is interpolation: it carries no
+    measurement of its own, which is what a standard error has to know
+    (``processing.mixing``: ``T_measured`` / ``S_measured``). Several source
+    samples nearest the same target sample mark it once.
+    """
+    mask = np.zeros(target_t.shape, dtype=bool)
+    n = target_t.size
+    if n == 0 or hotel_t.size == 0:
+        return mask
+    inside = (hotel_t >= target_t[0]) & (hotel_t <= target_t[-1])
+    src = hotel_t[inside]
+    if src.size == 0:
+        return mask
+    hi = np.clip(np.searchsorted(target_t, src), 0, n - 1)
+    lo = np.clip(hi - 1, 0, n - 1)
+    lo_nearer = np.abs(src - target_t[lo]) <= np.abs(target_t[hi] - src)
+    nearest = np.where(lo_nearer, lo, hi)
+    other = np.where(lo_nearer, hi, lo)
+    ok = np.isfinite(out)
+    mask[np.where(ok[nearest], nearest, other)] = True
+    mask &= ok
+    return mask
+
+
+def interpolate_hotel(
+    hotel_data: HotelData,
+    pf,
+    hotel_cfg: dict,
+    measured: dict[str, np.ndarray] | None = None,
+) -> dict[str, np.ndarray]:
     """Interpolate hotel channels onto PFile time axes.
 
     Honors per-variable ``interp`` overrides from the ``hotel.channels``
@@ -627,6 +672,10 @@ def interpolate_hotel(hotel_data: HotelData, pf, hotel_cfg: dict) -> dict[str, n
 
     Returns a dict keyed by *source* channel name. The merge helper applies
     rename / scale / offset / units / fast overrides on top of this.
+
+    *measured*, when a dict, receives for each returned channel (same key) a
+    boolean array on the channel's target axis: True at the target sample
+    nearest each real source sample (:func:`_measured_mask`).
     """
     fast_channels = set(hotel_cfg.get("fast_channels", ["speed", "P"]))
     default_kind = hotel_cfg.get("interpolation", "pchip")
@@ -677,6 +726,8 @@ def interpolate_hotel(hotel_data: HotelData, pf, hotel_cfg: dict) -> dict[str, n
             stats=stats,
         )
         _warn_if_fabricated(src, stats, max_gap, extrapolate)
+        if measured is not None:
+            measured[src] = stats["measured"]
 
     return result
 
@@ -825,6 +876,8 @@ def merge_hotel_into_pfile(hotel_data: HotelData, pf, hotel_cfg: dict) -> None:
     renamed) output name, registers a ``pf.channel_info`` entry so
     :func:`extract_profiles` can read units, and updates
     ``pf._fast_channels`` so :meth:`PFile.is_fast` returns the correct dim.
+    ``pf.hotel_measured[<output name>]`` marks the samples that stand for a
+    real source sample (:func:`_measured_mask`), on the channel's own axis.
     A hotel channel whose output name collides with one the instrument
     already carries raises ``ValueError`` unless it sets ``replace: true`` —
     this protects instrument channels that downstream processing depends on
@@ -833,7 +886,8 @@ def merge_hotel_into_pfile(hotel_data: HotelData, pf, hotel_cfg: dict) -> None:
     """
     fast_channels = set(hotel_cfg.get("fast_channels", ["speed", "P"]))
     _, channels_opts = _normalize_channels_cfg(hotel_cfg.get("channels"))
-    interpolated = interpolate_hotel(hotel_data, pf, hotel_cfg)
+    measured: dict[str, np.ndarray] = {}
+    interpolated = interpolate_hotel(hotel_data, pf, hotel_cfg, measured=measured)
     gap_settings = resolve_gap_settings(hotel_cfg)  # validated above already
 
     # Snapshot the instrument's own channels so a hotel variable cannot silently
@@ -874,6 +928,16 @@ def merge_hotel_into_pfile(hotel_data: HotelData, pf, hotel_cfg: dict) -> None:
         if not hasattr(pf, "hotel_native_dt"):
             pf.hotel_native_dt = {}
         pf.hotel_native_dt[out_name] = _native_interval(hotel_data.time_for(src))
+        # Which samples of the merged channel stand for a real source sample
+        # (the rest are interpolation), under the OUTPUT name and on the
+        # channel's own axis. An attribute of its own, not channel_info: that
+        # dict becomes NetCDF attributes. The stratification standard errors
+        # read it (pipeline._measured_mask); the per-profile writer carries it
+        # as the variable's ``hotel_measured_index``.
+        if not hasattr(pf, "hotel_measured"):
+            pf.hotel_measured = {}
+        if src in measured:
+            pf.hotel_measured[out_name] = measured[src]
 
         units = opts.get("units")
         if units is None:

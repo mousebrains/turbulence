@@ -355,6 +355,9 @@ _PRESERVE_DATAVAR_ATTRS: frozenset[str] = frozenset(
         "significance",
         # why a standard error is NaN throughout (processing.mixing.sample_independence)
         "se_void",
+        # what a standard error rests on for an interpolated (hotel) reference
+        # (processing.mixing._real_sample_errors)
+        "se_basis",
     }
 )
 
@@ -405,6 +408,37 @@ _COUNT_ATTRS: dict[str, dict] = {
 
 # Global attributes of the per-profile inputs carried onto the binned product
 # (and from there the combo): the chi QC gate behind K_T / Gamma (#284 H2).
+def pool_se_attrs(attrs: dict, per_input: list[dict]) -> None:
+    """Set *attrs*' ``se_basis`` / ``se_void`` to the pool over *per_input*.
+
+    *per_input* holds one variable's attributes in each profile (or binned
+    file) the product pools. The first input's text would claim its own
+    counts, or its own void, for the whole product
+    (``processing.mixing.pool_se_basis``). Untouched when no input says
+    anything.
+    """
+    from odas_tpw.processing.mixing import pool_se_basis
+
+    bases = [str(a.get("se_basis", "")) for a in per_input]
+    voids = [str(a.get("se_void", "")) for a in per_input]
+    if not any(bases) and not any(voids):
+        return
+    basis, void = pool_se_basis(bases, voids)
+    for key, text in (("se_basis", basis), ("se_void", void)):
+        if text:
+            attrs[key] = text
+        else:
+            attrs.pop(key, None)
+
+
+def pool_se_attrs_dataset(out, datasets) -> None:
+    """The same for every variable of a dataset concatenated from *datasets*."""
+    for vname in out.data_vars:
+        per_input = [ds[vname].attrs for ds in datasets if vname in ds.data_vars]
+        if per_input:
+            pool_se_attrs(out[vname].attrs, per_input)
+
+
 _PRESERVE_GLOBAL_ATTRS: tuple[str, ...] = (
     "chi_spectral_qc",
     "chi_spectral_qc_fom_limit",
@@ -876,6 +910,9 @@ def bin_by_depth(
     # Curated data-var attrs (e.g. the FP07 in-situ calibration tag) from the
     # first profile that carries them; concat keeps the first anyway.
     profile_var_attrs: dict[str, dict] = {}
+    # ... except what a standard error rests on, which differs by profile:
+    # pooled over all of them below (pool_se_attrs).
+    se_attrs: dict[str, list[dict]] = {}
 
     for pi, (pfile, res) in enumerate(zip(profile_files, results)):
         with stage_log(log_dir, _source_stem(pfile)):
@@ -887,7 +924,8 @@ def bin_by_depth(
                     profile_scalar_attrs[sname] = res["scalar_attrs"].get(sname, {})
             for vname, binned in res["vars"].items():
                 if vname not in profile_var_attrs and res.get("var_attrs", {}).get(vname):
-                    profile_var_attrs[vname] = res["var_attrs"][vname]
+                    profile_var_attrs[vname] = dict(res["var_attrs"][vname])
+                se_attrs.setdefault(vname, []).append(res.get("var_attrs", {}).get(vname, {}))
                 if vname not in result_vars:
                     result_vars[vname] = np.full((n_bins, n_profiles), np.nan)
                     if diagnostics:
@@ -927,6 +965,10 @@ def bin_by_depth(
             # Attributes only on a chi product's: a diagnostics-only n_samples
             # (profiles, diss) stays bare, as it was.
             profile_var_attrs["n_samples"] = dict(_COUNT_ATTRS["n_samples"])
+
+    for vname, per_profile in se_attrs.items():
+        if vname in profile_var_attrs:
+            pool_se_attrs(profile_var_attrs[vname], per_profile)
 
     data_vars: dict = {}
     for vname, arr in result_vars.items():
@@ -1182,6 +1224,7 @@ def bin_by_time(
     if not all_binned:
         return xr.Dataset()
     out = xr.concat(all_binned, dim="time")
+    pool_se_attrs_dataset(out, all_binned)
     out.attrs[INPUTS_ATTR] = input_versions(inputs)
     if dropped:
         out.attrs[TIME_BIN_SKIPPED_ATTR] = json.dumps(dropped)
