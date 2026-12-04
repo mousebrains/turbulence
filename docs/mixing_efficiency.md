@@ -170,9 +170,12 @@ What follows for use:
 The standard errors themselves have a scope, given in the
 [configuration reference](perturb/configuration.md#what-the-standard-errors-cover):
 honest for white sensor noise, too small for red noise and for a window lying
-inside one overturn. They are NaN, and the gate then passes nothing, for an
-input with no measurable sample noise, such as a hotel temperature
-interpolated onto the instrument's grid
+inside one overturn. For a hotel temperature interpolated onto the
+instrument's grid (a glider's CTD) they are propagated from its real samples
+(attribute `se_basis`), in windows holding at least two of them (a 4-s chi
+window needs a CTD at 0.5 Hz or faster), and are too small for structure those
+samples do not resolve (staircases; 2-m structure with samples 1.5 m apart). They are NaN, and the gate then passes
+nothing, for any other input with no measurable sample noise
 ([details](perturb/configuration.md#inputs-without-sample-noise)).
 
 

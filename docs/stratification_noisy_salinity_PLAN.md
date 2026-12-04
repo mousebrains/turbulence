@@ -638,6 +638,38 @@ temperature noise plus the salinity's.
   and `K_T`/`Gamma`/`K_rho` only where the gradient is `significance` standard
   errors from zero. The 1e-4 K/m and 1e-9 s⁻² floors stay as a lower bound; they
   are below the noise of a 2-s window (2.9e-4 K/m, 6e-6 s⁻²).
+- **A hotel reference** (a glider's CTD interpolated onto the 64 Hz grid) has no
+  sample noise, so its errors were void and the gate passed nothing. They are
+  now propagated from its real samples, which the hotel merge marks: the
+  window's slope and half-mean difference are linear in the 64 Hz samples,
+  each a linear interpolation of two real samples, so the error is
+  `s * sqrt(sum w²)` over the real samples that set the window (`se_basis`).
+  A line through the bracketing real samples (`s / sqrt(Sxx)`) was tried first
+  and is 1.0-2.0x too small. A window needs two real samples inside it
+  (`SE_MIN_REAL_SAMPLES`; four set its values): with one inside the errors
+  are too small on a linear profile (z sd 1.22 pooled, to 1.42 and 1.53; a
+  review's 1.72-1.77), with two they are not (0.90; the review's 0.51-1.01),
+  so one-sample windows get NaN and fail the gate; a 4-s chi window therefore
+  needs a 0.5 Hz reference. (A first cut required four, from a Monte Carlo
+  grouped by the samples setting a window, not those inside it.) Whether a
+  channel is interpolated comes from the merge's marks, never from
+  `sample_independence`: float32 storage lets a derived salinity pass it.
+  A file is void only when every cast is, and a profile-product sample has an
+  error only between windows that both have one. The sort was
+  the same defect as above in another place: the 64 Hz key has length 1 for
+  such a series, so real-sample noise was sorted into the value where it
+  rivals the gradient (mean z to -1.5 on synthetics, up to 96% of windows
+  passing where 49% do unsorted). The key is now averaged over REAL samples
+  by the same rule, with their scatter as sigma and their depth spacing as
+  dz (`_real_key`), and the error is propagated through the order used:
+  mean z within 0.08 and the pass fraction within 0.05 of `sort: none` on
+  linear profiles. This changes a glider's `N2` and `dTdz` (58 of 1,849 chi
+  windows on two osu685 files, all toward zero). Still open: the errors are
+  not conservative for structure the real samples under-sample (staircase
+  z sd to 6.5; 2-m waves with two samples 1.5 m apart in a window, to 1.6),
+  and the weights assume a linear interpolant (pchip 0.96x, cubic 0.90x in
+  norm; held kinds untested). Numbers: CHANGELOG and
+  `docs/perturb/configuration.md`.
 - **Canonical form**: `sort_resolution: sample` and `significance: 0` are
   dropped (they are what the code did before), the defaults are kept, so
   earlier products are recomputed, not reused.

@@ -94,10 +94,12 @@ class _StratNotices(list):
 
     ``se_void_logged`` keeps the void-standard-error WARNING to one per file:
     the profile product and every profile's diss and chi windows would
-    otherwise each repeat it.
+    otherwise each repeat it. ``se_basis_logged`` does the same for the INFO
+    line that says the errors come from an interpolated reference's real samples.
     """
 
     se_void_logged = False
+    se_basis_logged = False
 
 
 def _log_chi_qc_fallback(chi_ds: xr.Dataset, label: str) -> None:
@@ -151,16 +153,133 @@ def _se_void_text(n2_note: str, dtdz_note: str) -> str:
     return ""
 
 
+def _log_se_basis(file_label: str, basis: str) -> None:
+    """The one INFO line a file gets when its errors come from the real samples."""
+    logger.info("%s: stratification standard errors: %s", file_label, basis)
+
+
+def _measured_mask(pf, name: str | None, n: int):
+    """``pf.hotel_measured[name]`` as a bool array of length *n*, or None.
+
+    None for an instrument's own channel (no entry), a missing name, or a mask
+    that is not on the slow grid the stratification reads.
+    """
+    import numpy as np
+
+    masks = getattr(pf, "hotel_measured", None)
+    mask = masks.get(name) if name and isinstance(masks, dict) else None
+    if not isinstance(mask, np.ndarray) or mask.shape != (n,):
+        return None
+    return mask.astype(bool)
+
+
+def _profile_measured_mask(prof, name: str | None, n: int):
+    """The same from a per-profile NetCDF (the variable's ``hotel_measured_index``)."""
+    import numpy as np
+
+    from odas_tpw.rsi.profile import HOTEL_MEASURED_ATTR
+
+    if not name or name not in prof:
+        return None
+    idx = prof[name].attrs.get(HOTEL_MEASURED_ATTR)
+    if idx is None or prof[name].shape[0] != n:
+        return None
+    idx = np.atleast_1d(np.asarray(idx)).astype(np.intp)
+    mask = np.zeros(n, dtype=bool)
+    mask[idx[(idx >= 0) & (idx < n)]] = True
+    return mask
+
+
+def _salinity_measured(t_mask, c_mask, hotel_mask, used_hotel: bool, used_cond: bool):
+    """Which samples of the stratification salinity are real, or None.
+
+    A hotel salinity channel: its own mask (the caller has cleared the samples
+    it refilled). A salinity derived from conductivity and temperature: the
+    conductivity's real samples when that is a merged channel (ct_align may
+    have moved them off the temperature's, so they are NOT intersected: the
+    stratification functions propagate from each set), else the
+    temperature's; None when both are the instrument's own (real sensors need
+    no mask), or when the salinity is fixed.
+    """
+    if used_hotel:
+        return hotel_mask
+    if used_cond:
+        return c_mask if c_mask is not None else t_mask
+    return None
+
+
+def _shift_mask(mask, shift: int):
+    """*mask* moved by *shift* samples as ``ct_align.shift_edge_hold`` moves data.
+
+    The samples that function holds at an edge are copies of the end value,
+    not real samples: they stay unmarked.
+    """
+    import numpy as np
+
+    out = np.zeros_like(mask)
+    if shift == 0:
+        out[:] = mask
+    elif abs(shift) < mask.size:
+        if shift > 0:
+            out[shift:] = mask[:-shift]
+        else:
+            out[:shift] = mask[-shift:]
+    return out
+
+
+def _interp_se(P_c, target_P, val, se):
+    """A window standard error on the cast's samples, riding its value's interpolation.
+
+    The value is ``np.interp`` over the windows that have one (held beyond the
+    end windows). A sample gets an error only where the windows its value is
+    interpolated between BOTH have one (beyond the ends: the end window): a
+    window without an error (too few real samples of an interpolated
+    reference) must not borrow a neighbor's. NaN throughout with fewer than
+    two windows holding a value, as the value is.
+    """
+    import numpy as np
+
+    out = np.full(np.shape(P_c), np.nan)
+    good = np.isfinite(val)
+    if good.sum() < 2:
+        return out
+    has = np.isfinite(se[good])
+    if not has.any():
+        return out
+    tp = target_P[good]
+    out = np.interp(P_c, tp, np.where(has, se[good], 0.0))
+    out[np.interp(P_c, tp, (~has).astype(np.float64)) > 0.0] = np.nan
+    return out
+
+
 def _warn_se_void(file_label: str, text: str) -> None:
-    """The one WARNING a file gets for void stratification standard errors."""
+    """The one WARNING a file gets for void stratification standard errors.
+
+    Worded by what happened: a series with no measurable noise and no marks
+    (the sort then ordered its raw samples), or a marked hotel series whose
+    real samples were too few (the sort used them where it could).
+    """
+    from odas_tpw.processing.mixing import MARKED_NOTE
+
+    if MARKED_NOTE in text:
+        tail = (
+            "Its real samples are too few for an error to be propagated from them, "
+            "so none is reported"
+        )
+        sort_tail = ""
+    else:
+        tail = "Its samples are not independent draws, so no standard error is reported"
+        sort_tail = (
+            " Under sort_resolution: noise the temperature sort had no noise to "
+            "resolve and ordered the raw samples."
+        )
     logger.warning(
-        "%s: %s. Its samples are not independent draws, so no standard error is "
-        "reported; with stratification.significance > 0 the coefficients that need "
-        "it (K_T/Gamma for dTdz_se, Gamma/K_rho for N2_se) are NaN. Under "
-        "sort_resolution: noise the temperature sort had no noise to resolve and "
-        "ordered the raw samples.",
+        "%s: %s. %s; with stratification.significance > 0 the coefficients that need "
+        "it (K_T/Gamma for dTdz_se, Gamma/K_rho for N2_se) are NaN.%s",
         file_label,
         text,
+        tail,
+        sort_tail,
     )
 
 
@@ -1685,7 +1804,12 @@ def _compute_slow_stratification(
     import gsw
     import numpy as np
 
-    from odas_tpw.processing.mixing import kappa_summary, profile_stratification_full
+    from odas_tpw.processing.mixing import (
+        SALINITY_BASIS,
+        kappa_summary,
+        pool_se_basis,
+        profile_stratification_full,
+    )
 
     P = pf.channels.get("P")
     T = pf.channels.get(T_name)
@@ -1804,12 +1928,24 @@ def _compute_slow_stratification(
     dTdz_se_full = np.full(n, np.nan)
     S_full = np.full(n, np.nan)
     kappas: list[Any] = []
-    se_void = {"N2": "", "dTdz": ""}  # first cast's reason for a void standard error
+    # Per cast: its void notes and its basis (pooled below; a file is void
+    # only when every cast is).
+    cast_void: dict[str, list[str]] = {"N2": [], "dTdz": []}
+    cast_basis: dict[str, list[str]] = {"N2": [], "dTdz": []}
+    short_n = short_of = 0  # windows without an error, of those with a value
+    # Which samples of a merged (hotel) temperature / conductivity / salinity
+    # stand for a real source sample; None for the instrument's own channels.
+    t_mask = _measured_mask(pf, T_name, n)
+    c_mask = _measured_mask(pf, C_name, n) if C is not None else None
+    hotel_mask = None
+    if hotel_raw is not None and (hotel_mask := _measured_mask(pf, hv, n)) is not None:
+        hotel_mask = hotel_mask & np.isfinite(hotel_raw)  # a refilled sample is not real
     n_interp = n_held = n_in_cast = n_fallback_casts = 0
     for s, e in profiles:
         sl = slice(s, e + 1)
         P_c, T_c = P[sl], T[sl]
         S_c: Any = None  # None -> profile_stratification assumes 35 PSU
+        used_hotel = used_cond = False
         if sal_arr is not None:
             S_c = sal_arr[sl]
         elif hotel_raw is not None:
@@ -1829,18 +1965,33 @@ def _compute_slow_stratification(
                 n_fallback_casts += 1
                 if SP is not None:
                     S_c = SP[sl]
+                    used_cond = True
             else:
                 S_c, n_i, n_h = filled
                 n_interp += n_i
                 n_held += n_h
+                used_hotel = True
         elif SP is not None:
             S_c = SP[sl]
+            used_cond = True
+        s_mask = _salinity_measured(t_mask, c_mask, hotel_mask, used_hotel, used_cond)
         res = profile_stratification_full(
-            P_c, T_c, S=S_c, window=window, sort=sort, resolution=resolution
+            P_c, T_c, S=S_c, window=window, sort=sort, resolution=resolution,
+            T_measured=None if t_mask is None else t_mask[sl],
+            S_measured=None if s_mask is None else s_mask[sl],
         )
         target_P, N2, dTdz = res.target_P, res.N2, res.dTdz
-        se_void["N2"] = se_void["N2"] or res.N2_se_note
-        se_void["dTdz"] = se_void["dTdz"] or res.dTdz_se_note
+        if len(target_P):
+            cast_void["N2"].append(res.N2_se_note)
+            cast_void["dTdz"].append(res.dTdz_se_note)
+            cast_basis["N2"].append("" if res.N2_se_note else res.se_basis)
+            cast_basis["dTdz"].append(
+                ""
+                if res.dTdz_se_note or res.se_basis.startswith(SALINITY_BASIS)
+                else res.se_basis
+            )
+        short_n += res.se_short[0]
+        short_of += res.se_short[1]
         # kappa needs a salinity that varies sample to sample; a fixed one
         # makes the density and temperature orders coincide.
         if S_c is not None and sal_arr is None:
@@ -1853,10 +2004,8 @@ def _compute_slow_stratification(
         if good_d.sum() >= 2:
             dTdz_full[sl] = np.interp(P_c, target_P[good_d], dTdz[good_d])
         # The standard errors ride the same interpolation as their values.
-        for full, val, se in ((N2_se_full, N2, res.N2_se), (dTdz_se_full, dTdz, res.dTdz_se)):
-            ok_se = np.isfinite(val) & np.isfinite(se)
-            if ok_se.sum() >= 2:
-                full[sl] = np.interp(P_c, target_P[ok_se], se[ok_se])
+        N2_se_full[sl] = _interp_se(P_c, target_P, N2, res.N2_se)
+        dTdz_se_full[sl] = _interp_se(P_c, target_P, dTdz, res.dTdz_se)
 
     if hotel_raw is not None:
         sal_note = f"salinity from hotel channel {hv!r}" + _fill_note_annotation(
@@ -1885,8 +2034,11 @@ def _compute_slow_stratification(
         diag["S_full"] = S_full
         diag["N2_se_full"] = N2_se_full
         diag["dTdz_se_full"] = dTdz_se_full
-        diag["N2_se_void"] = se_void["N2"]
-        diag["dTdz_se_void"] = se_void["dTdz"]
+        for key in ("N2", "dTdz"):
+            basis, void = pool_se_basis(cast_basis[key], cast_void[key])
+            diag[f"{key}_se_basis"] = basis
+            diag[f"{key}_se_void"] = void
+        diag["se_short"] = (short_n, short_of)
     return N2_full, dTdz_full, sal_note
 
 
@@ -2150,8 +2302,9 @@ def _kappa_report(summaries, label: str, sort: str) -> tuple[str, dict | None]:
 def _inject_slow_stratification(pf, profiles, strat_cfg, ct_cfg, file_label: str) -> dict:
     """Compute the profile product's N2/dTdz and inject them as slow channels.
 
-    Returns the run-notice record for this file (``kappa``, ``fp07_fallback``
-    and/or ``se_void`` keys; empty when there is nothing to say). Never raises:
+    Returns the run-notice record for this file (``kappa``, ``fp07_fallback``,
+    ``se_void`` and/or ``se_basis`` keys; empty when there is nothing to say).
+    Never raises:
     a failure logs a warning and leaves the channels out, as before.
     """
     out: dict[str, Any] = {}
@@ -2176,6 +2329,10 @@ def _inject_slow_stratification(pf, profiles, strat_cfg, ct_cfg, file_label: str
     dtdz_comment = _ct_dtdz_note(T_name, sort, scale)
     dTdz_se_full = diag.get("dTdz_se_full")
     dtdz_se_void = diag.get("dTdz_se_void", "")
+    # Set when the reference is an interpolated (hotel) series whose errors
+    # were propagated from its real samples; an FP07 dT/dz has its own errors.
+    n2_se_basis = diag.get("N2_se_basis", "")
+    dtdz_se_basis = diag.get("dTdz_se_basis", "")
     source = f"ct ({T_name})"
     dtdz_order = sort  # the order the written dT/dz actually used (kappa wording)
     if src == "fp07":
@@ -2206,6 +2363,7 @@ def _inject_slow_stratification(pf, profiles, strat_cfg, ct_cfg, file_label: str
             dTdz_full = fp
             dTdz_se_full = info.get("se")
             dtdz_se_void = info.get("se_void", "")
+            dtdz_se_basis = ""
             dtdz_order = _fp07_sort(sort)
             dtdz_comment = _fp07_note(info["probes"], sort, scale)
             source = "fp07 (" + ", ".join(name for name, _ in info["probes"]) + ")"
@@ -2237,9 +2395,12 @@ def _inject_slow_stratification(pf, profiles, strat_cfg, ct_cfg, file_label: str
     if void_text:
         _warn_se_void(file_label, void_text)
         out["se_void"] = void_text
-    for se_name, se_full, se_attrs, extra in (
-        ("N2_se", diag.get("N2_se_full"), _N2_SE_ATTRS, n2_extra),
-        ("dTdz_se", dTdz_se_full, _DTDZ_SE_ATTRS, dtdz_extra),
+    if n2_se_basis or dtdz_se_basis:
+        out["se_basis"] = n2_se_basis or dtdz_se_basis
+        _log_se_basis(file_label, out["se_basis"])
+    for se_name, se_full, se_attrs, extra, basis in (
+        ("N2_se", diag.get("N2_se_full"), _N2_SE_ATTRS, n2_extra, n2_se_basis),
+        ("dTdz_se", dTdz_se_full, _DTDZ_SE_ATTRS, dtdz_extra, dtdz_se_basis),
     ):
         if se_full is not None:
             pf.channels[se_name] = se_full
@@ -2249,6 +2410,8 @@ def _inject_slow_stratification(pf, profiles, strat_cfg, ct_cfg, file_label: str
                 "name": se_name,
                 "stratification": prov,
                 **extra,
+                # Not beside se_void: a void error rests on nothing.
+                **({"se_basis": basis} if basis and "se_void" not in extra else {}),
             }
     pf.channels["N2"] = N2_full
     pf.channel_info["N2"] = {
@@ -2306,7 +2469,10 @@ def _window_stratification_for_profile(
     *resolution* is ``stratification.sort_resolution``. *diag*, when a dict,
     also receives ``"N2_se"`` and ``"dTdz_se"``, the standard errors of the two
     returned arrays, ``"N2_se_void"`` / ``"dTdz_se_void"`` (why one is NaN
-    throughout, "" when it stands), and ``"sort_resolution"``.
+    throughout, "" when it stands), ``"N2_se_basis"`` / ``"dTdz_se_basis"``
+    (what an error rests on when the reference is an interpolated hotel series
+    whose real samples the profile file marks, else ""), and
+    ``"sort_resolution"``.
 
     Returns ``(N2, dTdz, sal_note)`` evaluated on the *win_t* grid, or ``None``
     when the profile cannot be read or lacks t_slow/P/T. *sal_source* selects the
@@ -2335,7 +2501,7 @@ def _window_stratification_for_profile(
     import numpy as np
     import xarray as xr
 
-    from odas_tpw.processing.mixing import kappa_summary, sorted_stratification
+    from odas_tpw.processing.mixing import SALINITY_BASIS, kappa_summary, sorted_stratification
 
     try:
         prof = xr.open_dataset(prof_path, decode_times=False)
@@ -2363,6 +2529,10 @@ def _window_stratification_for_profile(
         lon = float(prof["lon"].values) if "lon" in prof else np.nan
         lat = 0.0 if not np.isfinite(lat) else lat
         lon = 0.0 if not np.isfinite(lon) else lon
+        # Real samples of a merged (hotel) temperature / conductivity, from the
+        # per-profile file (None for the instrument's own channels).
+        t_mask = _profile_measured_mask(prof, T_name, len(P))
+        s_mask = None
         hv = _hotel_salinity_var(sal_source)
         # Resolve a requested hotel channel up front. It must be on the
         # profile's slow grid (same length as P/t_slow) or
@@ -2438,6 +2608,9 @@ def _window_stratification_for_profile(
         elif S_hotel is not None:
             S = S_hotel
             sal_note = hotel_note
+            s_mask = _profile_measured_mask(prof, hv, len(P))
+            if s_mask is not None:
+                s_mask &= np.isfinite(raw)  # a refilled sample is not real
         else:
             # Conductivity fallback — gate the DERIVED salinity, not the
             # channel's mere presence: SP_from_C returns NaN samplewise on
@@ -2455,6 +2628,9 @@ def _window_stratification_for_profile(
                 n_finite_sp = int(np.isfinite(SP).sum())
                 if n_finite_sp >= 2:
                     S = SP
+                    s_mask = _salinity_measured(
+                        t_mask, _profile_measured_mask(prof, C_name, len(P)), None, False, True
+                    )
                     sal_note = f"practical salinity from {C_name}/{T_name}/P (TEOS-10)"
                     if hotel_reason is not None:
                         sal_note += f" ({hotel_reason})"
@@ -2492,7 +2668,8 @@ def _window_stratification_for_profile(
             except Exception as exc:
                 fp07_series = f"reading the FP07 channels raised {exc!r}"
     strat = sorted_stratification(
-        win_t, half_w, t_slow, P, T, S=S, lat=lat, lon=lon, sort=sort, resolution=resolution
+        win_t, half_w, t_slow, P, T, S=S, lat=lat, lon=lon, sort=sort, resolution=resolution,
+        T_measured=t_mask, S_measured=s_mask,
     )
     dTdz = strat.dTdz
     scale = f"{scale_name} window"
@@ -2501,6 +2678,13 @@ def _window_stratification_for_profile(
         diag["dTdz_se"] = strat.dTdz_se
         diag["N2_se_void"] = strat.N2_se_note
         diag["dTdz_se_void"] = strat.dTdz_se_note
+        diag["N2_se_basis"] = "" if strat.N2_se_note else strat.se_basis
+        diag["dTdz_se_basis"] = (
+            ""
+            if strat.dTdz_se_note or strat.se_basis.startswith(SALINITY_BASIS)
+            else strat.se_basis
+        )
+        diag["se_short"] = strat.se_short
         diag["sort_resolution"] = resolution
         diag["dTdz_comment"] = _ct_dtdz_note(T_name, sort, scale)
         diag["stratification"] = f"sort={sort}; dTdz_source=ct ({T_name})"
@@ -2536,6 +2720,7 @@ def _window_stratification_for_profile(
             if diag is not None:
                 diag["dTdz_se"] = info.get("se")
                 diag["dTdz_se_void"] = info.get("se_void", "")
+                diag["dTdz_se_basis"] = ""  # the FP07's own errors
                 diag["dTdz_order"] = _fp07_sort(sort)
                 diag["dTdz_comment"] = _fp07_note(info["probes"], sort, scale)
                 diag["stratification"] = (
@@ -2723,6 +2908,10 @@ def _window_se_specs(diag: dict, sort: str) -> dict:
         ("dTdz_se", _DTDZ_SE_ATTRS, dtdz_extra),
     ):
         if diag.get(name) is not None:
+            basis = diag.get(f"{name}_basis", "")
+            # Not beside se_void: a void error rests on nothing.
+            if basis and "se_void" not in extra:
+                extra = {**extra, "se_basis": basis}
             out[name] = (diag[name], {**attrs, **prov, **extra})
     return out
 
@@ -2788,6 +2977,15 @@ def _window_strat_notice(
             _warn_se_void(label, void_text)
             if isinstance(notices, _StratNotices):
                 notices.se_void_logged = True
+    basis = diag.get("N2_se_basis") or diag.get("dTdz_se_basis") or ""
+    if basis:
+        rec["se_basis"] = basis
+    if diag.get("se_short", (0, 0))[1]:
+        rec["se_short"] = tuple(diag["se_short"])
+    if basis and not getattr(notices, "se_basis_logged", False):
+        _log_se_basis(label, basis)
+        if isinstance(notices, _StratNotices):
+            notices.se_basis_logged = True
     kappa = diag.get("kappa")
     if kappa is not None:
         msg = kappa_warning(kappa, label, diag.get("dTdz_order", sort))
@@ -4179,6 +4377,13 @@ def process_file(
                         profiles,
                     )
                     pf.channels[C_name] = C_aligned
+                    # A merged conductivity's real samples moved with it:
+                    # ct_align shifts by whole samples.
+                    marks = getattr(pf, "hotel_measured", None)
+                    if isinstance(marks, dict) and marks.get(C_name) is not None:
+                        marks[C_name] = _shift_mask(
+                            marks[C_name], round(_lag * pf.fs_slow)
+                        )
                 except Exception as exc:
                     logger.warning("CT align failed for %s: %s", p_path.name, exc)
 
@@ -4415,6 +4620,9 @@ def process_file(
     strat_notices = _StratNotices()
     strat_notices.se_void_logged = bool(
         (result.get("stratification", {}).get("profile") or {}).get("se_void")
+    )
+    strat_notices.se_basis_logged = bool(
+        (result.get("stratification", {}).get("profile") or {}).get("se_basis")
     )
     result.setdefault("stratification", {})["windows"] = strat_notices
     ct_T_name = ct_cfg.get("T_name", "JAC_T")
@@ -5927,13 +6135,28 @@ def _stratification_notices(outcomes: dict[str, dict], sort: str = _DEFAULT_SORT
     kappa_files: dict[str, float] = {}
     fallback_files: dict[str, str] = {}
     void_files: dict[str, str] = {}
+    basis_files: dict[str, str] = {}
+    short_n = short_of = 0  # diss/chi windows of a hotel reference without an error, of
     dropped: dict[str, set[str]] = {}
     for name, out in sorted(outcomes.items()):
         prof = out.get("profile") or {}
         recs = [prof, *(out.get("windows") or [])]
         voids = [r["se_void"] for r in recs if r.get("se_void")]
-        if voids:
+        bases = [r["se_basis"] for r in recs if r.get("se_basis")]
+        # Void as a file only when nothing in it has an error from the real
+        # samples; a file with both says so on its basis line.
+        if voids and not bases:
             void_files[name] = voids[0]
+        if bases:
+            n_void = sum(1 for r in recs if r.get("se_void") and not r.get("se_basis"))
+            basis_files[name] = bases[0] + (
+                f"; {n_void} of its {len(recs)} product(s) have none ({voids[0]})"
+                if n_void
+                else ""
+            )
+        for r in out.get("windows") or []:
+            short_n += r.get("se_short", (0, 0))[0]
+            short_of += r.get("se_short", (0, 0))[1]
         lows = [r["kappa"]["worst"] if isinstance(r.get("kappa"), dict) else r["kappa"]
                 for r in recs if r.get("kappa") is not None]
         if lows:
@@ -5977,11 +6200,31 @@ def _stratification_notices(outcomes: dict[str, dict], sort: str = _DEFAULT_SORT
         why = next(iter(void_files.values()))
         lines.append(
             f"Stratification: no standard errors in {len(void_files)} file(s), whose "
-            "stratification input has no measurable sample-to-sample noise (a hotel "
-            "channel interpolated onto the instrument's grid, a low-passed or a "
-            f"coarsely quantized one; e.g. {why}). With stratification.significance > 0 "
+            "stratification input has no measurable sample-to-sample noise (an "
+            "interpolated channel whose real samples are not marked, a low-passed or "
+            "a coarsely quantized one) or is a hotel channel with too few real samples "
+            f"to propagate one from (e.g. {why}). With stratification.significance > 0 "
             "the coefficients that need them are NaN there. Files: "
             + ", ".join(sorted(void_files))
+        )
+    if basis_files:
+        why = next(iter(basis_files.values()))
+        lines.append(
+            f"Stratification: in {len(basis_files)} file(s) the reference is a hotel "
+            "channel interpolated onto the instrument's grid, and N2_se/dTdz_se are "
+            "propagated from its real samples (se_basis): errors of the real samples' "
+            "own line, too small where they do not resolve the structure (staircases) "
+            f"and not errors against a larger-scale background (e.g. {why})."
+        )
+    if short_n:
+        from odas_tpw.processing.mixing import SE_MIN_REAL_SAMPLES
+
+        lines.append(
+            f"Stratification: {short_n} of {short_of} diss/chi windows of a hotel "
+            f"reference hold fewer than {SE_MIN_REAL_SAMPLES} of its real samples and "
+            "have no standard error, so no K_T, Gamma or K_rho with "
+            "stratification.significance > 0 (a 4-s window needs a reference at 0.5 Hz "
+            "or faster)."
         )
     for ch in sorted(dropped):
         lines.append(

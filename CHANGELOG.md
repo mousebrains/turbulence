@@ -48,17 +48,180 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   data. The stratification functions now return NaN standard errors for such
   an input (temperature: both; a per-sample salinity: `N2_se`), which fail the
   significance gate; the products carry the reason in `se_void`, each file
-  logs one WARNING, and perturb's run summary lists the files. This is what a
-  glider configuration meets: `ct.T_name: sci_water_temp` is a hotel CTD
-  record interpolated onto the MicroRider's 64 Hz grid, so with the default
-  `significance: 3` its `K_T`, `Gamma` and `K_rho` are NaN until
-  `significance: 0` is set (the ungated coefficients of earlier products) or,
-  for `K_T`, `dTdz_source: fp07`. On 465 VMP-250 casts the test refuses the
+  logs one WARNING, and perturb's run summary lists the files. A perturb
+  hotel channel (`ct.T_name: sci_water_temp` on a glider, a CTD record
+  interpolated onto the MicroRider's 64 Hz grid) is such a series, and gets
+  its errors from its real samples instead (next entry); what is still void
+  is an interpolated series whose real samples nobody marked (`rsi-tpw
+  pipeline` under `sort_resolution: sample`, a low-passed or held channel, a
+  direct call without `T_measured`), for which `significance: 0` gives the
+  ungated coefficients of earlier products. On 465 VMP-250 casts the test refuses the
   JAC_T in none, a slow FP07 channel in 8 of 930 and a fast one averaged to
   64 Hz in 24 of 930, and every interpolated, pchip, held or 0.25-Nyquist
   low-passed copy of the JAC_T in 29 of 29 files. It does not catch a
   low-pass at 0.5 Nyquist or above (0.25 for ideal white noise), nor red
   noise.
+- **Standard errors for a hotel (interpolated) stratification reference, from
+  its real samples (`se_basis`; issue #284).** perturb's hotel merge now
+  records which samples of a merged channel stand for a real source sample
+  (`pf.hotel_measured[<output name>]`, a boolean array on the channel's axis:
+  the target sample nearest each finite source sample inside the file, or,
+  where the merge blanked that one at a gap edge or the start of coverage,
+  the finite target on its other side; `interpolate_hotel(..., measured={})`
+  returns the same by source name), and the per-profile NetCDF carries it as
+  the variable's `hotel_measured_index` attribute (profile-local indices), so
+  the diss and chi stages, which read that file, have it too.
+  `sorted_stratification` and `profile_stratification_full` take `T_measured`
+  / `S_measured`. A mask is provenance: a series that has one takes the
+  real-sample path whatever `sample_independence` says of it (stored as
+  float32, a salinity derived from a merged conductivity and temperature
+  passes that statistic on rounding noise, and its chi-window `N2_se` was then
+  a sensor's, several times too small, while the profile product's was void).
+  perturb passes a mask only for merged channels, so a real sensor's result
+  is what it was.
+  The errors are propagated from the real samples through the interpolation
+  and the estimator: a window's slope is a linear combination of its 64 Hz
+  samples, each a linear interpolation of the two real samples around it, so
+  `dTdz_se = s_T * sqrt(sum w_j^2)` over the real samples that set the
+  interpolant in the window (those inside and the nearest on each side), and
+  `N2_se = g * s_b * sqrt(sum w_j^2) / dz` for the two half-means; between
+  two real samples a depth D apart that is `sqrt(2) * s_T / D`. `s_T` is the
+  larger of the MAD-based second-difference scatter of the cast's real samples
+  (sensor noise plus structure at their spacing) and the rms residual of the
+  line through the real samples setting the window. `N2_se` and `dTdz_se`
+  then carry `se_basis` (the count of real samples, the median per window,
+  the scatter, the windows without an error) and no `se_void`, the file logs
+  one INFO line instead of the WARNING, and the run summary says which files.
+  So a glider product keeps `K_T`, `Gamma` and `K_rho` at the default
+  `significance: 3` wherever its CTD resolves the gradient. No new
+  configuration key.
+  - **Salinity.** A salinity derived from a merged conductivity uses that
+    channel's real samples, a hotel salinity channel its own (samples perturb
+    refilled are not real). `ct.align: true` (the default) shifts a merged
+    conductivity by whole samples and its marks move with it, so they no
+    longer coincide with the temperature's: `N2_se` is then the larger of the
+    propagation from the temperature's real samples and from the salinity's
+    (z sd 0.88-1.04 on synthetic casts with the two 0, 11 and 32 samples
+    apart, n = 2,440 windows each). A real temperature sensor beside an
+    interpolated salinity (`salinity: hotel` with a JAC_T) keeps its own
+    `dTdz_se` and gets `N2_se` from the salinity's real samples (its
+    `se_basis` starts "interpolated salinity"); that counts the temperature's
+    noise at one sample in 64 as if it were all, so it is slightly large. A
+    refused salinity with no marks leaves `N2_se` void while `dTdz_se` stands.
+  - **A window needs two real samples inside it**
+    (`mixing.SE_MIN_REAL_SAMPLES`; four then set its values); with fewer its
+    errors are NaN, which fails the gate. `se_basis`, the INFO line and a
+    run-summary notice count such windows. A 4-s chi or diss window keeps its
+    errors on a 1 Hz CTD (four inside; a single dropped sample does not void
+    it) and on a 0.5 Hz CTD (two or three inside); on a 0.2 Hz CTD it holds
+    none or one and has no `N2_se`/`dTdz_se`, so no `K_T`, `Gamma` or `K_rho`
+    at `significance > 0` (the profile product's 2-dbar windows have them
+    where the vehicle is slower than 0.2 dbar/s; `significance: 0` keeps the
+    ungated values).
+  - **In the profile product a sample has an error only where the windows its
+    value is interpolated between both have one**, so a window without an
+    error does not borrow its neighbor's.
+  - **A file is void only when every cast is.** One void cast (a real sensor
+    refused by `sample_independence`, or a hotel cast with too few real
+    samples) used to make its note the file's `se_void`, drop `se_basis` and
+    fire the WARNING while the other casts carried finite errors. The casts
+    are now pooled (`mixing.pool_se_basis`): in how many the errors were
+    propagated, the range of the scatter, the windows without an error summed,
+    and how many casts have none and why. Binned and combo products pool their
+    profiles' `se_basis` / `se_void` the same way instead of taking the first
+    profile's text and counts.
+  - **The temperature sort of a hotel reference is now noise-resolved too,
+    in real samples, which changes its `N2` and `dTdz`.** With no 64 Hz noise
+    to measure, the sort ordered the interpolated samples as they were, and
+    the real samples' noise, carried by the interpolant, was ordered into a
+    gradient. The key is now the real samples' temperature averaged over
+    `m = ceil((2 sigma / (|trend| dz))^(2/3))` (made odd) of them, with sigma
+    their scatter and dz their spacing in depth, carried to the 64 Hz grid by
+    linear interpolation in sample number; a window with fewer than two such
+    lengths keeps the measured order, as for a real sensor. The measured
+    values are placed in that order (sorting the real samples and
+    re-interpolating would change the values between them, which no other
+    sort here does). The error follows the order actually used: each
+    sample's weight is that of the position it was put in. The order's own
+    dependence on the noise is not propagated; the Monte Carlo shows it need
+    not be. `sort_resolution: sample` and the other sorts order as before.
+  - **Other interpolations.** The weights assume a linear interpolation in
+    sample number whatever `hotel.interpolation` is. For `pchip` (the
+    default) and `cubic` the true weights have a norm 0.96x and 0.90x of
+    these (brute force, one 4-s window each) with z sd 0.93-1.01 in a review
+    Monte Carlo; `quadratic` and `slinear` are treated the same; the held
+    kinds (`nearest`, `previous`, `next`, `zero`) are treated as linear too
+    and are untested.
+  - Monte Carlo (2-dbar windows, 0.1 and 0.3 m/s, real samples at 0.2, 0.5
+    and 1 Hz with 0.5, 1 and 5 mK of white noise, pchip and linear to 64 Hz,
+    3e-4 to 3e-2 K/m; 180 configurations per case; z = error / reported error
+    against the unsorted noise-free estimate, standard deviation 1 and mean 0
+    when honest), temperature sort, by the number of real samples INSIDE a
+    window: pooled z sd, and its range over the configurations with 300 or
+    more such windows:
+
+    | case | inside | windows | `dTdz` z sd | `N2` z sd |
+    |---|---|---|---|---|
+    | linear | 1 (refused) | 34,509 | 1.22 (1.01-1.42) | 1.32 (1.11-1.53) |
+    | linear | 2 | 62,559 | 0.90 (0.78-1.01) | 0.88 (0.78-0.97) |
+    | linear | 3 | 34,523 | 0.93 (0.84-1.01) | 0.92 (0.83-1.00) |
+    | linear | 4 | 64,178 | 0.93 (0.84-1.01) | 0.92 (0.83-1.02) |
+    | linear | 5 or more | 202,315 | 0.95 (0.88-1.09) | 0.94 (0.86-1.09) |
+    | smooth 1.5 mK at 2, 4.5, 10 m | 2 | 62,559 | 1.25 (0.89-1.56) | 1.31 (0.91-1.65) |
+    | same | 3 | 34,523 | 0.93 (0.78-1.03) | 0.97 (0.84-1.13) |
+    | same | 4 | 64,178 | 0.94 (0.74-1.15) | 0.99 (0.80-1.22) |
+    | same | 5 or more | 202,315 | 0.94 (0.61-1.21) | 0.98 (0.64-1.38) |
+    | staircase (3-m steps) | 2 | 62,480 | 2.35 (0.78-6.48) | 1.58 (0.77-2.47) |
+    | same | 3 | 34,206 | 1.58 (0.87-3.27) | 1.42 (0.87-2.69) |
+    | same | 4 | 65,238 | 1.88 (0.88-6.29) | 1.57 (0.86-4.75) |
+    | same | 5 or more | 201,565 | 1.21 (0.75-4.88) | 1.06 (0.73-3.61) |
+    | linear, salinity noise 2e-3 | 2 | 62,340 | 0.91 (0.81-1.06) | 0.92 (0.80-1.15) |
+    | same | 3 | 35,003 | 0.93 (0.87-1.00) | 0.91 (0.85-0.96) |
+    | same | 4 | 62,668 | 0.93 (0.82-1.01) | 0.92 (0.85-1.00) |
+    | same | 5 or more | 203,386 | 0.95 (0.85-1.03) | 0.95 (0.84-1.07) |
+
+    The minimum of two rests on the linear rows and on a review Monte Carlo
+    that grouped the same way (1 mK, pchip, 2-9k windows a group: 3 inside
+    0.58-0.99, 2 inside 0.51-1.01, 1 inside 1.72-1.77). The errors are NOT conservative for
+    structure the real samples do not resolve. With two inside, the smooth
+    2-m structure is such structure (samples 1.5 m apart): above 1.3 in 14
+    (`dTdz`) and 20 (`N2`) of 30 configurations. The staircase is too small
+    at every count, above 1.3 in 52 and 48 of 240 groups: the MAD keeps
+    sheets out of the scatter, so under-sampled steps are not in the error.
+    Mean z stays within 0.08 on the linear profiles at every count.
+  - Sort against no sort (same grid, windows with four or more inside, 150
+    configurations of 2,000 windows): on linear profiles z sd is 0.86-1.02
+    for both, mean z -0.08 to +0.06 sorted and -0.04 to +0.06 unsorted, and
+    the fraction of windows 3 errors from zero is within -0.01 to +0.04
+    (`dTdz`) and 0 to +0.05 (`N2`) of the unsorted one in every
+    configuration. Under the plain sample sort the mean z reached -1.5 and up
+    to 0.96 of windows passed where 0.49 do unsorted (-1.76 and 0.98 in the
+    review's runs on the same grid). With smooth structure the sorted mean z
+    leaves +-0.3 in 8 of 150 configurations (all at 3e-3 K/m and 0.1 m/s,
+    where a 1.5 mK, 2-m wave inverts the gradient; read as the sort removing
+    real inversions against an unsorted truth, not verified separately). With
+    a salinity gradient the sorted `dTdz` sits up to +0.32 errors from the
+    unsorted truth: the sort fits CT at the window's median SA, the unsorted
+    estimate CT at each sample's, 6e-5 K/m apart on the noise-free field (as
+    for a real sensor).
+  - On two files of a 72-day glider deployment (a run on files outside this
+    repository; 1,849 chi windows of 4 s, CTD at 1.0 Hz, four real samples
+    inside every window, none voided), with the deployment's `ct.align:
+    false`: both errors finite in every window, scatter 1.3-1.4 mK, median
+    `|dTdz|/dTdz_se` 5.3 and 5.5, median `N2/N2_se` 2.0 and 1.9; against
+    `significance: 0`, `K_T` is kept in 71% and 75% of windows, `Gamma` in
+    42% and 39%, `K_rho` in 41% and 38% (all three were NaN throughout
+    before). Against the plain sample sort, `dTdz` changed in 58 of the 1,849
+    windows, toward zero in all of them, as it must by construction (a key
+    averaged over more samples sorts less); median 0.965 of the old
+    value, 5th percentile 0.43; all between 1e-3 and 2.6e-2 K/m. `N2` changed
+    in 50, smaller in 74% of them: nothing forces its direction. The median
+    ratio is 1.000 in every decade of gradient. With `ct.align: true` (the
+    default) the merged conductivity is shifted 11 and 12 samples on these
+    files, the errors stay finite in every window, median `N2/N2_se` is 2.4
+    and 2.3, and `Gamma` is kept in 48% and 44%, `K_rho` in 47% and 43%
+    (`N2` itself moves with the shift: median 0.94-0.99 of the unaligned
+    value by decade above 1e-6 s^-2).
 - **The chi spectral-QC gate on `K_T` and `Gamma` is now visible in the perturb
   products (issue #284, H2 and M29).** By default (`chi.spectral_qc: true`,
   `chi.mixing_use_qc_fallback: false`) a chi window in which no probe has `fom`
