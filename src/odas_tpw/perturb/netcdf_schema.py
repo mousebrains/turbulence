@@ -467,21 +467,49 @@ CHI_SCHEMA: dict[str, dict] = {
             "out its more energetic windows (docs/mixing_efficiency.md)."
         ),
     },
+    # K_rho over K_T's own windows, for a like-for-like comparison of the two
+    # diffusivities (2026-12).
+    "K_rho_K_T": {
+        "nc_name": "K_rho_K_T",
+        "units": "m2 s-1",
+        "long_name": "K_rho over the windows that carry a K_T",
+        "comment": (
+            "Bin aggregate of K_rho over the windows contributing to K_T only. "
+            "Compare the bin's K_T with this, not with K_rho, which also "
+            "averages the windows chi's spectral QC withheld from K_T "
+            "(docs/mixing_efficiency.md)."
+        ),
+    },
     "mixing_flag": {
         "nc_name": "mixing_flag",
         "units": "1",
         "long_name": "why K_T, Gamma or K_rho is absent (OR over the bin's windows)",
         "comment": (
             "Bitfield: 1/2/4 no probe passed chi's spectral QC (fom band / "
-            "K_max_ratio / no single probe both), 8 chiMean missing, 16 |dT/dz| "
+            "the resolution criterion / no single probe both), 8 chiMean "
+            "missing, 16 |dT/dz| "
             "below floor, 32 N2 below floor, 64 no epsilon, 128 above a sanity "
-            "ceiling. A bit is set when ANY window in the bin has it."
+            "ceiling. A bit is set when ANY window in the bin has it. Bit 2's "
+            "criterion is the global attribute chi_spectral_qc_criterion "
+            "(var_resolved or k_max_ratio; mixed if the inputs differ). Absent "
+            "with chi_spectral_qc = true: k_max_ratio, a product from before "
+            "2026-12. Absent with chi_spectral_qc = false: the QC was off, no "
+            "criterion was applied and bits 1, 2, 4 are never set."
         ),
     },
     "chiQCFallbackReason": {
         "nc_name": "chiQCFallbackReason",
         "units": "1",
         "long_name": "why no probe passed chi's soft spectral QC (OR over the bin's windows)",
+        "comment": (
+            "Bit 1: fom band; bit 2: the resolution criterion applied (global "
+            "attribute chi_spectral_qc_criterion: var_resolved or k_max_ratio; "
+            "mixed if the inputs differ, and flag_meanings then names no one "
+            "criterion); bit 4: no single probe passed both. Without the "
+            "criterion attribute: k_max_ratio if chi_spectral_qc is true (a "
+            "product from before 2026-12); if it is false the QC was off, no "
+            "criterion was applied and this is 0 throughout."
+        ),
     },
     "n_samples": {
         "nc_name": "n_samples",

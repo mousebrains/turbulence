@@ -634,6 +634,114 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   "Record framing".
 
 ### Changed
+- **Method 1 chi is gated on the resolved-variance fraction, not on
+  `K_max_ratio` (`chi.spectral_qc_criterion`, `chi.var_resolved_min`,
+  `chi.k_max_ratio_min`). This changes default products: more windows carry a
+  `K_T` and `Gamma`, at higher epsilon.** The soft spectral QC that chooses
+  the probes of `chiMean` / `chi_final`, and so the windows that get a `K_T`
+  and `Gamma`, asked for `fom` in [1/1.15, 1.15] and `K_max_ratio >= 0.5`,
+  both fixed in code. The resolution half is now configuration, in perturb's
+  `chi:` block and, for `rsi-tpw pipeline`, in `[chi]`, as
+  `--chi-qc-criterion` / `--var-resolved-min` / `--k-max-ratio-min`, or as
+  `run_pipeline(chi_qc_criterion=, chi_var_resolved_min=,
+  chi_k_max_ratio_min=)`:
+  - `spectral_qc_criterion: auto` (default) picks by the method the chi
+    product itself records (`chi_method`): **Method 1 (kB from the shear
+    epsilon): `var_resolved >= var_resolved_min` (0.5)**, the wavenumber-only
+    fraction of the model gradient variance inside the band. **Method 2
+    (fitted kB): `K_max_ratio >= k_max_ratio_min` (0.5), as before**; Method 2
+    products are unchanged apart from the added variables and attributes. A
+    chi file that records no method keeps `K_max_ratio`, with a warning and a
+    note on `chiMean`. `var_resolved` or `k_max_ratio` forces one criterion.
+  - **To reproduce a Method 1 product made before this change: `chi:
+    spectral_qc_criterion: k_max_ratio`** (rsi-tpw: `--chi-qc-criterion
+    k_max_ratio`). On `tests/data/SN479_0006.p` that setting against the
+    previous main, through perturb and through `rsi-tpw pipeline`: 13 product
+    files, 315 variables in common, none differing in value (the files
+    gain variables and attributes, so they are not byte-identical); the default
+    Method 2 run the same (315 of 315). In perturb that setting, and Method 2
+    at its defaults, leave the config part of the chi stage signature as it
+    was; the Method 1 default does not.
+  - Why: `K_max_ratio >= 0.5` is a band holding 77% of the model variance, a
+    stricter demand than the resolved-fraction criteria in the literature
+    (0.5-0.6), and under Method 1 it was a ceiling on epsilon near 3e-8 W/kg
+    at 1 m/s. In a Monte Carlo of the package's own estimators Method 1 is
+    unbiased (1.00-1.01) down to a resolved fraction of 0.1 when the FP07
+    response model is right, so the stricter gate bought no accuracy. Method
+    2 keeps `K_max_ratio` because its failure is a fitted kB that is too low,
+    which has a large `var_resolved` by construction
+    (`docs/chi_mathematics.md`, "What the resolution criterion selects").
+  - Measured effect, Method 1, VMP (ARCTERX 2025 Interior, SN142 and SN194,
+    349 files of 13 recordings, 49,145 stored chi windows, the gates
+    re-applied to the stored per-probe values; numbers and 16-84% intervals
+    from the gate study of 2026-12-03, `results/real_vmp_m1_KT_Gamma.csv`, a
+    bootstrap over the 13 recordings, 60 resamples): windows with a `K_T`
+    33,559 -> 41,720 (45,948 at `var_resolved_min: 0.3`); median `K_T` x2.10
+    (1.91-2.33; x3.20, 2.63-4.08 at 0.3) and mean x5.77 (4.72-6.83; x14.77,
+    11.80-18.50 at 0.3), because the
+    added windows are the energetic ones, not because any window's value
+    changed; the highest half-decade of epsilon with at least half its
+    windows eligible moves from 3.2e-8 to 1e-7 W/kg (1e-6 at 0.3). On
+    `tests/data/SN479_0006.p` (99 chi windows): 30 -> 54 with a `K_T` (84 at
+    0.3), 24 gained between 1e-8 and 3e-7 W/kg, none lost, `K_rho` identical.
+    **The epsilon ceiling moves; it does not disappear**
+    (`docs/mixing_efficiency.md`).
+  - **On a slow platform the default also withholds the quietest Method 1
+    windows.** The band's low edge (the lowest usable bin) caps
+    `var_resolved` from above, below 0.5 when kB is small: near epsilon 1e-11
+    W/kg at 0.3 m/s, near 1e-12 at 1 m/s (noise-free Kraichnan spectra: 0.3
+    m/s, `fft_length` 512, epsilon 3e-12: chi/truth 1.047, `K_max/kB` 2.56,
+    `var_resolved` 0.351). On `tests/data/MR_SL685_climb.p` (glider, ~0.5
+    m/s, 74 chi windows) 6 windows lose their QC pass, none before: the six
+    lowest epsilon (4.7e-13 to 1.3e-12 W/kg), `K_max/kB` 1.98-2.55,
+    `var_resolved` 0.38-0.50. On the whole osu685 deployment (Method 1
+    recomputed with the sh1-excluded epsilon; the study's
+    `glider_redo/GLIDER_REDO.md`, sections 3 and 4.5) `var_resolved >= 0.5`
+    keeps 98.6% of the 1e-12 decade. Method 1 chi is unbiased in those cells
+    in the matched Monte Carlo (0.97-1.07), so the windows are withheld for a
+    geometric reason. `var_resolved_min: 0.3` or `spectral_qc_criterion:
+    k_max_ratio` keeps them (`docs/chi_mathematics.md`, "The low-wavenumber
+    cap on `var_resolved`"). Not measured: another glider, or a glider
+    deployment processed end to end with the new default.
+  - What no gate does: an FP07 time constant wrong by 20% biases Method 1
+    chi by +20 to +31% (tau x0.8) or -15 to -20% (tau x1.2), from the
+    best-resolved windows to the worst.
+  - New per-probe variable **`var_resolved_sensor`** on every chi product:
+    the same fraction with the FP07 `|H|^2` in the band integral, which is 1 /
+    the variance correction the estimate applied. Reported, never gated (it
+    never reached 0.7 in 98,290 VMP and 1.74 million glider probe-windows).
+    `rsi-tpw pipeline`'s `L4_chi_*.nc` now also carries `var_resolved`, which
+    it lacked. `ChiEpsilonResult` / `ChiFitResult` gain a last field,
+    `var_resolved_sensor`.
+  - New variable **`K_rho_K_T`**: `K_rho` over the windows that carry a
+    `K_T`, the like-for-like partner of a binned `K_T`.
+  - New global attributes `chi_spectral_qc_criterion` and
+    `chi_spectral_qc_var_resolved_min`; only the limit that applied is
+    written (`..._var_resolved_min` or `..._K_max_ratio_min`). Binned, combo
+    and L6 products merge them as the other gate attributes (`mixed` where
+    inputs differ); a product without `chi_spectral_qc_criterion` was gated
+    on `K_max_ratio` and merges as such. Bit 2 of `chiQCFallbackReason` and
+    `mixing_flag` keeps its value and now means "no probe reached the minimum
+    of the criterion applied"; the flag meanings, comments and the run
+    summary's notice name it. Where a binned or combo product's inputs were
+    gated differently (criterion or `chi_spectral_qc` `mixed`) bit 2's
+    `flag_meanings` name is the neutral `no_probe_with_resolution_criterion`,
+    not the first input's.
+  - `rsi-tpw pipeline`'s L6 merges the gate attributes with perturb's rule
+    (two criteria: `chi_spectral_qc_criterion = mixed`, each limit as applied
+    where it applied). An L5 file with chi and none of the attributes was
+    written before 2026-12, when the pipeline always applied fom in
+    [1/1.15, 1.15] with `K_max_ratio >= 0.5`, and merges as that; an L6 of
+    such files alone gains no attribute.
+  - With `chi.spectral_qc: false` no criterion is recorded:
+    `chiQCFallbackReason` has `criterion = "none"` and neutral
+    `flag_meanings`, and its comment, `chiQCFallback`'s and `mixing_flag`'s
+    say the QC was not applied.
+  - perturb's chi-stage log: the soft-QC fallback WARNING is now perturb's
+    own, one per profile, with the criterion and limit its `mk_chi_mean`
+    applied, the count the product holds and the name `chiQCFallback`. The
+    L4 code's warning about its own `chi_final` (which no perturb or `rsi-tpw
+    chi` product contains) is no longer logged on those paths.
 - **Every epsilon changes: high-pass correction of the shear spectra, the
   e/e_10 model of Lueck et al. (2024) eq. 19 with no margin on the method
   switch, and the log bias of the inertial-subrange fit removed (issue #284

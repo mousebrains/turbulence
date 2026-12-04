@@ -282,7 +282,12 @@ water, and `K_rho` does. This is a property of the default chi QC, not of the
 ocean, and every statistic of `K_T` or `Gamma` inherits it.
 
 **The mechanism.** `chi.spectral_qc` (default `true`) lets a probe into
-`chiMean` only with `fom` in `[1/1.15, 1.15]` and `K_max_ratio = K_max/kB >= 0.5`.
+`chiMean` only with `fom` in `[1/1.15, 1.15]` and enough of its spectrum
+resolved: `var_resolved >= 0.5` under Method 1 since 2026-12
+(`chi.spectral_qc_criterion`), `K_max_ratio = K_max/kB >= 0.5` before that and
+under `spectral_qc_criterion: k_max_ratio`. The mechanism is the same for
+both; it is described and measured here for `K_max_ratio`, and what the new
+default changes is in [the next subsection](#the-ceiling-under-var_resolved).
 A window in which no probe passes keeps its `chiMean` but is marked
 `chiQCFallback = 1`, and with `chi.mixing_use_qc_fallback: false` (default) it
 gets no `K_T` and no `Gamma`. Under Method 1 (default) `kB` comes from the
@@ -291,7 +296,8 @@ capped by the band the FP07 resolves (56-93 cpm at ~1 m/s in the products
 below). So `K_max/kB < 0.5` once `kB` exceeds ~160-180 cpm: the gate is a step
 function of **epsilon**. `K_rho = 0.2 epsilon / N^2` has no such gate.
 
-**Measured** on two default products (per-profile chi files; windows with a
+**Measured** on two products made with the `K_max_ratio >= 0.5` criterion, the
+default when they were made (per-profile chi files; windows with a
 finite `chiMean` and epsilon; one `.p` file each, so the sizes are examples and
 the mechanism is general):
 
@@ -309,9 +315,61 @@ the mechanism is general):
 | median `Gamma`, retained / excluded windows | 0.102 / 0.144 | 0.024 / 0.138 |
 | mean `K_rho`, all its windows / `K_T`'s windows | 1.85e-2 / 8.6e-5 | 4.1e-5 / 7.5e-6 |
 
-In round numbers there is **no `K_T` above ~3e-8 W/kg at ~1 m/s**. The ceiling
+In round numbers, under `K_max_ratio >= 0.5` there is **no `K_T` above ~3e-8
+W/kg at ~1 m/s**. The ceiling
 moves with `K_max`, so with speed and with each bead's noise-limited band; it
-is not the same on a glider as on a VMP, and it has not been measured there.
+is not the same on a glider as on a VMP. On the one glider deployment studied
+(osu685, Method 1 recomputed with the sh1-excluded epsilon) it is not a ceiling
+in true epsilon at all: `K_max_ratio >= 0.5` keeps at least half the windows
+up to the 1e-6 to 3.2e-6 W/kg bin and `var_resolved >= 0.5` up to 3.2e-6 to
+1e-5, where the few windows (256 and 58) are probably single-probe shear events
+(the study's `glider_redo/GLIDER_REDO.md`, section 5).
+
+#### The ceiling under `var_resolved`
+
+Since 2026-12 a Method 1 product is gated on `var_resolved >= 0.5`, the
+fraction of the model gradient variance inside the band, instead of
+`K_max_ratio >= 0.5`, which corresponds to a fraction of 0.77. **The epsilon
+ceiling moves up; it does not disappear.** On the stored Method 1 windows of
+ARCTERX 2025 Interior (VMP SN142 and SN194, 349 files of 13 recordings, 49,145
+chi windows; the gates re-applied to the stored per-probe values). The numbers
+are those of the gate study of 2026-12-03 (`gate_study_20261203`, kept outside this repository): its
+`results/real_vmp_m1_KT_Gamma.csv` and `results/real_summary.md`, with 16-84%
+intervals from its bootstrap over the 13 recordings (60 resamples; 13 is few,
+so the intervals are indicative):
+
+| gate | windows with a `K_T` (of 49,145) | highest half-decade of epsilon with >= 50% eligible [W/kg] | median `K_T` (ratio to first row) | mean `K_T` (ratio) |
+|---|---|---|---|---|
+| `K_max_ratio >= 0.5` | 33,559 (68%) | 3.2e-8 | 3.4e-6 (1) | (1) |
+| `var_resolved >= 0.5` (default) | 41,720 (85%) | 1e-7 | 7.1e-6 (2.10, 1.91-2.33) | (5.77, 4.72-6.83) |
+| `var_resolved >= 0.3` | 45,948 (93%) | 1e-6 | 1.1e-5 (3.20, 2.63-4.08) | (14.77, 11.80-18.50) |
+
+The medians and means rise because the windows added are the energetic ones
+that were missing, not because any window's `K_T` changed. The mean is carried
+by a few windows with a weak gradient: with `|dT/dz|` at least 1e-2 K/m its
+ratios are 2.6 and 5.1 (the study's `REPORT.md`). `Gamma`'s median barely
+moves (0.117, 0.126, 0.126; ratio 1.08, 1.06-1.09, at the default).
+On one cast of this repository's test file (`tests/data/SN479_0006.p`, 99 chi
+windows) the windows carrying a `K_T` rise from 30 to 54 (84 at 0.3), the 24
+gained lie at epsilon 1e-8 to 3e-7 W/kg, none is lost, and the largest epsilon
+carrying a `K_T` moves from 3.2e-8 to 3.0e-7 W/kg.
+
+Everything under "What it implies" below still holds, at the higher ceiling:
+at the default 15% of that campaign's windows still have no `K_T`, most of
+them the most energetic ones. `K_rho_K_T` (`K_rho` over `K_T`'s
+windows) is the like-for-like partner of a binned `K_T`.
+
+**A low-epsilon edge on slow platforms.** `var_resolved` also has an upper cap
+set by the band's LOW edge (the lowest usable bin), which falls below 0.5 when
+`kB` is small: near 1e-11 W/kg at 0.3 m/s, near 1e-12 at 1 m/s. So on a glider
+the default withholds some of the quietest windows from `K_T` and `Gamma`,
+which `K_max_ratio >= 0.5` kept: 6 of 74 windows of this repository's glider
+fixture, exactly its six lowest epsilon (4.7e-13 to 1.3e-12 W/kg); 1.4% of the
+1e-12 decade of the whole osu685 deployment under Method 1 (the study's
+`glider_redo/GLIDER_REDO.md`, section 3). Method 1 chi is unbiased in those
+cells in the matched Monte Carlo (0.97-1.07). `chi.var_resolved_min: 0.3` or
+`chi.spectral_qc_criterion: k_max_ratio` keeps them; numbers and mechanism in
+[chi_mathematics.md](chi_mathematics.md#the-low-wavenumber-cap-on-var_resolved).
 
 **What it implies.**
 
@@ -339,16 +397,21 @@ altitude-binned products and their combos; there is no time-binned chi product
 yet, see the end of this section):
 
 - `mixing_flag`, per window: a bitfield saying why `K_T`, `Gamma` or `K_rho` is
-  absent (bit 2 = no probe reached the `K_max_ratio` minimum; 0 = all three
-  present). In a binned product a bit is set when any window in the bin has it.
+  absent (bit 2 = no probe reached the minimum of the resolution criterion
+  applied, `var_resolved` or `K_max_ratio`; 0 = all three present). In a binned product a bit is set when any window in the bin has it.
   `chiQCFallbackReason` carries the chi QC part alone.
 - `K_T_n`, `Gamma_n`, `K_rho_n` and `n_samples`, per bin, whatever
   `binning.diagnostics` is: the windows contributing to each coefficient, and
   the chi windows in the bin.
 - `epsilon_paired_K_T`: `epsilon_paired` over `K_T`'s windows only, to set
-  beside `epsilon_paired`.
+  beside `epsilon_paired`; `K_rho_K_T`: `K_rho` over the same windows, to set
+  beside `K_T`.
 - Global attributes `chi_spectral_qc`, `chi_spectral_qc_fom_limit`,
-  `chi_spectral_qc_K_max_ratio_min`, `chi_mixing_use_qc_fallback`. In a binned
+  `chi_spectral_qc_criterion`, the limit that applied
+  (`chi_spectral_qc_var_resolved_min` or `chi_spectral_qc_K_max_ratio_min`;
+  an input gated on the other criterion has no value to state for it) and
+  `chi_mixing_use_qc_fallback`. A product without `chi_spectral_qc_criterion`
+  was gated on `K_max_ratio`. In a binned
   or combo product each is the inputs' common value, or `"mixed"` when they
   disagree. An input that does not carry an attribute disagrees with one that
   does (a file from before the attributes existed does not say how it was
@@ -356,7 +419,7 @@ yet, see the end of this section):
   `chi_spectral_qc = "false"`, no `chi_mixing_use_qc_fallback` without a `K_T`
   or `Gamma`.
 - The run summary carries a `notice:` line when more than 10% of a run's
-  windows lost their `K_T` to the `K_max_ratio` limit. Under Method 1 it gives
+  windows lost their `K_T` to the resolution limit, which it names. Under Method 1 it gives
   the largest epsilon still carrying a `Gamma`; under Method 2
   (`chi.use_epsilon: false`) `kB` is fitted to the temperature spectrum, the
   limit selects on that fitted `kB` rather than on the shear epsilon, and the

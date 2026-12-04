@@ -52,6 +52,10 @@ class ChiEpsilonResult(NamedTuple):
     # Spread of log10(observed/model) across the fom band [dex]: the SHAPE
     # diagnostic fom cannot be (see _shape_mad, issue #191). NaN wherever fom is.
     mad_shape: float = np.nan
+    # Fraction of the true gradient variance the SENSOR-attenuated, band-limited
+    # measurement contains: 1 / (the total correction the estimate applied).
+    # Reported, never gated (see _sensor_resolved_fraction).
+    var_resolved_sensor: float = np.nan
 
 
 class ChiFitResult(NamedTuple):
@@ -66,6 +70,7 @@ class ChiFitResult(NamedTuple):
     K_max_ratio: float
     var_resolved: float = np.nan  # Batchelor V_f; see ChiEpsilonResult.
     mad_shape: float = np.nan  # shape statistic [dex]; see ChiEpsilonResult.
+    var_resolved_sensor: float = np.nan  # 1 / total correction; see ChiEpsilonResult.
 
 
 # ---------------------------------------------------------------------------
@@ -198,6 +203,50 @@ def _batchelor_resolved_fraction(
         return np.nan
     V_resolved = np.trapezoid(spec_fine[mask], K_fine[mask])
     return float(np.clip(V_resolved / V_total, 0.0, 1.0))
+
+
+def _sensor_resolved_fraction(correction: float, chi: float | None = None) -> float:
+    """Sensor-weighted resolved fraction ``V_s`` from the correction an estimate applied.
+
+    :func:`_variance_correction` returns ``V_total / V_resolved`` with
+    ``V_resolved = integral_{K_min}^{K_max} B(k) |H(k)|^2 dk`` (the model
+    spectrum ``B`` after FP07 attenuation, inside the band) and
+    ``V_total = integral_0^inf B(k) dk``. Its reciprocal,
+
+        ``V_s = integral_band B |H|^2 dk / integral_0^inf B dk``,
+
+    is therefore the fraction of the true temperature-gradient variance that the
+    sensor-attenuated, band-limited measurement contains, and ``1 / V_s`` is the
+    whole factor by which the estimate multiplied the measured variance. With a
+    flat response (``|H|^2 = 1``) it equals :func:`_batchelor_resolved_fraction`
+    (``V_k``, the product's ``var_resolved``); otherwise ``V_s <= V_k`` and
+    ``V_k / V_s`` is the FP07 part of the correction.
+
+    Stored as ``var_resolved_sensor``. It is REPORTED, not gated: on the
+    instruments studied it never reached 0.7 (medians 0.27 on a VMP, 0.52-0.56
+    on a glider), and a time-constant error biases
+    chi by about the same factor at every ``V_s`` (docs/chi_mathematics.md,
+    "What the resolution criterion selects").
+
+    NaN where the correction was not integrable (the estimate then applied none)
+    or is not a positive finite number, and, when the estimate's *chi* is
+    passed, wherever that is not finite: a window with no chi has no fraction
+    of a chi to describe. (``var_resolved`` is NOT blanked there: it is the
+    band's property at the estimate's kB, and stays what it was before
+    ``var_resolved_sensor`` existed.)
+
+    Under the clipped iterative fit the number is the correction of the band
+    the returned chi came from: the final band's, or, where the final band
+    holds fewer than three bins or no positive variance and chi is carried
+    from the last refinement, that refinement's. ``var_resolved`` is always
+    the final band's there, so the two can describe different bands in such a
+    window (clipped reproduces earlier products; signed has one band).
+    """
+    if chi is not None and not np.isfinite(chi):
+        return np.nan
+    if not (np.isfinite(correction) and correction > 0):
+        return np.nan
+    return float(1.0 / correction)
 
 
 def _shape_mad(spec_obs: np.ndarray, spec_model: np.ndarray, min_points: int = 3) -> float:
@@ -813,6 +862,7 @@ def _chi_from_epsilon(
             warnings.warn(_SIGNED_NONPOSITIVE, stacklevel=2)
             return ChiEpsilonResult(np.nan, kB, K_max, np.zeros_like(K), np.nan, np.nan)
         chi = amp.chi
+        correction = amp.correction
     else:
         correction = _variance_correction(kB, K_max, speed, tau0, _h2, grad_func, K_min=K_min)
         chi_var = np.trapezoid(np.maximum(s - nv, 0.0), K_band)
@@ -840,8 +890,11 @@ def _chi_from_epsilon(
     # correction/integral use — feeds the eq (18) chiLnSigma truncation (U4-F1).
     var_resolved_val = _batchelor_resolved_fraction(kB, K_max, grad_func, K_min=K_min)
 
+    # The sensor-weighted fraction: the reciprocal of the correction applied
+    # just above, over the same band. Reported beside var_resolved, not gated.
     return ChiEpsilonResult(
-        chi, kB, K_max, spec_batch, fom, K_max_ratio_val, var_resolved_val, mad_shape
+        chi, kB, K_max, spec_batch, fom, K_max_ratio_val, var_resolved_val, mad_shape,
+        _sensor_resolved_fraction(correction, chi),
     )
 
 
@@ -1025,6 +1078,7 @@ def _mle_fit_kB(
         K_band = K[band]
         K_fit_low = float(K_band[0])
         K_max_fit = float(K_band[-1])
+        correction = amp.correction
         if amp.chi > 0:
             chi = amp.chi
         else:
@@ -1085,6 +1139,7 @@ def _mle_fit_kB(
         K_max_ratio_val,
         var_resolved_val,
         mad_shape,
+        _sensor_resolved_fraction(correction, chi),
     )
 
 
@@ -1252,6 +1307,8 @@ def _iterative_fit(
     # window is below the detection limit and chi must be NaN, NOT the
     # 1e-14 sentinel that chi_obs falls back to for model shaping.
     band_has_signal = False
+    # Clipped path: the variance correction behind the current chi_obs.
+    correction_loop = np.nan
 
     for iteration in range(3):
         # MLE fit for kB (core search only — no variance correction)
@@ -1312,11 +1369,14 @@ def _iterative_fit(
         if chi_band > 0 and np.isfinite(correction):
             chi_obs = chi_band * correction
             band_has_signal = True
+            correction_loop = correction
         elif chi_band > 0:
             chi_obs = chi_band
             band_has_signal = True
+            correction_loop = np.nan
         else:
             chi_obs = 1e-14
+            correction_loop = np.nan
 
     # Recompute chi_obs once from the *final* kB_best so the returned kB,
     # epsilon, chi and spec_batch are mutually consistent. On the convergence
@@ -1324,6 +1384,10 @@ def _iterative_fit(
     # kB_best, leaving chi tied to the prior iteration's kB (audit finding:
     # k_l_new and the variance correction both depend on kB).
     var_resolved_val = np.nan
+    # The correction behind the chi that is returned (NaN if it applied none).
+    # Signed: the final amplitude's. Clipped: the final band's where it gives
+    # the chi, else that of the last refinement, whose chi_obs is then kept.
+    correction_final = np.nan if signed else correction_loop
     if np.isfinite(kB_best) and kB_best >= 1:
         k_star = 0.04 * kB_best * np.sqrt(kappa_T / nu)
         k_l_final = max(k_first, 3 * k_star)
@@ -1337,6 +1401,7 @@ def _iterative_fit(
             amp = _amplitude(kB_best, k_l_final)
             if amp.hi >= 0:
                 k_u = float(K[amp.hi])
+                correction_final = amp.correction
                 # Signed: the first BIN at or above k_l, where the amplitude's
                 # integral and its correction start (_signed_amplitude's lo),
                 # so chi, the correction and V_f share one band.
@@ -1366,9 +1431,11 @@ def _iterative_fit(
             if chi_band > 0 and np.isfinite(correction):
                 chi_obs = chi_band * correction
                 band_has_signal = True
+                correction_final = correction
             elif chi_band > 0:
                 chi_obs = chi_band
                 band_has_signal = True
+                correction_final = np.nan
 
     # Final values
     if np.isfinite(kB_best):
@@ -1416,7 +1483,8 @@ def _iterative_fit(
     K_max_ratio_val = k_u / kB_best if np.isfinite(kB_best) and kB_best > 0 else np.nan
 
     return ChiFitResult(
-        kB_best, chi, epsilon, k_u, spec_batch, fom, K_max_ratio_val, var_resolved_val, mad_shape
+        kB_best, chi, epsilon, k_u, spec_batch, fom, K_max_ratio_val, var_resolved_val, mad_shape,
+        _sensor_resolved_fraction(correction_final, chi),
     )
 
 

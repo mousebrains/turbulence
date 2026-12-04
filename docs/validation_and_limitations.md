@@ -401,8 +401,42 @@ remains:
   Tables by decade, the method and what was not measured (no glider
   deployment actually processed with Method 1, no other campaign) are in
   [chi_mathematics.md](chi_mathematics.md#what-the-k_max_ratio-floor-selects).
-  A deployment with more low-chi water at high epsilon would lose more. The
-  gate and its 0.5 are unchanged in this release.
+  A deployment with more low-chi water at high epsilon would lose more. All
+  of this paragraph is the `K_max_ratio >= 0.5` criterion, which was every
+  product's gate when it was measured and is now Method 2's default and
+  Method 1's `chi.spectral_qc_criterion: k_max_ratio`; the Method 1 default
+  changed afterwards (next item).
+- **Since 2026-12 the Method 1 gate is `var_resolved >= 0.5`, not
+  `K_max_ratio >= 0.5`** (`chi.spectral_qc_criterion`; `k_max_ratio`
+  reproduces the earlier products' values exactly, and Method 2's are
+  unchanged; the files gain variables and attributes either way).
+  The epsilon ceiling on `K_T` and `Gamma` moves from about 3e-8 to about
+  1e-7 W/kg at ~1 m/s; it does not go away. On 49,145 stored Method 1 windows
+  of one VMP campaign the windows with a `K_T` go from 33,559 to 41,720 and
+  the median `K_T` rises 2.10x (1.91-2.33, 16-84% of the bootstrap over the
+  13 recordings in the gate study of 2026-12-03 (`gate_study_20261203`, kept outside this repository), `results/real_vmp_m1_KT_Gamma.csv`)
+  because energetic windows are added. What the gate cannot do: a time
+  constant wrong by 20% biases Method 1 chi by +20 to +31% (tau x0.8) or -15
+  to -20% (tau x1.2) from the best-resolved windows to the worst, gated or not
+  ([chi_mathematics.md](chi_mathematics.md#what-the-resolution-criterion-selects)).
+- **On a slow platform the Method 1 default also withholds the quietest
+  windows.** `var_resolved` has an upper cap set by the band's low edge, below
+  0.5 when `kB` is small (near 1e-11 W/kg at 0.3 m/s, near 1e-12 at 1 m/s). On
+  this repository's glider fixture (`tests/data/MR_SL685_climb.p`, ~0.5 m/s,
+  74 windows) 6 windows lose their QC pass under the default and none under
+  `K_max_ratio >= 0.5`: the six lowest epsilon, 4.7e-13 to 1.3e-12 W/kg, with
+  `K_max/kB` 1.98-2.55 and `var_resolved` 0.38-0.50. On the whole osu685
+  deployment, Method 1 recomputed with the sh1-excluded epsilon, the study
+  measured `var_resolved >= 0.5` keeping 98.6% of the 1e-12 decade (median
+  `var_resolved` 0.63 there) and >= 96% of every half-decade up to 1e-6, with
+  a coverage of clean windows of 0.805 against Method 2's 0.961, most of that
+  difference being missing shear epsilon (`glider_redo/GLIDER_REDO.md`,
+  sections 3, 4.5, 5). Method 1 chi is unbiased in the capped cells in the
+  matched Monte Carlo (0.97-1.07). `chi.var_resolved_min: 0.3` or
+  `chi.spectral_qc_criterion: k_max_ratio` keeps those windows
+  ([chi_mathematics.md](chi_mathematics.md#the-low-wavenumber-cap-on-var_resolved)).
+  Not measured: any other glider, and a glider deployment actually processed
+  end to end with the new default.
 - **Censoring.** Only detected windows are reported, and detection favors
   windows whose noise came out high. A mean over detected windows is 1.00-1.02
   where 85% or more are detected, 1.05-1.2 near 50%, 1.2-1.6 at 15-30%. The
@@ -430,12 +464,19 @@ remains:
 
 perturb's default chi QC (`chi.spectral_qc: true`, with
 `chi.mixing_use_qc_fallback: false`) gives a window a `K_T` and a `Gamma` only
-if at least one probe has `K_max/kB >= 0.5`. Under Method 1 `kB` is set by the
-shear epsilon and `K_max` by the FP07 band, so this is an upper limit on
-epsilon: no `K_T` above about 3e-8 W/kg at ~1 m/s. `K_rho` is not gated.
-Measured on two default products: ARCTERX-2025 Interior SN142, 39% of 896
+if at least one probe has enough of its spectrum resolved: under Method 1,
+`var_resolved >= 0.5` since 2026-12 and `K_max/kB >= 0.5` before
+(`chi.spectral_qc_criterion: k_max_ratio`). Under Method 1 `kB` is set by the
+shear epsilon and `K_max` by the FP07 band, so either is an upper limit on
+epsilon: at ~1 m/s, at least half the windows are eligible up to about 1e-7
+W/kg under the default, and there was no `K_T` above about 3e-8 W/kg under
+`K_max/kB >= 0.5`. `K_rho` is not gated.
+Measured under the `k_max_ratio` criterion, on two products that were default
+ones when made: ARCTERX-2025 Interior SN142, 39% of 896
 windows excluded, their median epsilon 45x that of the retained windows;
-SUNRISE 2022 SN194, 25% of 1340, 11x (one `.p` file each).
+SUNRISE 2022 SN194, 25% of 1340, 11x (one `.p` file each). Under the present default, on the 49,145 Method 1
+windows of that campaign, 15% have no `K_T` (it was 32%), still mostly the
+most energetic.
 
 Any `Gamma` or `K_T` statistic from a default product is therefore conditional
 on low epsilon: its mean omits the windows that carry most of the flux, its

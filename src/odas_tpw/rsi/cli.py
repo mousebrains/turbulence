@@ -234,6 +234,9 @@ def _extract_cli_overrides(args: argparse.Namespace, section: str) -> dict[str, 
             "f_AA": "f_AA",
             "fp07_model": "fp07_model",
             "spectrum_model": "spectrum_model",
+            "chi_qc_criterion": "spectral_qc_criterion",
+            "var_resolved_min": "var_resolved_min",
+            "k_max_ratio_min": "k_max_ratio_min",
             "speed": "speed",
             "speed_method": "speed_method",
             "aoa": "aoa_deg",
@@ -624,6 +627,11 @@ def _cmd_chi(args: argparse.Namespace) -> None:
     files = _resolve_files(args.files, {".p", ".nc"})
 
     merged = _merge_for_section(args, "chi")
+    # The soft-QC gate keys belong to `rsi-tpw pipeline`'s chi_final: this
+    # command writes per-probe chi and applies no gate.
+    from odas_tpw.rsi.config import CHI_PIPELINE_ONLY_KEYS
+
+    merged = {k: v for k, v in merged.items() if k not in CHI_PIPELINE_ONLY_KEYS}
     _exit_on_bad_speed_selection(merged)
     try:
         merged, hash_params = _chi_response_params(
@@ -788,6 +796,17 @@ def _cmd_pipeline(args: argparse.Namespace) -> None:
     except ValueError as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(2)
+    try:
+        from odas_tpw.chi.l4_chi import validate_qc_criterion, validate_qc_minimum
+
+        if chi_merged.get("spectral_qc_criterion") is not None:
+            validate_qc_criterion(chi_merged["spectral_qc_criterion"], "spectral_qc_criterion")
+        for key in ("var_resolved_min", "k_max_ratio_min"):
+            if chi_merged.get(key) is not None:
+                validate_qc_minimum(chi_merged[key], key)
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(2)
     if chi_merged.get("fp07_response"):
         print(
             "Error: rsi-tpw pipeline does not apply fp07_response (it computes chi on "
@@ -886,6 +905,12 @@ def _cmd_pipeline(args: argparse.Namespace) -> None:
         "sort_resolution": strat_merged.get("sort_resolution"),
         "significance": strat_merged.get("significance"),
         "chi_noise_subtraction": chi_merged.get("noise_subtraction"),
+        # The soft spectral QC of chi_final / K_T / Gamma ([chi]
+        # spectral_qc_criterion, var_resolved_min, k_max_ratio_min).
+        # k_max_ratio reproduces the gate from before 2026-12.
+        "chi_qc_criterion": chi_merged.get("spectral_qc_criterion"),
+        "chi_var_resolved_min": chi_merged.get("var_resolved_min"),
+        "chi_k_max_ratio_min": chi_merged.get("k_max_ratio_min"),
     }
     # Remove None values (run_pipeline's own defaults apply: W_min resolves
     # per file from the vehicle direction, speed_method falls to "pressure")
@@ -1696,6 +1721,32 @@ def _add_pipeline_parser(subparsers: argparse._SubParsersAction) -> None:
         metavar="K",
         help="K_T/Gamma need |dTdz| >= K x dTdz_se and Gamma/K_rho N2 >= K x "
         "N2_se (default: 3; 0 = no gate, as before 2026-12)",
+    )
+    p.add_argument(
+        "--chi-qc-criterion",
+        choices=["auto", "var_resolved", "k_max_ratio"],
+        default=None,
+        help="Resolution criterion of the soft spectral QC behind chi_final, K_T "
+        "and Gamma: 'var_resolved' = fraction of the model gradient variance in "
+        "band >= --var-resolved-min; 'k_max_ratio' = K_max/kB >= "
+        "--k-max-ratio-min (the only criterion before 2026-12); 'auto' (default) "
+        "= var_resolved for Method 1, k_max_ratio for Method 2",
+    )
+    p.add_argument(
+        "--var-resolved-min",
+        type=float,
+        default=None,
+        metavar="V",
+        help="Minimum var_resolved under the var_resolved criterion (default: 0.5; "
+        "0.3 is the looser option)",
+    )
+    p.add_argument(
+        "--k-max-ratio-min",
+        type=float,
+        default=None,
+        metavar="R",
+        help="Minimum K_max/kB under the k_max_ratio criterion (default: 0.5; 1.0 "
+        "is the stricter option for Method 2)",
     )
     p.set_defaults(func=_cmd_pipeline)
 

@@ -376,8 +376,14 @@ class TestFirstBinOneReproducesMain:
     def test_first_bin_1_is_main(self, name):
         l3, l4 = _synth_l3()
         # main bb459b7 predates chi.noise_subtraction too (issue #284): its
-        # estimator is "clipped".
-        got = _aggregates(_run(name, l3, l4, first_bin=1, noise_subtraction="clipped"))
+        # estimator is "clipped". It also predates the resolution criterion of
+        # chi_final's soft QC (2026-12): its gate is K_max_ratio >= 0.5.
+        got = _aggregates(
+            _run(
+                name, l3, l4, first_bin=1, noise_subtraction="clipped",
+                qc_criterion="k_max_ratio",
+            )
+        )
         for f, (n, s) in _MAIN_BB459B7[name].items():
             assert got[f][0] == n, f
             assert got[f][1] == pytest.approx(s, rel=1e-12, abs=1e-12), f

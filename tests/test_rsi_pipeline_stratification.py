@@ -52,7 +52,12 @@ def runs(tmp_path_factory):
     out = {}
     for label, kw in (
         ("default", {}),
-        ("legacy", {"sort_resolution": "sample", "significance": 0}),
+        # main also predates the resolution criterion of chi's soft QC
+        # (2026-12): its K_T is gated on K_max_ratio >= 0.5.
+        (
+            "legacy",
+            {"sort_resolution": "sample", "significance": 0, "chi_qc_criterion": "k_max_ratio"},
+        ),
         ("sample", {"sort_resolution": "sample"}),
     ):
         d = tmp_path_factory.mktemp(label)

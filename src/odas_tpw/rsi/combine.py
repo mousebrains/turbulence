@@ -19,6 +19,23 @@ def _depth_key(d: float) -> int:
     return round(float(d) / _DEPTH_ATOL)
 
 
+_GATE_ATTRS = (
+    "chi_spectral_qc",
+    "chi_spectral_qc_fom_limit",
+    "chi_spectral_qc_criterion",
+    "chi_spectral_qc_var_resolved_min",
+    "chi_spectral_qc_K_max_ratio_min",
+)
+
+#: The soft-QC gate of an L5 file that holds chi and states none: the one
+#: `rsi-tpw pipeline` applied, always, before the attributes existed (2026-12).
+LEGACY_L5_GATE = {
+    "chi_spectral_qc": "true",
+    "chi_spectral_qc_fom_limit": 1.15,
+    "chi_spectral_qc_criterion": "k_max_ratio",
+    "chi_spectral_qc_K_max_ratio_min": 0.5,
+}
+
 def combine_profiles(
     binned_datasets: list[xr.Dataset],
     profile_metadata: list[dict] | None = None,
@@ -120,6 +137,28 @@ def combine_profiles(
     )
     if noise_subtraction is not None:
         result.attrs["noise_subtraction"] = noise_subtraction
+    # The soft-QC gate behind chi, K_T and Gamma: ONE merge rule for both front
+    # ends (perturb.binning._merge_global_attrs), so an L6 of profiles gated on
+    # different criteria states criterion "mixed" and each limit as it was
+    # applied where it applied, exactly as a perturb combo does.
+    #
+    # An L5 file with chi and none of these attributes was written before
+    # 2026-12. `rsi-tpw pipeline` has no switch for the soft QC and its limits
+    # were fixed in code then, so such a file WAS gated, on fom in
+    # [1/1.15, 1.15] with K_max_ratio >= 0.5 (LEGACY_L5_GATE): beside newer
+    # files it merges as that statement. (perturb's rule for its own
+    # attribute-less inputs differs, and must: there the QC can be off.) An L6
+    # of such files alone gains no attribute, and reads the same way.
+    from odas_tpw.perturb.binning import _merge_global_attrs
+
+    gates = [
+        {k: ds.attrs[k] for k in _GATE_ATTRS if k in ds.attrs}
+        for ds in binned_datasets
+        if "chi" in ds.data_vars
+    ]
+    if any(gates):
+        merged = _merge_global_attrs([g or dict(LEGACY_L5_GATE) for g in gates])
+        result.attrs.update({k: merged[k] for k in _GATE_ATTRS if k in merged})
 
     # Attach metadata
     if profile_metadata:

@@ -500,7 +500,7 @@ python -m pytest tests/test_p_file.py::test_header  # single test
   VMP-6000 at 0.67 m/s vs 8 ms·(U/1 m/s)^−½ on Slocum MicroRiders). They absorb
   q and the fitting method, are all faster than `lueck`, and are not the
   per-bead pair tau in the calibration sheet.
-- **K_max_ratio**: K_max/K_95 (epsilon) or K_max/kB (chi). At 0.5 the band holds 77% of the model variance (Nasmyth and Kraichnan alike); half at 0.30, so "most variance is extrapolated" is true only below ~0.30. perturb's default `chi.spectral_qc` keeps a probe only at K_max_ratio >= 0.5, which under Method 1 is an upper limit on EPSILON (~3e-8 W/kg at 1 m/s): K_T and Gamma exist only below it, K_rho is not gated (`mixing_flag`, `K_T_n`/`K_rho_n`; docs/mixing_efficiency.md).
+- **K_max_ratio**: K_max/K_95 (epsilon) or K_max/kB (chi). At 0.5 the band holds 77% of the model variance (Nasmyth and Kraichnan alike); half at 0.30, so "most variance is extrapolated" is true only below ~0.30. The soft chi QC (`chi.spectral_qc`) keeps a probe only with enough of its spectrum resolved, by `chi.spectral_qc_criterion` (`auto`, from the product's own `chi_method`): **Method 1 `var_resolved >= 0.5`** (`var_resolved_min`; 0.3 the looser option), **Method 2 `K_max_ratio >= 0.5`** (`k_max_ratio_min`; 1.0 the stricter). Under Method 1 either is an upper limit on EPSILON (K_max_ratio 0.5: ~3e-8 W/kg at 1 m/s; var_resolved 0.5: ~1e-7): K_T and Gamma exist only below it, K_rho is not gated (`mixing_flag`, `K_T_n`/`K_rho_n`, `K_rho_K_T`; docs/mixing_efficiency.md). `spectral_qc_criterion: k_max_ratio` is every product before 2026-12 (values identical; files gain variables/attributes), and is left out of the hash; a product without `chi_spectral_qc_criterion` was gated on K_max_ratio. Method 2 is NOT gated on var_resolved: a too-low fitted kB has a large var_resolved by construction. `var_resolved_sensor` (= 1/the variance correction, |H|^2 in the band) is REPORTED, never gated: a 20% tau error biases Method 1 chi +20..+31% / -15..-20% from the best-resolved windows to the worst, and it never reached 0.7 on the VMP/glider sets studied (docs/chi_mathematics.md, "What the resolution criterion selects"). **On a slow platform `var_resolved >= 0.5` also withholds the QUIETEST Method 1 windows**: the band's low edge (bin `first_bin`) caps var_resolved from above, below 0.5 near epsilon 1e-11 W/kg at 0.3 m/s (1e-12 at 1 m/s); `tests/data/MR_SL685_climb.p` loses its six lowest-epsilon windows of 74 (K_max/kB ~2, var_resolved 0.38-0.50), osu685 as a whole 1.4% of its 1e-12 decade. chi is unbiased there; `var_resolved_min: 0.3` or `k_max_ratio` keeps them.
 - **chi noise subtraction (`chi.noise_subtraction`, #284)**: `signed` (default) subtracts the noise model
   with its sign over a band the MODEL sets (`chi.chi._signed_amplitude`: from bin `first_bin` to the last bin
   where the model signal is >= 1/4 of the noise, the edge chosen from a matched-filter amplitude), so chi is
@@ -511,9 +511,11 @@ python -m pytest tests/test_p_file.py::test_header  # single test
   means over DETECTED windows stay censored (1.05-1.2 at 50% detected) and Method-2 kB still reads high
   near the floor (and low where kB reaches K_AA: Method-2 chi 0.74-0.93 on a VMP at epsilon 1e-8, where
   clipped was closer). Under Method 1 `fom` is now 1 by construction. **K_max is the model band's edge, so
-  the `K_max_ratio >= 0.5` gate on K_T/Gamma is now a cut on chi at a given epsilon**: under Method 1 it
+  a resolution gate on K_T/Gamma is a cut on chi at a given epsilon** (`var_resolved` is over the same
+  band). Measured under the `k_max_ratio` criterion (`K_max_ratio >= 0.5`: Method 1's gate until 2026-12,
+  now `chi.spectral_qc_criterion: k_max_ratio`; Method 2's default still): under Method 1 it
   drops low-chi windows at epsilon >~ 1e-8 (ARCTERX-2025 VMP: 93 -> 69% eligible at chi 1e-11..1e-10,
-  epsilon 1e-9..1e-8; total 69.4 -> 68.8%). The gate is unchanged. Binned/combo/L5/L6 products carry
+  epsilon 1e-9..1e-8; total 69.4 -> 68.8%). Not re-measured under the Method 1 default `var_resolved >= 0.5`. Binned/combo/L5/L6 products carry
   `noise_subtraction` merged over inputs (`mixed` if they differ; no attr = clipped).
 - **Inclinometers**: on a VMP, `Incl_Y` is capped at 90° with **+90° = pointing
   straight down** (so a falling VMP reads Incl_Y ≈ +90). On an MR, `Incl_Y` is

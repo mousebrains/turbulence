@@ -60,9 +60,10 @@ class L4ChiData:
     K_max_ratio: np.ndarray  # (N_GRADT, N_SPECTRA)
     var_resolved: np.ndarray  # (N_GRADT, N_SPECTRA) Batchelor V_f (#104 U4-F1)
     method: str  # "epsilon" or "fit"
-    # (N_SPECTRA,) bool — True where NO probe passed the fom band / K_max_ratio
-    # floor and ``chi_final`` is the soft-QC fallback geometric mean of failed
-    # probes. Never silently mixed with a passing window again (#180 F04).
+    # (N_SPECTRA,) bool — True where NO probe passed the fom band with the
+    # resolution criterion (``qc_criterion``) and ``chi_final`` is the soft-QC
+    # fallback geometric mean of failed probes. Never silently mixed with a
+    # passing window again (#180 F04).
     chi_qc_fallback: np.ndarray | None = None
     # (N_GRADT, N_SPECTRA) spread of log10(observed/model) across the fom band
     # [dex] -- the SHAPE diagnostic fom cannot be (chi._shape_mad, issue #191).
@@ -77,6 +78,19 @@ class L4ChiData:
     # a writer can record it. None only from a caller that built the dataclass
     # itself.
     noise_subtraction: str | None = None
+    # (N_GRADT, N_SPECTRA) sensor-weighted resolved fraction V_s = 1 / (the
+    # total correction the estimate applied): the fraction of the true gradient
+    # variance the FP07-attenuated, band-limited measurement contains
+    # (chi._sensor_resolved_fraction). Reported, never gated. None only from a
+    # caller that built the dataclass itself.
+    var_resolved_sensor: np.ndarray | None = None
+    # The resolution criterion chi_final's soft QC APPLIED ("var_resolved" or
+    # "k_max_ratio"; resolve_qc_criterion) and its limits, so a writer can
+    # record them. None only from a caller that built the dataclass itself.
+    qc_criterion: str | None = None
+    qc_fom_limit: float | None = None
+    qc_var_resolved_min: float | None = None
+    qc_k_max_ratio_min: float | None = None
 
     @property
     def n_spectra(self) -> int:
@@ -116,8 +130,18 @@ def _process_l4_chi(
     mask_bad_buffers: bool = True,
     first_bin: int = FIRST_BIN,
     noise_subtraction: str = NOISE_SUBTRACTION,
+    qc_criterion: str = "auto",
+    var_resolved_min: float | None = None,
+    k_max_ratio_min: float | None = None,
+    warn_fallback: bool = True,
 ) -> L4ChiData:
     """Shared L4 chi processing loop.
+
+    ``warn_fallback=False`` silences the WARNING that counts this object's own
+    ``chi_qc_fallback`` windows. A caller that writes the per-probe arrays only
+    and gates them itself under its own settings (``rsi.chi_io``: perturb's
+    ``chiMean`` in ``mk_chi_mean``) passes it, so its log never states a gate
+    or a count its product does not hold.
 
     Parameters
     ----------
@@ -126,7 +150,8 @@ def _process_l4_chi(
     chi_func : callable
         ``chi_func(j, ci, spec_obs, noise_K, K, W, nu, kappa_T, tau0, H2, _h2,
         f_AA_eff)`` returns ``(chi_val, eps_val, kB_val, K_max_val, fom_val,
-        K_max_ratio_val, var_resolved_val, mad_shape_val)`` or None to skip.
+        K_max_ratio_val, var_resolved_val, mad_shape_val,
+        var_resolved_sensor_val)`` or None to skip.
     method_name : str
         "epsilon" or "fit".
     f_AA : float
@@ -134,7 +159,20 @@ def _process_l4_chi(
     first_bin : int
         Lowest FFT bin chi uses (:data:`odas_tpw.chi.chi.FIRST_BIN`). It also
         limits the S/N running mean that weights a measured response factor.
+    qc_criterion, var_resolved_min, k_max_ratio_min
+        The resolution criterion of ``chi_final``'s soft QC and its limits
+        (:func:`resolve_qc_criterion`; None = the module defaults). The
+        per-probe arrays do not depend on them.
     """
+    criterion = resolve_qc_criterion(qc_criterion, method_name)
+    var_resolved_min = validate_qc_minimum(
+        _CHI_VAR_RESOLVED_MIN if var_resolved_min is None else var_resolved_min,
+        "var_resolved_min",
+    )
+    k_max_ratio_min = validate_qc_minimum(
+        _CHI_K_MAX_RATIO_MIN if k_max_ratio_min is None else k_max_ratio_min,
+        "k_max_ratio_min",
+    )
     n_spec = l3_chi.n_spectra
     n_gradt = l3_chi.n_gradt
     f_AA_eff = 0.9 * f_AA
@@ -149,6 +187,7 @@ def _process_l4_chi(
     K_max_ratio_out = np.full((n_gradt, n_spec), np.nan)
     var_resolved_out = np.full((n_gradt, n_spec), np.nan)
     mad_shape_out = np.full((n_gradt, n_spec), np.nan)
+    var_resolved_sensor_out = np.full((n_gradt, n_spec), np.nan)
 
     # A bead's slow response path (chi.fp07_slow), per probe: F -> |H_slow|^2,
     # independent of the window, so evaluated once.
@@ -200,6 +239,9 @@ def _process_l4_chi(
             )
             if result is None:
                 continue
+            # A chi_func from before var_resolved_sensor returns 8 values.
+            if len(result) == 8:
+                result = (*result, np.nan)
 
             (
                 chi_out[ci, j],
@@ -210,6 +252,7 @@ def _process_l4_chi(
                 K_max_ratio_out[ci, j],
                 var_resolved_out[ci, j],
                 mad_shape_out[ci, j],
+                var_resolved_sensor_out[ci, j],
             ) = result
 
     # U3-C3: drop Method-2 windows whose fitted kB reaches past the anti-alias
@@ -236,6 +279,7 @@ def _process_l4_chi(
         # Keep var_resolved consistent with the NaN'd chi (dropped window carries
         # no valid uncertainty input either).
         var_resolved_out[under_resolved] = np.nan
+        var_resolved_sensor_out[under_resolved] = np.nan
 
     # RDL bad-buffer dropouts (TN-051 s3.2) on a channel this thermistor
     # depends on. Short gaps were already repaired by interpolation upstream, so
@@ -260,20 +304,32 @@ def _process_l4_chi(
             chi_out[contaminated] = np.nan
             eps_out[contaminated] = np.nan
             var_resolved_out[contaminated] = np.nan
+            var_resolved_sensor_out[contaminated] = np.nan
 
-    chi_res = chi_final_and_fallback(chi_out, fom_out, K_max_ratio_out)
+    chi_res = chi_final_and_fallback(
+        chi_out,
+        fom_out,
+        K_max_ratio_out,
+        _CHI_FOM_LIMIT,
+        k_max_ratio_min,
+        var_resolved=var_resolved_out,
+        criterion=criterion,
+        var_resolved_min=var_resolved_min,
+    )
     chi_final = chi_res.chi_final
     n_fallback = int(chi_res.qc_fallback.sum())
-    if n_fallback:
+    if n_fallback and warn_fallback:
+        # This object's own chi_final. perturb forms chiMean from the per-probe
+        # arrays under its own chi.spectral_qc_* settings (mk_chi_mean).
         logger.warning(
             "%d chi window(s) kept by the soft-QC fallback: NO probe passed the "
-            "fom band [%.3g, %.3g] with K_max_ratio >= %.3g. They are reported "
+            "fom band [%.3g, %.3g] with %s. They are reported "
             "and flagged in chi_qc_fallback, and are excluded from K_T / Gamma "
             "by default (#180 F04)",
             n_fallback,
             1.0 / _CHI_FOM_LIMIT,
             _CHI_FOM_LIMIT,
-            _CHI_K_MAX_RATIO_MIN,
+            qc_limit_text(criterion, var_resolved_min, k_max_ratio_min),
         )
 
     return L4ChiData(
@@ -294,6 +350,11 @@ def _process_l4_chi(
         mad_shape=mad_shape_out,
         first_bin=int(first_bin),
         noise_subtraction=str(noise_subtraction),
+        var_resolved_sensor=var_resolved_sensor_out,
+        qc_criterion=criterion,
+        qc_fom_limit=float(_CHI_FOM_LIMIT),
+        qc_var_resolved_min=float(var_resolved_min),
+        qc_k_max_ratio_min=float(k_max_ratio_min),
     )
 
 
@@ -306,6 +367,10 @@ def process_l4_chi_epsilon(
     mask_bad_buffers: bool = True,
     first_bin: int = FIRST_BIN,
     noise_subtraction: str = NOISE_SUBTRACTION,
+    qc_criterion: str = "auto",
+    var_resolved_min: float | None = None,
+    k_max_ratio_min: float | None = None,
+    warn_fallback: bool = True,
 ) -> L4ChiData:
     """Compute chi from known epsilon (Method 1).
 
@@ -325,6 +390,13 @@ def process_l4_chi_epsilon(
     noise_subtraction : str
         ``"signed"`` (:data:`odas_tpw.chi.chi.NOISE_SUBTRACTION`, issue #284)
         or ``"clipped"``, which reproduces a product from before the change.
+    qc_criterion : str
+        Resolution criterion of ``chi_final``'s soft QC
+        (:data:`CHI_QC_CRITERIA`). ``"auto"`` is ``"var_resolved"`` here
+        (Method 1); ``"k_max_ratio"`` reproduces a ``chi_final`` from before
+        2026-12. The per-probe arrays do not depend on it.
+    var_resolved_min, k_max_ratio_min : float or None
+        The criterion's limit (None = 0.5 for either).
 
     Returns
     -------
@@ -379,10 +451,12 @@ def process_l4_chi_epsilon(
             er.K_max_ratio,
             er.var_resolved,
             er.mad_shape,
+            er.var_resolved_sensor,
         )
 
     return _process_l4_chi(
-        l3_chi, _chi_eps_func, "epsilon", f_AA, mask_bad_buffers, first_bin, noise_subtraction
+        l3_chi, _chi_eps_func, "epsilon", f_AA, mask_bad_buffers, first_bin, noise_subtraction,
+        qc_criterion, var_resolved_min, k_max_ratio_min, warn_fallback,
     )
 
 
@@ -395,6 +469,10 @@ def process_l4_chi_fit(
     mask_bad_buffers: bool = True,
     first_bin: int = FIRST_BIN,
     noise_subtraction: str = NOISE_SUBTRACTION,
+    qc_criterion: str = "auto",
+    var_resolved_min: float | None = None,
+    k_max_ratio_min: float | None = None,
+    warn_fallback: bool = True,
 ) -> L4ChiData:
     """Compute chi by spectral fitting (Method 2).
 
@@ -417,6 +495,13 @@ def process_l4_chi_fit(
         or ``"clipped"``, which reproduces a product from before the change.
         It sets the chi amplitude at each fitted kB; the chi that seeds the
         first kB fit is the clipped integral in both.
+    qc_criterion : str
+        Resolution criterion of ``chi_final``'s soft QC
+        (:data:`CHI_QC_CRITERIA`). ``"auto"`` is ``"k_max_ratio"`` here
+        (Method 2), as before 2026-12. The per-probe arrays do not depend on it.
+    var_resolved_min, k_max_ratio_min : float or None
+        The criterion's limit (None = 0.5 for either). ``k_max_ratio_min = 1``
+        is the stricter choice where the spectral peak can leave the band.
 
     Returns
     -------
@@ -520,17 +605,99 @@ def process_l4_chi_fit(
             result.K_max_ratio,
             result.var_resolved,
             result.mad_shape,
+            result.var_resolved_sensor,
         )
 
     return _process_l4_chi(
-        l3_chi, _chi_fit_func, "fit", f_AA, mask_bad_buffers, first_bin, noise_subtraction
+        l3_chi, _chi_fit_func, "fit", f_AA, mask_bad_buffers, first_bin, noise_subtraction,
+        qc_criterion, var_resolved_min, k_max_ratio_min, warn_fallback,
     )
 
 
 # Chi spectral-QC thresholds shared by chi_final and the mixing products, so the
 # reported chi and the chi that drives K_T/Gamma are filtered identically.
 _CHI_FOM_LIMIT = 1.15          # two-sided obs/model variance-ratio band [1/x, x]
-_CHI_K_MAX_RATIO_MIN = 0.5     # band holds 77% of the model variance here (half at 0.30)
+_CHI_K_MAX_RATIO_MIN = 0.5     # default K_max/kB minimum (the k_max_ratio criterion)
+_CHI_VAR_RESOLVED_MIN = 0.5    # default var_resolved minimum (the var_resolved criterion)
+
+# The RESOLUTION criterion of the soft spectral QC (the fom band applies under
+# every one). Which statistic says a probe's spectrum is resolved well enough:
+#
+# "var_resolved"  V_k = var_resolved >= var_resolved_min: at least that fraction
+#                 of the model gradient variance lies inside the band the
+#                 estimate integrated (chi._batchelor_resolved_fraction; no
+#                 sensor response).
+# "k_max_ratio"   K_max / kB >= k_max_ratio_min. The only criterion before
+#                 2026-12.
+# "auto"          "var_resolved" for Method 1, "k_max_ratio" for Method 2.
+#
+# Why the method decides (docs/chi_mathematics.md, "What the resolution
+# criterion selects"). Method 1 takes kB from the shear epsilon, and under the signed
+# noise subtraction K_max is an edge the MODEL sets, so K_max/kB >= 0.5 is an
+# upper limit on epsilon and a cut on chi at a given epsilon, while the
+# estimate itself is unbiased at every resolved fraction when the model
+# matches. Method 2 FITS kB: when the spectral peak leaves the band the fit
+# returns a kB that is too low and reports a var_resolved of 0.7-0.9 AT that
+# kB, and on a slow platform var_resolved at the fitted kB is capped by the
+# band's LOW edge, so a var_resolved limit would remove quiet water for a
+# geometric reason. Method 2 therefore keeps K_max/kB.
+CHI_QC_CRITERIA: tuple[str, ...] = ("auto", "var_resolved", "k_max_ratio")
+CHI_QC_CRITERION = "auto"
+# L4ChiData.method / the chi products' chi_method attribute.
+CHI_METHOD_EPSILON = "epsilon"  # Method 1: kB from the shear epsilon
+CHI_METHOD_FIT = "fit"  # Method 2: kB fitted to the temperature spectrum
+
+
+def validate_qc_criterion(value, where: str = "spectral_qc_criterion") -> str:
+    """Return *value* as one of :data:`CHI_QC_CRITERIA`, or raise ``ValueError``."""
+    if not isinstance(value, str) or value not in CHI_QC_CRITERIA:
+        raise ValueError(f"{where}: expected one of {list(CHI_QC_CRITERIA)}, got {value!r}")
+    return value
+
+
+def validate_qc_minimum(value, where: str) -> float:
+    """A soft-QC minimum (``var_resolved_min`` or ``k_max_ratio_min``) as a float.
+
+    A positive finite number. ``var_resolved_min`` (recognized by the end of
+    *where*) is a fraction and may not exceed 1, which no window could meet.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float, np.integer, np.floating)):
+        raise ValueError(f"{where}: expected a number, got {value!r}")
+    out = float(value)
+    if not (np.isfinite(out) and out > 0):
+        raise ValueError(f"{where}: must be a positive finite number, got {value!r}")
+    if where.endswith("var_resolved_min") and out > 1:
+        raise ValueError(
+            f"{where}: a fraction of the model variance, at most 1, got {value!r}"
+        )
+    return out
+
+
+def resolve_qc_criterion(criterion: str, method: str | None) -> str:
+    """The criterion APPLIED (``"var_resolved"`` or ``"k_max_ratio"``).
+
+    *method* is the product's own record of how kB was obtained
+    (``L4ChiData.method`` / the ``chi_method`` attribute): ``"epsilon"`` is
+    Method 1, ``"fit"`` Method 2. Under ``"auto"`` a product that does not say
+    keeps ``"k_max_ratio"``, the criterion every product had before 2026-12;
+    :func:`qc_method_known` tells a caller to say so.
+    """
+    criterion = validate_qc_criterion(criterion)
+    if criterion != "auto":
+        return criterion
+    return "var_resolved" if method == CHI_METHOD_EPSILON else "k_max_ratio"
+
+
+def qc_method_known(method: str | None) -> bool:
+    """Does *method* say whether chi is Method 1 or Method 2?"""
+    return method in (CHI_METHOD_EPSILON, CHI_METHOD_FIT)
+
+
+def qc_limit_text(criterion: str, var_resolved_min: float, k_max_ratio_min: float) -> str:
+    """``"var_resolved >= 0.5"`` / ``"K_max_ratio >= 0.5"`` for the applied criterion."""
+    if criterion == "var_resolved":
+        return f"var_resolved >= {float(var_resolved_min):.4g}"
+    return f"K_max_ratio >= {float(k_max_ratio_min):.4g}"
 
 # Method-2 (spectral-fit) applicability limit. The Batchelor wavenumber kB is
 # recovered from in-band spectrum only (K <= K_AA = f_AA_eff / speed); when the
@@ -547,6 +714,10 @@ def _compute_chi_final(
     k_max_ratio: np.ndarray | None = None,
     fom_limit: float = _CHI_FOM_LIMIT,
     k_max_ratio_min: float = _CHI_K_MAX_RATIO_MIN,
+    *,
+    var_resolved: np.ndarray | None = None,
+    criterion: str = "k_max_ratio",
+    var_resolved_min: float = _CHI_VAR_RESOLVED_MIN,
 ) -> np.ndarray:
     """Per-window geometric mean of chi over probes, with optional spectral QC.
 
@@ -555,7 +726,9 @@ def _compute_chi_final(
     average is restricted to probes inside the two-sided fom band
     ``[1/fom_limit, fom_limit]`` with ``k_max_ratio >= k_max_ratio_min`` — the
     same QC that gates the mixing products — falling back to all finite probes
-    for a window where none pass, so a window is never silently lost.
+    for a window where none pass, so a window is never silently lost.  With
+    ``criterion="var_resolved"`` the resolution test is instead
+    ``var_resolved >= var_resolved_min`` (see :func:`chi_final_and_fallback`).
 
     Without ``fom``/``k_max_ratio`` it is the plain finite-chi geometric mean
     (backward compatible).  ``L4ChiData.chi_final`` is what the **rsi** pipeline
@@ -563,12 +736,14 @@ def _compute_chi_final(
     consistently with the mixing products.  The **perturb** pipeline does NOT
     report ``chi_final``: it reports ``chiMean`` from
     :func:`odas_tpw.processing.chi_combine.mk_chi_mean`, which applies the SAME
-    ``_CHI_FOM_LIMIT`` / ``_CHI_K_MAX_RATIO_MIN`` soft QC (issue #104 U3-C2) so
-    its chiMean/K_T/Gamma are filtered identically — via a different code path,
-    not via ``chi_final``.  Both read the shared ``_CHI_FOM_LIMIT`` /
-    ``_CHI_K_MAX_RATIO_MIN`` constants below, so one definition governs every
-    path.  Those constants are not keys of the perturb config signature (only
-    the ``chi.spectral_qc`` toggle is), but editing them is a source edit, and
+    soft QC (issue #104 U3-C2) so its chiMean/K_T/Gamma are filtered identically
+    — via a different code path, not via ``chi_final``.  Both take the fom band
+    from ``_CHI_FOM_LIMIT`` and their default resolution limits from
+    ``_CHI_VAR_RESOLVED_MIN`` / ``_CHI_K_MAX_RATIO_MIN`` above; the criterion and
+    the two minima are configuration (perturb ``chi.spectral_qc_criterion``,
+    ``chi.var_resolved_min``, ``chi.k_max_ratio_min``; the same ``[chi]`` keys
+    of ``rsi-tpw pipeline``).  ``_CHI_FOM_LIMIT`` is not a key of the perturb
+    config signature, but editing it is a source edit, and
     every stage signature folds in
     :func:`odas_tpw.perturb.config.engine_fingerprint`, a hash of every non-plot
     ``.py`` under ``odas_tpw``: perturb therefore re-versions EVERY stage
@@ -579,7 +754,16 @@ def _compute_chi_final(
     ``chi`` array is retained separately for traceability.  (2026-07-03 review;
     2026-07 #104.)
     """
-    return chi_final_and_fallback(chi, fom, k_max_ratio, fom_limit, k_max_ratio_min).chi_final
+    return chi_final_and_fallback(
+        chi,
+        fom,
+        k_max_ratio,
+        fom_limit,
+        k_max_ratio_min,
+        var_resolved=var_resolved,
+        criterion=criterion,
+        var_resolved_min=var_resolved_min,
+    ).chi_final
 
 
 class ChiFinalResult(NamedTuple):
@@ -595,6 +779,10 @@ def chi_final_and_fallback(
     k_max_ratio: np.ndarray | None = None,
     fom_limit: float = _CHI_FOM_LIMIT,
     k_max_ratio_min: float = _CHI_K_MAX_RATIO_MIN,
+    *,
+    var_resolved: np.ndarray | None = None,
+    criterion: str = "k_max_ratio",
+    var_resolved_min: float = _CHI_VAR_RESOLVED_MIN,
 ) -> ChiFinalResult:
     """:func:`_compute_chi_final`, plus the flag that says it fell back.
 
@@ -604,20 +792,39 @@ def chi_final_and_fallback(
     distinguish from a value every probe had passed, and the rsi pipeline fed
     exactly that to K_T / Gamma. ``qc_fallback`` marks those windows so a
     consumer can exclude them; the value itself is unchanged and still reported.
+
+    *criterion* is the APPLIED resolution criterion (``"k_max_ratio"``, the
+    default here and the only one before 2026-12, or ``"var_resolved"``; resolve
+    ``"auto"`` with :func:`resolve_qc_criterion` first, since this function does
+    not know the method). Under ``"var_resolved"`` a probe passes with ``fom``
+    inside the band and ``var_resolved >= var_resolved_min``; *k_max_ratio* is
+    then not read (it may be None) and *var_resolved* is required.
     """
+    if criterion not in ("k_max_ratio", "var_resolved"):
+        raise ValueError(
+            f"criterion: expected 'k_max_ratio' or 'var_resolved' (resolve 'auto' with "
+            f"resolve_qc_criterion), got {criterion!r}"
+        )
+    resolution: np.ndarray | None
+    if criterion == "var_resolved":
+        if fom is not None and var_resolved is None:
+            raise ValueError("criterion 'var_resolved' needs the var_resolved array")
+        resolution, resolution_min = var_resolved, var_resolved_min
+    else:
+        resolution, resolution_min = k_max_ratio, k_max_ratio_min
     _n_gradt, n_spec = chi.shape
     chi_final = np.full(n_spec, np.nan)
     fallback = np.zeros(n_spec, dtype=bool)
     valid = np.isfinite(chi) & (chi > 0)
-    if fom is not None and k_max_ratio is not None:
+    if fom is not None and resolution is not None:
         with np.errstate(invalid="ignore"):
             passes = (
                 valid
                 & np.isfinite(fom)
                 & (fom <= fom_limit)
                 & (fom >= 1.0 / fom_limit)
-                & np.isfinite(k_max_ratio)
-                & (k_max_ratio >= k_max_ratio_min)
+                & np.isfinite(resolution)
+                & (resolution >= resolution_min)
             )
     else:
         passes = valid

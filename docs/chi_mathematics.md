@@ -518,7 +518,7 @@ The observed spectrum is never divided by `|H|^2`, so `V_resolved` carries the `
 
 ### Quality control
 
-The following checks are not enforced as hard filters in the code; they are available for post-processing. What the code does enforce by default is a different, soft selection on `fom` and `K_max_ratio` when probes are combined: see [Probe selection in `chiMean` / `chi_final`](#probe-selection-in-chimean--chi_final) in Section 9.
+The following checks are not enforced as hard filters in the code; they are available for post-processing. What the code does enforce by default is a different, soft selection on `fom` and a resolution statistic (`var_resolved` or `K_max_ratio`) when probes are combined: see [Probe selection in `chiMean` / `chi_final`](#probe-selection-in-chimean--chi_final) in Section 9.
 
 - At least 6 wavenumber points in the fit range (this package's number: `_iterative_fit` returns NaN when fewer than 6 bins are available; [Peterson & Fer 2014](https://doi.org/10.1016/j.mio.2014.05.002) require at least 5)
 - The model-based correction should not dominate the observed variance: the variance restored by the correction should not exceed the directly observed band-limited variance (correction factor `V_total / V_resolved <~ 2`). This rule is this package's suggestion, not Peterson & Fer's: their text has a high-wavenumber correction only and states no such limit
@@ -590,15 +590,18 @@ where `K_max` is the upper limit of the fit/integration range and `kB` is the Ba
 
 ### Probe selection in `chiMean` / `chi_final`
 
-Enforced by default (`perturb`: `chi.spectral_qc: true`; `rsi-tpw pipeline`: always): a probe enters the combined chi of a window only when
+Enforced by default (`perturb`: `chi.spectral_qc: true`; `rsi-tpw pipeline`: always): a probe enters the combined chi of a window only when its `fom` is in the band and enough of its spectrum is resolved,
 
 ```
-1/1.15 <= fom <= 1.15     and     K_max_ratio >= 0.5
+1/1.15 <= fom <= 1.15     and     var_resolved >= 0.5     (Method 1: kB from the shear epsilon)
+1/1.15 <= fom <= 1.15     and     K_max_ratio  >= 0.5     (Method 2: fitted kB)
 ```
 
-(`_CHI_FOM_LIMIT`, `_CHI_K_MAX_RATIO_MIN` in [`l4_chi.py`](../src/odas_tpw/chi/l4_chi.py); not configuration keys). The selection is soft: where no probe passes, all probes are kept, so no window loses its `chiMean`, and the window is marked (`chiQCFallback = 1` in perturb, `chi_qc_fallback` in rsi-tpw; perturb's `chiQCFallbackReason` records which limit no probe met). Per-probe `chi` is never altered. The marked windows do not feed `K_T` and `Gamma` unless `chi.mixing_use_qc_fallback: true`.
+The `fom` limit is `_CHI_FOM_LIMIT` in [`l4_chi.py`](../src/odas_tpw/chi/l4_chi.py). The resolution statistic and its minimum are configuration: `chi.spectral_qc_criterion` (`auto`, the default, picks by the method the chi product records; `var_resolved` or `k_max_ratio` forces one), `chi.var_resolved_min` (0.5; 0.3 is the looser option) and `chi.k_max_ratio_min` (0.5; 1.0 is the stricter option), in perturb's `chi:` block and, for `rsi-tpw pipeline`, in `[chi]` or as `--chi-qc-criterion` / `--var-resolved-min` / `--k-max-ratio-min`. `spectral_qc_criterion: k_max_ratio` is the selection every product had before 2026-12 and reproduces the values of a Method 1 product from then exactly (the files gain variables and attributes). A chi file that does not record its method keeps `k_max_ratio`, and says so.
 
-Under Method 1 `fom` is close to 1 by construction ([above](#figure-of-merit-fom)), so the limit that acts is `K_max_ratio`. There `kB` comes from the shear epsilon while `K_max` is capped by the FP07 band, so `K_max_ratio >= 0.5` is an upper limit on epsilon, about 3e-8 W/kg at 1 m/s. The consequence for `K_T` and `Gamma` is in [mixing_efficiency.md](mixing_efficiency.md#k_t-and-gamma-are-conditioned-on-low-epsilon).
+The selection is soft: where no probe passes, all probes are kept, so no window loses its `chiMean`, and the window is marked (`chiQCFallback = 1` in perturb, `chi_qc_fallback` in rsi-tpw; perturb's `chiQCFallbackReason` records which limit no probe met, bit 2 being the resolution criterion that was applied). Per-probe `chi` is never altered. The marked windows do not feed `K_T` and `Gamma` unless `chi.mixing_use_qc_fallback: true`. The products record the criterion and the one limit that applied (`chi_spectral_qc_criterion`, `chi_spectral_qc_var_resolved_min` or `chi_spectral_qc_K_max_ratio_min`); a product without `chi_spectral_qc_criterion` was gated on `K_max_ratio`.
+
+Under Method 1 `fom` is close to 1 by construction ([above](#figure-of-merit-fom)), so the limit that acts is the resolution one. There `kB` comes from the shear epsilon while `K_max` is capped by the FP07 band, so either statistic is an upper limit on epsilon: about 3e-8 W/kg at 1 m/s for `K_max_ratio >= 0.5`, about 1e-7 for `var_resolved >= 0.5`. The consequence for `K_T` and `Gamma` is in [mixing_efficiency.md](mixing_efficiency.md#k_t-and-gamma-are-conditioned-on-low-epsilon), and the reasons for the two defaults in [What the resolution criterion selects](#what-the-resolution-criterion-selects).
 
 ### Resolved-variance fraction (`var_resolved`)
 
@@ -609,6 +612,41 @@ V_f = integral_{K_min}^{K_max} S(k) dk / integral_0^inf S(k) dk
 ```
 
 for the model (Batchelor/Kraichnan) gradient spectrum `S`, **without** the FP07 `|H|²` (unlike the amplitude correction — including `|H|²` here would double-count the sensor response). This is the chi-side analog of the Nasmyth resolved-variance fraction on the epsilon side. It is *not* used in the per-window chi estimate; it is consumed downstream by `mk_chi_mean`, which derates the dissipation length by `V_f^{3/4}` (Lueck 2022a eq (18)) to widen `chiLnSigma` where the spectrum is truncated at `K_max`. See [perturb/dissipation_length.md](perturb/dissipation_length.md) and [`chi.chi._batchelor_resolved_fraction`](../src/odas_tpw/chi/chi.py). Because the band uses the **same** `[K_min, K_max]` as the amplitude correction (not `[0, K_max]`), `V_f` can be < 1 even for a window fully resolved at `K_max`: the low-wavenumber bound is the lowest valid data wavenumber, bin `first_bin` or above (Method 1), or `k_l ≈ 0.04·kB·√(κ_T/ν)` (the Method-2 iterative fit). On the Method-2 ARCTERX SN479 spectra the median `V_f` was 0.84 (max 0.972).
+
+### Sensor-weighted resolved fraction (`var_resolved_sensor`)
+
+Beside `var_resolved` (`V_k` below) each probe and window stores the fraction of the model variance the estimate actually integrated, with the FP07 response in the band integral:
+
+```
+V_s = integral_{K_min}^{K_max} S(k) |H(k)|^2 dk / integral_0^inf S(k) dk  =  1 / (the variance correction applied)
+```
+
+so `chi = 6 kappa_T x (noise-subtracted band variance) / V_s`, `V_s <= V_k`, and `V_k / V_s` is the FP07 part of the correction; with a flat response the two are equal. `|H|^2` is the model response at the configured time constant; a measured response correction (`fp07_response`, `fp07_slow_response`) is divided out of the data beforehand and is not in it. [`chi.chi._sensor_resolved_fraction`](../src/odas_tpw/chi/chi.py). **It is reported, not gated** (next section for why). It is on every chi product: perturb's and `rsi-tpw chi`'s per-probe files and `rsi-tpw pipeline`'s `L4_chi_*.nc`, which now carries `var_resolved` too.
+
+### What the resolution criterion selects
+
+The defaults follow a study of the gate made for this change (2026-12): a Monte Carlo of model-consistent two-probe windows through the package's estimators, and the stored per-window products of one VMP campaign (ARCTERX 2025 Interior, 349 files of 13 recordings, 49,145 chi windows, Method 1) and one glider deployment (osu685, 797 files, 871,174 windows, Method 2). Its numbers:
+
+- **Method 1 is unbiased at every resolved fraction when the response model is right.** With the time constant the spectra were drawn with, mean chi / truth is 1.00-1.01 down to `V_k` = 0.1. A resolution gate therefore does not protect against estimator bias; it limits how much of the answer the model supplies.
+- **A time-constant error is not something the gate controls.** With tau x0.8 the mean chi / truth is 1.20 at `V_k` 0.9-1 and 1.31 at 0.1-0.2 (+20 to +31%); with tau x1.2 it is 0.85 and 0.80 (-15 to -20%) (the study's `REPORT.md`, bias table; its summary line rounds this to "17-25%"). Most of the error is there in the best-resolved windows and it grows only modestly as the fraction falls. This is why `var_resolved_sensor` is not gated: a `V_s` minimum would remove windows without removing the error. Nor could it be set at a familiar value: `V_s >= 0.7` occurs in none of 98,290 VMP and 1.74 million glider probe-windows (median `V_s` 0.27 on the VMP, 0.52-0.56 on the glider).
+- **`K_max_ratio >= 0.5` under Method 1 is stricter than what it was meant to say.** At 0.5 the band holds 77% of the model variance, so the old gate was `V_k` of roughly 0.77 or more. `var_resolved >= 0.5` asks that half the model variance be inside the band, the level of the published resolved-fraction criteria (0.5-0.6). On the VMP set it raises the windows carrying a `K_T` from 33,559 to 41,720 of 49,145 (45,948 at 0.3), and the highest half-decade of epsilon in which at least half the windows are eligible from 3.2e-8 to 1e-7 W/kg (1e-6 at 0.3); in the Monte Carlo at VMP speed, from 1.8e-8 to 1.8e-7 (at least 1e-6 at 0.3, where the grid ends).
+- **Method 2 keeps `K_max_ratio`.** There `kB` is fitted, and the fit's failure is a `kB` that comes out too low, with the model peak above about 0.35 `K_max`: such a window has a large `V_k` by construction, so a `V_k` gate passes exactly the windows it should stop. On the glider set the `K_max_ratio >= 0.5` gate admits 96% of windows with a predicted bias of 1-2% (robust scatter 0.16 in ln chi), and the low-`kB` failure is about 1% of them. At glider speeds `V_k` at the fitted `kB` also has an upper cap set by the band's low edge `K_min` ([below](#the-low-wavenumber-cap-on-var_resolved)), so a `V_k` minimum removes quiet water (0.80 eligible at 0.7, 0.37 at 0.9). `k_max_ratio_min: 1.0` is the stricter option; on that deployment it costs 14.5 points of coverage and 26% of the mean `K_T`.
+
+What the Method 1 default does not do: it does not remove the epsilon ceiling on `K_T` and `Gamma` (it moves it), and the windows it admits carry more model-supplied variance, so their chi leans harder on the time constant (the +20 to +31% and -15 to -20% above).
+
+#### The low-wavenumber cap on `var_resolved`
+
+`var_resolved` is the model variance between `K_min` and `K_max` over the whole, and `K_min` is the lowest usable bin (`first_bin`, default 2: `2 fs / (n_fft W)`, 4 cpm at 1 m/s with `fft_length` 256, 6.7 cpm at 0.3 m/s with 512, 10 cpm at 0.2 m/s). The Kraichnan gradient spectrum peaks at 0.178 `kB`. When `kB` is small enough that the peak sits at or below `K_min`, the variance below the band is lost to `V_k` however far `K_max` reaches: **the band's low edge puts an upper cap on `var_resolved`**, and at low epsilon that cap is below 0.5. `K_max_ratio` does not see it. So under Method 1 the default `var_resolved >= 0.5` withholds the QUIETEST windows of a slow platform from `K_T` and `Gamma`, which the `K_max_ratio >= 0.5` gate kept. This is a second, low-epsilon edge of the gate, beside the high-epsilon ceiling.
+
+Where it acts:
+
+- **Noise-free Kraichnan spectra through `_chi_from_epsilon` (signed)**, chi 1e-9 K^2/s: at 0.3 m/s, `fft_length` 512, epsilon 3e-12 W/kg: chi / truth 1.047, `K_max/kB` 2.56, `V_k` 0.351 (passes `K_max_ratio`, fails `var_resolved`); at 1e-11 `V_k` is 0.512. At 0.2 m/s, `fft_length` 512, epsilon 3e-11: `V_k` 0.443 (0.597 at 1e-10). At 1 m/s, `fft_length` 256, epsilon 1e-12: `V_k` 0.478 (0.617 at 3e-12). So the edge is near 1e-11 W/kg at 0.3 m/s, a few 1e-11 at 0.2 m/s, and near 1e-12 at 1 m/s, where a VMP seldom measures.
+- **This repository's glider fixture** (`tests/data/MR_SL685_climb.p`, osu685, perturb Method 1, EM speed ~0.5 m/s, `fft_length` 512, 74 chi windows): under the default 6 windows lose their QC pass, none under `K_max_ratio >= 0.5`. They are exactly the six lowest epsilon (4.7e-13 to 1.3e-12 W/kg), with `K_max/kB` 1.98-2.55 and `V_k` 0.38-0.50; the next window up has `V_k` 0.53. A test pins them.
+- **The whole osu685 deployment, Method 1 recomputed with the sh1-excluded epsilon** (the study's `glider_redo/GLIDER_REDO.md`, sections 3, 4.5 and 5; 797 files): in the 1e-12 decade of epsilon the real `V_k` has median 0.63 and maximum 0.785, and `V_k >= 0.5` keeps 98.6% of windows there (4% under `V_k >= 0.7`): "safe on this glider with little margin at the lowest epsilon", in the study's words. Where epsilon is credible (<= 1e-6) it keeps >= 96% of windows in every half-decade from 1e-12 up. Coverage of clean windows is 0.805 (0.801-0.808) for Method 1 with `V_k >= 0.5` against 0.961 for Method 2 with its gate (n = 805,081); most of that difference is shear epsilon missing in quiet water (it exists in 81.0% of clean windows), not the gate.
+- **The estimate is not biased there.** In the study's matched Monte Carlo at 0.3 m/s `V_k` is 0.25-0.55 at true epsilon 1e-12 to 1e-11 and chi / truth is 0.97-1.07 in those cells. The windows are withheld for a geometric reason, not because their chi is wrong.
+
+To keep them: `chi.var_resolved_min: 0.3` (which also raises the high-epsilon ceiling), or `chi.spectral_qc_criterion: k_max_ratio` (the gate of before 2026-12, with its lower ceiling). The fixture and the deployment differ in how often the cap bites (6 of 74 windows in one quiet climb; 1.4% of the deployment's 1e-12 decade), so check `chiQCFallback` against epsilon on a slow platform before reading a `K_T` statistic of its quiet water.
+
 
 ### FP07 validity caveat
 
@@ -683,6 +721,8 @@ What it achieves, same Monte Carlo:
 **What is left near the floor is censoring, not the estimator.** A window is reported only if it passes the detection gate (Step 4), and the gate passes the windows whose noise came out high. The mean over DETECTED windows of an unbiased estimate is therefore high where not all are detected: 1.00-1.02 with 85% or more detected, 1.05-1.2 near 50%, 1.2-1.6 at 15-30% (Method 1; the clipped estimator read 3-6 at 50%). The `K_max_ratio >= 0.5` QC acts the same way now that `K_max` follows `chi_0`: where only 15-65% of detected windows pass it, the passing ones average 1.1-1.3. So for a mean over a depth bin or a chi class, carry the fraction of windows detected (and passing QC) with it, and treat a bin where that fraction is well below 1 as an upper limit, not a measurement. An unbiased mean there needs the non-detections included at their signed values, zero and negative ones too; the products do not store those yet.
 
 #### What the `K_max_ratio` floor selects
+
+This section describes the `k_max_ratio` criterion: Method 2's default, and Method 1's before 2026-12 (`chi.spectral_qc_criterion: k_max_ratio`). The Method 1 default is now `var_resolved >= 0.5` ([What the resolution criterion selects](#what-the-resolution-criterion-selects)); it cuts on chi at a given epsilon in the same way, since `var_resolved` is computed over the same model-set band, at a higher epsilon. The eligibility tables below were measured under `K_max_ratio >= 0.5` and have not been repeated under `var_resolved`.
 
 `K_T`, `Gamma` and the two-probe `chiMean` / `chi_final` prefer probes with `fom` inside [1/1.15, 1.15] and `K_max_ratio = K_max / kB >= 0.5`, and a window where no probe passes is kept out of `K_T` and `Gamma` (`chiQCFallback`, [Section 9](#9-quality-control-metrics)). The floor's value and that rule are unchanged, but what it measures is not. Under `clipped`, `K_max` was the last bin of the window that came out above `2 * Phi_noise`, so one high bin far out could carry a weak window over the floor. Under `signed`, `K_max` is where the model signal at the window's own amplitude falls to a quarter of the noise, so `K_max / kB` is a function of chi relative to epsilon (through `kB`), speed and the noise level. **The floor is now a cut on chi at a given epsilon, and it removes low-chi windows at moderate-to-high epsilon from `K_T` and `Gamma`, nearly all of them at once.** Under Method 1 nothing else can admit them: `fom` is 1 by construction.
 

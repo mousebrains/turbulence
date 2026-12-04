@@ -159,7 +159,8 @@ class MixingLookViewer(ProfileViewer):
         then geometric mean across thermistors.
 
         Diagnostic approximation only: this pools finite, positive probes but
-        does NOT apply the fom / K_max_ratio spectral QC that the published
+        does NOT apply the spectral QC (the fom band and the resolution
+        criterion, var_resolved or K_max_ratio) that the published
         ``L4ChiData.chi_final`` now uses (2026-07-03 review, Gemini C), so it can
         differ from the reported chi for windows with a poorly-fit thermistor.
         """
