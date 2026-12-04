@@ -100,6 +100,46 @@ class _StratNotices(list):
     se_void_logged = False
 
 
+def _log_chi_qc_fallback(chi_ds: xr.Dataset, label: str) -> None:
+    """One WARNING for the chiQCFallback windows of a chi product, stating the
+    gate ``mk_chi_mean`` applied to it (read back from the product's own
+    attributes) and the count the product holds."""
+    if str(chi_ds.attrs.get("chi_spectral_qc", "")) != "true" or "chiQCFallback" not in chi_ds:
+        return
+    import numpy as np
+
+    from odas_tpw.chi.l4_chi import qc_limit_text
+
+    n = int(np.count_nonzero(chi_ds["chiQCFallback"].values))
+    if not n:
+        return
+
+    attrs = chi_ds.attrs
+    criterion = _chi_qc_criterion(attrs)
+    fom_limit = float(attrs["chi_spectral_qc_fom_limit"])
+    limit = attrs.get(
+        "chi_spectral_qc_var_resolved_min"
+        if criterion == "var_resolved"
+        else "chi_spectral_qc_K_max_ratio_min"
+    )
+    logger.warning(
+        "%s: %d of %d chi window(s) kept by the soft-QC fallback: NO probe passed "
+        "the fom band [%.3g, %.3g] with %s. They are reported and flagged in "
+        "chiQCFallback, and are excluded from K_T / Gamma unless "
+        "chi.mixing_use_qc_fallback is true (#180 F04)",
+        label,
+        n,
+        int(chi_ds["chiQCFallback"].size),
+        1.0 / fom_limit,
+        fom_limit,
+        (
+            qc_limit_text(criterion, float(limit), float(limit))
+            if limit is not None
+            else f"the {criterion} criterion (limit not recorded)"
+        ),
+    )
+
+
 def _se_void_text(n2_note: str, dtdz_note: str) -> str:
     """One phrase for the void standard errors of a product ("" when none)."""
     if n2_note and dtdz_note:
@@ -178,6 +218,9 @@ _CHI_KWARG_EXCLUDE = (
     "enable",
     "chi_minimum",
     "spectral_qc",
+    "spectral_qc_criterion",
+    "var_resolved_min",
+    "k_max_ratio_min",
     "diagnostics",
     "use_epsilon",
     "fom_max",
@@ -2853,7 +2896,9 @@ def _add_mixing_quantities(
             _time_epoch_seconds(diss_ds["t"]), diss_ds["epsilonMean"].values, chi_t
         )
         # Windows kept only by chi's soft-QC fallback (NO probe inside the fom
-        # band with sufficient K_max_ratio) are reported in chiMean but do NOT
+        # band that also met the resolution criterion: var_resolved or
+        # K_max_ratio, attribute chi_spectral_qc_criterion) are reported in
+        # chiMean but do NOT
         # feed the mixing coefficients: K_T = chi/(2 dT/dz^2) from a chi that
         # failed every spectral test is a finite number with no evidence behind
         # it, and before issue #180 F04 nothing downstream could tell.
@@ -2912,6 +2957,24 @@ def _add_mixing_quantities(
                             "difference is the epsilon of the windows K_T leaves "
                             "out." + gate_note
                         ),
+                    },
+                ),
+                # K_rho over K_T's own sample, so the two diffusivities (and a
+                # Gamma implied by their ratio) can be compared on the SAME
+                # windows. K_rho itself is not gated by chi's QC.
+                "K_rho_K_T": (
+                    np.where(np.isfinite(mix.K_T), mix.K_rho, np.nan),
+                    {
+                        "units": "m2 s-1",
+                        "long_name": "K_rho in the windows that carry a K_T",
+                        "comment": (
+                            "K_rho where K_T is finite, NaN elsewhere: the Osborn "
+                            "diffusivity over the sample of windows K_T is built "
+                            "from. Compare a bin's K_T with THIS, not with K_rho, "
+                            "which also averages the windows chi's spectral QC "
+                            "withheld from K_T." + gate_note
+                        ),
+                        **sig_attr,
                     },
                 ),
                 # The exact epsilon that entered Gamma/K_rho, stored for
@@ -3012,6 +3075,22 @@ _MIX_FLAG_MEANINGS = (
     "chi_qc_no_single_probe_passed_both chiMean_missing dTdz_below_floor "
     "N2_below_floor no_epsilon above_ceiling"
 )
+# Bit 2 is chi's RESOLUTION criterion, whichever was applied. The bit value is
+# the same; the meaning names the statistic. No recorded criterion (a chi
+# dataset from before 2026-12) is K_max_ratio.
+_MIX_FLAG_MEANINGS_VAR_RESOLVED = _MIX_FLAG_MEANINGS.replace(
+    "chi_qc_no_probe_with_K_max_ratio", "chi_qc_no_probe_with_var_resolved"
+)
+
+
+def _chi_qc_criterion(attrs: dict) -> str:
+    """The resolution criterion a chi dataset's soft QC applied.
+
+    ``chi_spectral_qc_criterion`` (``"var_resolved"`` or ``"k_max_ratio"``;
+    ``"mixed"`` on an aggregate). A dataset without the attribute was written
+    before 2026-12, when the only criterion was K_max_ratio.
+    """
+    return str(attrs.get("chi_spectral_qc_criterion", "k_max_ratio"))
 
 
 def _chi_gate_note(attrs: dict, use_chi_qc_fallback: bool, has_fallback: bool = False) -> str:
@@ -3030,15 +3109,30 @@ def _chi_gate_note(attrs: dict, use_chi_qc_fallback: bool, has_fallback: bool = 
             " Windows in which no probe passed chi's spectral QC (chiQCFallback=1) "
             "are INCLUDED (chi.mixing_use_qc_fallback: true)."
         )
-    if "chi_spectral_qc_fom_limit" in attrs and "chi_spectral_qc_K_max_ratio_min" in attrs:
+    criterion = _chi_qc_criterion(attrs)
+    limit_attr = {
+        "var_resolved": "chi_spectral_qc_var_resolved_min",
+        "k_max_ratio": "chi_spectral_qc_K_max_ratio_min",
+    }.get(criterion)
+    name = {"var_resolved": "var_resolved", "k_max_ratio": "K_max_ratio"}.get(criterion)
+    if "chi_spectral_qc_fom_limit" in attrs and limit_attr in attrs:
         limits = (
             f": fom within a factor {float(attrs['chi_spectral_qc_fom_limit']):.4g} of 1 "
-            f"and K_max_ratio >= {float(attrs['chi_spectral_qc_K_max_ratio_min']):.4g}. "
+            f"and {name} >= {float(attrs[limit_attr]):.4g} (the {criterion} criterion). "
         )
     else:
         limits = "; the chi dataset does not record the limits it applied. "
-    return (
-        " NaN also where no probe passed chi's spectral QC (chiQCFallback=1)" + limits +
+    head = " NaN also where no probe passed chi's spectral QC (chiQCFallback=1)" + limits
+    if criterion == "var_resolved":
+        return head + (
+            "var_resolved is the fraction of the model gradient variance inside "
+            "the band chi integrated. Under Method 1 kB comes from the shear "
+            "epsilon, so the limit is still an upper limit on EPSILON, higher "
+            "than the K_max_ratio criterion's: statistics of this variable are "
+            "conditioned on epsilon below it. See mixing_flag and "
+            "docs/mixing_efficiency.md."
+        )
+    return head + (
         "Under Method 1 the K_max_ratio limit is an upper limit on EPSILON, so "
         "statistics of this variable are conditioned on low epsilon: see "
         "mixing_flag and docs/mixing_efficiency.md."
@@ -3106,15 +3200,34 @@ def _mixing_flag(
         | (strat_ok & eps_ok & ~np.isfinite(mix.K_rho))
     )
     flag[ceiling] |= _MIX_CEILING
+    from odas_tpw.processing.chi_combine import neutral_flag_meanings
+
+    criterion = _chi_qc_criterion(chi_ds.attrs)
+    if str(chi_ds.attrs.get("chi_spectral_qc", "")) == "false":
+        # mk_chi_mean ran without the soft QC: no criterion to name.
+        meanings = neutral_flag_meanings(_MIX_FLAG_MEANINGS)
+        resolution = (
+            "none: chi's soft spectral QC was off (chi_spectral_qc = 'false'), so "
+            "bits 1, 2, 4 are never set and there is no"
+        )
+    elif criterion == "var_resolved":
+        meanings, resolution = _MIX_FLAG_MEANINGS_VAR_RESOLVED, "var_resolved,"
+    elif criterion == "k_max_ratio":
+        meanings, resolution = _MIX_FLAG_MEANINGS, "K_max_ratio,"
+    else:  # "mixed", on an aggregate
+        meanings = neutral_flag_meanings(_MIX_FLAG_MEANINGS)
+        resolution = f"{criterion},"
     attrs = {
         "units": "1",
         "long_name": "why K_T, Gamma or K_rho is absent from this window",
         "flag_masks": np.array([1, 2, 4, 8, 16, 32, 64, 128], dtype=np.uint8),
-        "flag_meanings": _MIX_FLAG_MEANINGS,
+        "flag_meanings": meanings,
         "comment": (
             "0: K_T, Gamma and K_rho are all present. Bits 1, 2, 4 (no K_T, no "
             "Gamma): no probe passed chi's soft spectral QC, with "
-            "chiQCFallbackReason's meanings; set only where that withheld chiMean "
+            "chiQCFallbackReason's meanings (1: fom band; 2: the resolution "
+            f"criterion applied, here {resolution} global attribute "
+            "chi_spectral_qc_criterion); set only where that withheld chiMean "
             "from the coefficients. 4 without 1 or 2 says only that no single "
             "probe passed both limits: each was met by a different probe, or, in "
             "a file with no chiQCFallbackReason, the failing limit was not "
@@ -4494,12 +4607,36 @@ def process_file(
             # Soft spectral-QC thresholds for mk_chi_mean — the SAME limits the rsi
             # pipeline's chi_final uses, so both pipelines filter chiMean/K_T/Gamma
             # identically (issue #104 U3-C2).
+            # The resolution criterion and its limits are configuration
+            # (chi.spectral_qc_criterion / var_resolved_min / k_max_ratio_min);
+            # "auto" is resolved per product from its own chi_method attribute.
+            chi_qc_kwargs: dict[str, Any]
             if chi_spectral_qc:
-                from odas_tpw.chi.l4_chi import _CHI_FOM_LIMIT, _CHI_K_MAX_RATIO_MIN
+                from odas_tpw.chi.l4_chi import (
+                    _CHI_FOM_LIMIT,
+                    _CHI_K_MAX_RATIO_MIN,
+                    _CHI_VAR_RESOLVED_MIN,
+                    CHI_QC_CRITERION,
+                    validate_qc_criterion,
+                    validate_qc_minimum,
+                )
 
+                # Validated again here: process_file can be handed a config
+                # that never went through load_config.
                 chi_qc_kwargs = {
                     "fom_limit": _CHI_FOM_LIMIT,
-                    "k_max_ratio_min": _CHI_K_MAX_RATIO_MIN,
+                    "k_max_ratio_min": validate_qc_minimum(
+                        chi_cfg.get("k_max_ratio_min", _CHI_K_MAX_RATIO_MIN),
+                        "chi.k_max_ratio_min",
+                    ),
+                    "var_resolved_min": validate_qc_minimum(
+                        chi_cfg.get("var_resolved_min", _CHI_VAR_RESOLVED_MIN),
+                        "chi.var_resolved_min",
+                    ),
+                    "criterion": validate_qc_criterion(
+                        chi_cfg.get("spectral_qc_criterion", CHI_QC_CRITERION),
+                        "chi.spectral_qc_criterion",
+                    ),
                 }
             else:
                 chi_qc_kwargs = {}
@@ -4573,6 +4710,7 @@ def process_file(
                                 chi_cfg.get("chi_minimum", 1e-13),
                                 **chi_qc_kwargs,
                             )
+                            _log_chi_qc_fallback(chi_ds, Path(prof_path).name)
                             # Apply chi QC BEFORE deriving mixing quantities so a
                             # QC-dropped chi does not leak into K_T/Gamma (audit
                             # r1-4). Mixing then consumes the NaN'd chiMean, so
@@ -5388,7 +5526,8 @@ def _tally_noise_defaults(result: dict, attrs: dict[str, Any]) -> None:
 
 
 # Fraction of a run's chi windows (finite chiMean and epsilon) left without a
-# K_T by the K_max_ratio limit above which the run summary says so (#284 H2).
+# K_T by chi's resolution limit (var_resolved or K_max_ratio, whichever
+# criterion applied) above which the run summary says so (#284 H2).
 # Those windows are the top of the epsilon distribution, and epsilon is close
 # to lognormal: with sigma_ln = 1.5 (2.0) the top 10% of windows carries
 # Phi(sigma_ln - 1.28) = 59% (76%) of the arithmetic mean, so at 10% excluded
@@ -5400,13 +5539,16 @@ _CHI_METHOD_FIT = "fit"
 
 
 def _tally_mixing_gate(result: dict, chi_ds) -> None:
-    """Add one chi product's K_max_ratio-gate counts to ``result["chi_mixing_gate"]``.
+    """Add one chi product's resolution-gate counts to ``result["chi_mixing_gate"]``.
 
     Counted over the windows with a finite chiMean and epsilon_paired: ``n``,
-    ``n_kmr`` (no K_T because no probe reached the K_max_ratio minimum) and
+    ``n_kmr`` (no K_T because no probe reached the minimum of the resolution
+    criterion applied: mixing_flag bit 2, whichever statistic it tested) and
     ``eps_max_gamma`` (the largest epsilon that carries a Gamma, 0 if none),
-    and ``methods``, the products' ``chi_method`` values ("epsilon" = Method 1,
-    "fit" = Method 2; "unknown" when a product does not say).
+    ``methods``, the products' ``chi_method`` values ("epsilon" = Method 1,
+    "fit" = Method 2; "unknown" when a product does not say), and
+    ``criteria``, their ``chi_spectral_qc_criterion`` values
+    (:func:`_chi_qc_criterion`).
     Nothing is recorded for a product without the mixing quantities.
     """
     import numpy as np
@@ -5423,6 +5565,9 @@ def _tally_mixing_gate(result: dict, chi_ds) -> None:
     method = str(chi_ds.attrs.get("chi_method", "unknown"))
     if method not in rec.setdefault("methods", []):
         rec["methods"].append(method)
+    criterion = _chi_qc_criterion(chi_ds.attrs)
+    if criterion not in rec.setdefault("criteria", []):
+        rec["criteria"].append(criterion)
     rec["n"] += int(base.sum())
     rec["n_kmr"] += int((base & kmr).sum())
     if with_gamma.any():
@@ -5430,7 +5575,7 @@ def _tally_mixing_gate(result: dict, chi_ds) -> None:
 
 
 def _mixing_gate_notices(outcomes: dict[str, dict]) -> list[str]:
-    """Run-summary line when chi's K_max_ratio limit conditions K_T on epsilon (#284 H2).
+    """Run-summary line when chi's resolution limit conditions K_T on epsilon (#284 H2).
 
     *outcomes* maps a file's output stem to its ``result["chi_mixing_gate"]``.
     One line for the run, when more than ``_MIXING_GATE_NOTICE_FRACTION`` of the
@@ -5442,14 +5587,24 @@ def _mixing_gate_notices(outcomes: dict[str, dict]) -> list[str]:
     Gamma. Under Method 2 (``"fit"``) kB is fitted to the temperature spectrum:
     the limit excludes by the fitted kB, there is no epsilon ceiling, and the
     line does not claim one.
+
+    The line names the criterion the products applied (``criteria``;
+    ``K_max_ratio`` for an outcome recorded before the key existed).
     """
     n = sum(int(r.get("n", 0)) for r in outcomes.values())
     n_kmr = sum(int(r.get("n_kmr", 0)) for r in outcomes.values())
     if n == 0 or n_kmr <= _MIXING_GATE_NOTICE_FRACTION * n:
         return []
+    criteria = {str(c) for r in outcomes.values() for c in r.get("criteria", ["k_max_ratio"])}
+    if criteria == {"var_resolved"}:
+        stat = "var_resolved"
+    elif criteria == {"k_max_ratio"}:
+        stat = "K_max_ratio"
+    else:
+        stat = "var_resolved or K_max_ratio (criteria differ between files)"
     head = (
         f"chi spectral QC: {n_kmr} of {n} chi windows ({100.0 * n_kmr / n:.0f}%) have no "
-        "K_T or Gamma because no probe reached the K_max_ratio minimum"
+        f"K_T or Gamma because no probe reached the {stat} minimum"
     )
     tail = "K_rho is not gated (see mixing_flag, docs/mixing_efficiency.md) (#284)"
     methods = {str(m) for r in outcomes.values() for m in r.get("methods", [])}

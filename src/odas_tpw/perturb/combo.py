@@ -22,6 +22,7 @@ from odas_tpw.perturb.binning import (
     _carries_mixing,
     _merge_global_attrs,
     _merge_input_attrs,
+    neutralize_mixed_gate_flags,
 )
 from odas_tpw.perturb.netcdf_schema import GLOBAL_ATTRS, apply_schema
 
@@ -214,6 +215,7 @@ def make_combo(
     for key in _PRESERVE_GLOBAL_ATTRS:
         combo.attrs.pop(key, None)
     combo.attrs.update(gate_attrs)
+    neutralize_mixed_gate_flags(combo)
 
     if netcdf_attrs:
         for k, v in netcdf_attrs.items():

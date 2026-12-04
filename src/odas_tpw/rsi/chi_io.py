@@ -533,6 +533,10 @@ def _compute_chi(
                 mask_bad_buffers=mask_bad_buffers,
                 first_bin=first_bin,
                 noise_subtraction=noise_subtraction,
+                # The product written here is per probe: it holds no chi_final
+                # and no chi_qc_fallback. Whoever combines the probes states
+                # the gate it applied (perturb: _log_chi_qc_fallback).
+                warn_fallback=False,
             )
         else:
             l4_chi = process_l4_chi_fit(
@@ -543,6 +547,7 @@ def _compute_chi(
                 mask_bad_buffers=mask_bad_buffers,
                 first_bin=first_bin,
                 noise_subtraction=noise_subtraction,
+                warn_fallback=False,
             )
 
         # Goodman DOF loss (#131 m9): each coherently-removed vibration signal
@@ -966,6 +971,8 @@ def _build_chi_ds_from_pipeline(
         mad_shape_out=getattr(l4_chi, "mad_shape", None),
         K_max_ratio_out=l4_chi.K_max_ratio,
         var_resolved_out=l4_chi.var_resolved,
+        # getattr: an L4ChiData-like object from before the field still builds.
+        var_resolved_sensor_out=getattr(l4_chi, "var_resolved_sensor", None),
         speed_out=l3_chi.pspd_rel,
         nu_out=l3_chi.nu,
         P_out=l3_chi.pres,
@@ -1055,11 +1062,12 @@ def _build_chi_dataset(
     f_AA: float,
     chi_method: str = "epsilon",
     mad_shape_out: np.ndarray | None = None,
+    var_resolved_sensor_out: np.ndarray | None = None,
 ) -> xr.Dataset:
     """Build an xarray Dataset from chi estimation output arrays.
 
-    ``mad_shape_out`` defaults to all-NaN (same shape as ``fom_out``) for a
-    caller with no shape statistic to report.
+    ``mad_shape_out`` and ``var_resolved_sensor_out`` default to all-NaN (same
+    shape as ``fom_out``) for a caller with no such statistic to report.
     """
     from odas_tpw.rsi.helpers import _build_result_dataset
 
@@ -1068,6 +1076,14 @@ def _build_chi_dataset(
     elif np.shape(mad_shape_out) != np.shape(fom_out):
         raise ValueError(
             f"mad_shape shape {np.shape(mad_shape_out)} != fom shape {np.shape(fom_out)}"
+        )
+
+    if var_resolved_sensor_out is None:
+        var_resolved_sensor_out = np.full(np.shape(fom_out), np.nan)
+    elif np.shape(var_resolved_sensor_out) != np.shape(fom_out):
+        raise ValueError(
+            f"var_resolved_sensor shape {np.shape(var_resolved_sensor_out)} != "
+            f"fom shape {np.shape(fom_out)}"
         )
 
     variables = [
@@ -1156,6 +1172,13 @@ def _build_chi_dataset(
             {
                 "units": "1",
                 "long_name": "K_max / kB spectral resolution ratio",
+                "comment": (
+                    "Upper edge of the band chi integrated over the Batchelor "
+                    "wavenumber. The resolution criterion of the soft spectral "
+                    "QC under Method 2 and under spectral_qc_criterion: "
+                    "k_max_ratio (K_max_ratio >= k_max_ratio_min); Method 1 "
+                    "is gated on var_resolved by default."
+                ),
             },
         ),
         (
@@ -1176,7 +1199,40 @@ def _build_chi_dataset(
                     "NOTE: the diss (epsilon) product also has a 'var_resolved' "
                     "but it is the Nasmyth SHEAR fraction; the two are distinct "
                     "per-product quantities and must not be cross-read (mk_chi_mean "
-                    "reads only the chi product, mk_epsilon_mean only the diss product)."
+                    "reads only the chi product, mk_epsilon_mean only the diss product). "
+                    "Also the resolution criterion of the soft spectral QC under "
+                    "Method 1 (var_resolved >= var_resolved_min, default 0.5; "
+                    "spectral_qc_criterion: auto or var_resolved)."
+                ),
+            },
+        ),
+        (
+            "var_resolved_sensor",
+            ["probe", "time"],
+            var_resolved_sensor_out,
+            {
+                "units": "1",
+                "long_name": "sensor-weighted resolved fraction of the gradient variance",
+                "comment": (
+                    "V_s = integral over the band [K_min, K_max] of the model "
+                    "(Batchelor/Kraichnan) gradient spectrum times the FP07 "
+                    "|H|^2, divided by the model's variance over all "
+                    "wavenumbers: the fraction of the true temperature-gradient "
+                    "variance that the sensor-attenuated, band-limited "
+                    "measurement contains. It is the reciprocal of the total "
+                    "correction the estimate applied (chi = 6 kappa_T x "
+                    "noise-subtracted band variance / var_resolved_sensor), at "
+                    "the model time constant; var_resolved is the same ratio "
+                    "without |H|^2, so var_resolved_sensor <= var_resolved and "
+                    "var_resolved / var_resolved_sensor is the FP07 part of the "
+                    "correction. REPORTED, NOT GATED: on the instruments studied "
+                    "it never reached 0.7 (medians 0.27 on a VMP, 0.52-0.56 on "
+                    "a glider), and an error in the time "
+                    "constant biases chi by about the same factor at every "
+                    "value (docs/chi_mathematics.md). A measured response "
+                    "correction (fp07_response, fp07_slow_response) is divided "
+                    "out of the data beforehand and is not in this number. NaN "
+                    "where the correction could not be integrated."
                 ),
             },
         ),

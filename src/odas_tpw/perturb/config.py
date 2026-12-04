@@ -322,11 +322,27 @@ DEFAULTS: dict[str, dict] = {
         # own C/T/P (TEOS-10) by default, or a
         # fixed value / hotel-injected channel.
         "chi_minimum": 1.0e-13,
-        "spectral_qc": True,  # Soft fom + K_max_ratio QC on chiMean
+        "spectral_qc": True,  # Soft fom + resolution QC on chiMean
         # (hence K_T/Gamma), matching the rsi
         # chi_final. Never drops a window (falls
         # back to all probes when none pass). Set
         # false to publish unfiltered chiMean.
+        "spectral_qc_criterion": "auto",  # The resolution statistic of that
+        # QC (chi.l4_chi.CHI_QC_CRITERIA): auto =
+        # var_resolved for Method 1, k_max_ratio for
+        # Method 2 (read from each product's
+        # chi_method); var_resolved; k_max_ratio (the
+        # only criterion before 2026-12). Where the
+        # effective criterion is k_max_ratio the key
+        # is dropped from the canonical view.
+        "var_resolved_min": 0.5,  # var_resolved criterion: minimum fraction
+        # of the model gradient variance inside the
+        # band. 0.3 is the documented looser option.
+        "k_max_ratio_min": 0.5,  # k_max_ratio criterion: minimum K_max/kB.
+        # 1.0 is the stricter option for Method 2 on a
+        # fast platform. At 0.5, the value hard-wired
+        # before the key, it is dropped from the
+        # canonical view.
         "mixing_use_qc_fallback": False,  # May windows kept ONLY by that
         # fallback (chiQCFallback == 1: no probe
         # passed) feed K_T and Gamma? They are
@@ -724,6 +740,8 @@ class _PerturbConfigManager(ConfigManager):
         # key existed (issue #284): out of the hash, kept in config.yaml, the same.
         if section == "chi" and out.get("noise_subtraction") == "clipped":
             out = {k: v for k, v in out.items() if k != "noise_subtraction"}
+        if section == "chi":
+            out = _canonical_chi_qc(out)
         return out
 
     def validate_config(self, config: dict) -> None:
@@ -828,6 +846,18 @@ class _PerturbConfigManager(ConfigManager):
             from odas_tpw.chi.chi import validate_noise_subtraction
 
             validate_noise_subtraction(noise_subtraction, where="chi.noise_subtraction")
+        # The soft spectral QC's resolution criterion and its limits: a typo
+        # would otherwise fail once per profile inside the workers.
+        if isinstance(chi, dict):
+            from odas_tpw.chi.l4_chi import validate_qc_criterion, validate_qc_minimum
+
+            if chi.get("spectral_qc_criterion") is not None:
+                validate_qc_criterion(
+                    chi["spectral_qc_criterion"], where="chi.spectral_qc_criterion"
+                )
+            for key in ("var_resolved_min", "k_max_ratio_min"):
+                if chi.get(key) is not None:
+                    validate_qc_minimum(chi[key], where=f"chi.{key}")
         # stratification.sort / dTdz_source pick a code path by membership, so a
         # typo would otherwise fall through to a default silently.
         strat = config.get("stratification") or {}
@@ -854,6 +884,64 @@ class _PerturbConfigManager(ConfigManager):
             from odas_tpw.perturb.hotel import resolve_gap_settings
 
             resolve_gap_settings({**DEFAULTS["hotel"], **hotel})
+
+
+def effective_chi_qc_criterion(chi: dict) -> str | None:
+    """The resolution criterion a perturb ``chi`` section applies, from the config.
+
+    ``None`` with ``spectral_qc: false`` (no gate). ``auto`` follows
+    ``use_epsilon``: perturb computes Method 1 exactly when it is true (the
+    product's ``chi_method`` attribute, which is what the gate itself reads,
+    then says ``epsilon``), Method 2 otherwise.
+    """
+    from odas_tpw.chi.l4_chi import CHI_QC_CRITERION
+
+    if not chi.get("spectral_qc", True):
+        return None
+    criterion = chi.get("spectral_qc_criterion") or CHI_QC_CRITERION
+    if criterion == "auto":
+        return "var_resolved" if chi.get("use_epsilon", True) else "k_max_ratio"
+    return str(criterion)
+
+
+def _canonical_chi_qc(out: dict) -> dict:
+    """The chi section's hash view with the soft-QC gate keys made canonical.
+
+    The hash states the EFFECTIVE gate, by the rule used for every key added
+    after products existed: a setting that selects what the code did before
+    the key existed is left out, so those configurations keep their signature.
+
+    - Effective criterion ``k_max_ratio`` (``k_max_ratio``, or ``auto`` with
+      ``use_epsilon: false``) is the criterion from before the keys:
+      ``spectral_qc_criterion`` and the inert ``var_resolved_min`` are dropped,
+      and ``k_max_ratio_min`` too at 0.5, the value that was hard-wired.
+    - Effective criterion ``var_resolved`` (``var_resolved``, or ``auto`` with
+      ``use_epsilon: true``) is written as ``var_resolved`` either way, with
+      ``var_resolved_min``; the inert ``k_max_ratio_min`` is dropped.
+    - ``spectral_qc: false``: no gate, all three dropped.
+
+    Only the hash: the written config.yaml keeps the keys as given, since their
+    absence there would read back as the defaults.
+    """
+    keys = ("spectral_qc_criterion", "var_resolved_min", "k_max_ratio_min")
+    if not any(k in out for k in keys):
+        return out
+    effective = effective_chi_qc_criterion(out)
+    out = dict(out)
+    if effective == "var_resolved":
+        out["spectral_qc_criterion"] = "var_resolved"
+        out.pop("k_max_ratio_min", None)
+        if "var_resolved_min" in out:
+            out["var_resolved_min"] = float(out["var_resolved_min"])
+        return out
+    out.pop("spectral_qc_criterion", None)
+    out.pop("var_resolved_min", None)
+    kmr = out.get("k_max_ratio_min")
+    if effective is None or kmr is None or (not isinstance(kmr, bool) and kmr == 0.5):
+        out.pop("k_max_ratio_min", None)
+    else:
+        out["k_max_ratio_min"] = float(kmr)
+    return out
 
 
 _mgr = _PerturbConfigManager(
@@ -1809,22 +1897,49 @@ chi:
                           # from JAC_C/JAC_T/P (TEOS-10); "hotel" (or
                           # "hotel:<var>") = a hotel-injected salinity channel
   spectral_qc: true       # Soft spectral QC on chiMean: a probe enters only
-                          # with fom within a factor 1.15 of 1 AND K_max_ratio
-                          # (K_max/kB) >= 0.5; where NO probe passes, all are
-                          # kept and the window is marked chiQCFallback = 1
-                          # (chiQCFallbackReason says which limit). The limits
-                          # are fixed in code and written to the products'
-                          # chi_spectral_qc_* attributes. Under Method 1 kB
-                          # comes from the shear epsilon and K_max is capped by
-                          # the FP07 band, so the K_max_ratio limit is an UPPER
-                          # LIMIT ON EPSILON (~3e-8 W/kg at 1 m/s): with
+                          # with fom within a factor 1.15 of 1 AND enough of
+                          # its spectrum resolved (spectral_qc_criterion);
+                          # where NO probe passes, all are kept and the
+                          # window is marked chiQCFallback = 1
+                          # (chiQCFallbackReason says which limit). The fom
+                          # band is fixed in code; the criterion and limit
+                          # applied are written to the products'
+                          # chi_spectral_qc_* attributes. With
                           # mixing_use_qc_fallback: false, K_T and Gamma exist
-                          # only below it, and K_rho is not gated. See
+                          # only where a probe passed; K_rho is not gated
+                          # (compare K_T with K_rho_K_T). See
                           # docs/mixing_efficiency.md. false = unfiltered chiMean
+  spectral_qc_criterion: "auto"
+                          # Which statistic says a spectrum is resolved:
+                          #   var_resolved  var_resolved >= var_resolved_min,
+                          #                 the fraction of the model gradient
+                          #                 variance inside the band chi
+                          #                 integrated (no sensor response)
+                          #   k_max_ratio   K_max/kB >= k_max_ratio_min, the
+                          #                 only criterion before 2026-12
+                          #   auto          var_resolved for Method 1
+                          #                 (use_epsilon: true), k_max_ratio
+                          #                 for Method 2, from each product's
+                          #                 own chi_method attribute
+                          # Under Method 1 kB comes from the shear epsilon, so
+                          # either limit is an UPPER LIMIT ON EPSILON for K_T
+                          # and Gamma: at 1 m/s about 3e-8 W/kg under
+                          # k_max_ratio 0.5 and about 1e-7 W/kg under
+                          # var_resolved 0.5 (docs/mixing_efficiency.md).
+                          # Method 2 keeps k_max_ratio: at the fitted kB
+                          # var_resolved is capped by the band's LOW edge on a
+                          # slow platform. k_max_ratio reproduces a Method 1
+                          # product from before the key.
+  var_resolved_min: 0.5   # var_resolved criterion; 0.3 is the looser option
+                          # (ceiling about 1e-6 W/kg at 1 m/s, with more
+                          # model-dependent extrapolation)
+  k_max_ratio_min: 0.5    # k_max_ratio criterion; 1.0 is the stricter option
+                          # for Method 2 where the spectral peak can leave the
+                          # band (fall speeds near 1 m/s)
   mixing_use_qc_fallback: false
                           # May a window kept ONLY by chi's soft spectral-QC
                           # fallback (chiQCFallback == 1 -- NO probe inside the
-                          # fom band with enough K_max_ratio) feed K_T and
+                          # fom band that also met the resolution limit) feed K_T and
                           # Gamma?  false (default) still reports chiMean for
                           # those windows but leaves K_T and Gamma NaN: a
                           # diffusivity built from a chi that failed every

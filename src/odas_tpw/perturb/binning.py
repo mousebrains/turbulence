@@ -408,16 +408,44 @@ _COUNT_ATTRS: dict[str, dict] = {
 _PRESERVE_GLOBAL_ATTRS: tuple[str, ...] = (
     "chi_spectral_qc",
     "chi_spectral_qc_fom_limit",
+    # The resolution criterion applied (var_resolved | k_max_ratio; 2026-12)
+    # and the one limit that goes with it.
+    "chi_spectral_qc_criterion",
+    "chi_spectral_qc_var_resolved_min",
     "chi_spectral_qc_K_max_ratio_min",
     "chi_mixing_use_qc_fallback",
 )
 
 
 # The limits exist only where the QC ran: an input that says
-# ``chi_spectral_qc = "false"`` legitimately carries neither.
+# ``chi_spectral_qc = "false"`` legitimately carries none of them.
 _QC_LIMIT_ATTRS: frozenset[str] = frozenset(
-    {"chi_spectral_qc_fom_limit", "chi_spectral_qc_K_max_ratio_min"}
+    {
+        "chi_spectral_qc_fom_limit",
+        "chi_spectral_qc_criterion",
+        "chi_spectral_qc_var_resolved_min",
+        "chi_spectral_qc_K_max_ratio_min",
+    }
 )
+# Each resolution limit exists only under its own criterion: an input gated on
+# the OTHER one legitimately does not carry it.
+_QC_CRITERION_OF_LIMIT: dict[str, str] = {
+    "chi_spectral_qc_var_resolved_min": "var_resolved",
+    "chi_spectral_qc_K_max_ratio_min": "k_max_ratio",
+}
+
+
+def _with_implied_criterion(attrs: dict) -> dict:
+    """*attrs* with the criterion a pre-2026-12 input implies made explicit.
+
+    Before ``chi_spectral_qc_criterion`` existed the only resolution criterion
+    was K_max_ratio, so an input that states a ``K_max_ratio_min`` and no
+    criterion is ``k_max_ratio``: it says the same thing as a new input that
+    spells it out, and must not turn an aggregate's criterion into ``mixed``.
+    """
+    if "chi_spectral_qc_criterion" in attrs or "chi_spectral_qc_K_max_ratio_min" not in attrs:
+        return attrs
+    return {**attrs, "chi_spectral_qc_criterion": "k_max_ratio"}
 
 
 def _carries_mixing(names) -> bool:
@@ -438,28 +466,68 @@ def _merge_global_attrs(per_input: list[dict], carries_mixing: list[bool] | None
 
     - a key no input carries is left out (a product with no chi in it gains
       nothing);
-    - an input whose ``chi_spectral_qc`` is ``"false"`` has no limits;
+    - an input whose ``chi_spectral_qc`` is ``"false"`` has no limits and no
+      criterion;
+    - an input gated on one resolution criterion has no limit for the other
+      (``chi_spectral_qc_var_resolved_min`` under ``k_max_ratio`` and the
+      reverse), so an aggregate of both states ``chi_spectral_qc_criterion =
+      "mixed"`` and each limit as it was applied where it applied;
+    - an input from before the criterion attribute existed that states a
+      ``K_max_ratio_min`` is ``k_max_ratio`` (:func:`_with_implied_criterion`);
     - an input with no K_T or Gamma (*carries_mixing* False for it; a profile
       whose mixing quantities could not be built) has no
       ``chi_mixing_use_qc_fallback``. Default: every input carries them.
     """
     if carries_mixing is None:
         carries_mixing = [True] * len(per_input)
+    # Stated by some input itself? An aggregate of pre-2026-12 inputs alone
+    # gains no criterion attribute (absent still means K_max_ratio).
+    stated = {key for d in per_input for key in d}
+    per_input = [_with_implied_criterion(d) for d in per_input]
     out: dict = {}
     for key in _PRESERVE_GLOBAL_ATTRS:
         vals = [d[key] for d in per_input if key in d]
-        if not vals:
+        if not vals or key not in stated:
             continue
         silent = [
             d for d, has_mix in zip(per_input, carries_mixing)
             if key not in d
             and not (key in _QC_LIMIT_ATTRS and str(d.get("chi_spectral_qc")) == "false")
+            and not (
+                key in _QC_CRITERION_OF_LIMIT
+                and str(d.get("chi_spectral_qc_criterion"))
+                in (set(_QC_CRITERION_OF_LIMIT.values()) - {_QC_CRITERION_OF_LIMIT[key]})
+            )
             and not (key == "chi_mixing_use_qc_fallback" and not has_mix)
         ]
         first = vals[0]
         agree = not silent and all(bool(v == first) for v in vals[1:])
         out[key] = first if agree else "mixed"
     return out
+
+
+def neutralize_mixed_gate_flags(ds) -> None:
+    """Make bit 2's name neutral on an aggregate of inputs gated differently.
+
+    ``flag_meanings`` of ``chiQCFallbackReason`` and ``mixing_flag`` reach a
+    binned or combo product from its FIRST input (:data:`_PRESERVE_DATAVAR_ATTRS`),
+    and name that input's resolution criterion. Where the merged
+    ``chi_spectral_qc_criterion`` or ``chi_spectral_qc`` is ``"mixed"`` that
+    name is true of only some of the bins, so it becomes
+    ``no_probe_with_resolution_criterion``; the per-profile files say which.
+    Call after the merged global attributes are on *ds*.
+    """
+    from odas_tpw.processing.chi_combine import neutral_flag_meanings
+
+    if "mixed" not in (
+        str(ds.attrs.get("chi_spectral_qc_criterion")), str(ds.attrs.get("chi_spectral_qc"))
+    ):
+        return
+    for name in ("chiQCFallbackReason", "mixing_flag"):
+        if name in ds and "flag_meanings" in ds[name].attrs:
+            ds[name].attrs["flag_meanings"] = neutral_flag_meanings(
+                str(ds[name].attrs["flag_meanings"])
+            )
 
 
 #: Per-window METADATA of the diss and chi products, never binned (depth,
@@ -978,6 +1046,7 @@ def bin_by_depth(
             [_carries_mixing(res["vars"]) for res in contributing],
         )
     )
+    neutralize_mixed_gate_flags(ds_out)
     return ds_out
 
 
@@ -1187,6 +1256,7 @@ def bin_by_time(
         out.attrs[TIME_BIN_SKIPPED_ATTR] = json.dumps(dropped)
     out.attrs.update(_merge_input_attrs(inputs))
     out.attrs.update(_merge_global_attrs(gate_attrs, gate_mixing))
+    neutralize_mixed_gate_flags(out)
     return out
 
 

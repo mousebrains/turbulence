@@ -365,6 +365,9 @@ rsi-tpw pipeline VMP/*.p -o results/
 | `--salinity PSU\|measured` | Fixed salinity [PSU] fallback for viscosity (default: 35). **Ignored on conductivity-equipped instruments** — the pipeline resolves per-sample salinity from the measured JAC C/T, which takes precedence (see note below). `measured` maps to that automatic behavior (never treated as a number). |
 | `--temperature NAME\|degC` | Reference temperature for viscosity: a channel name, a fixed value [°C], or `auto` = first plausible of `T1`..`Tn`, `T`, `JAC_T` (default: auto; same semantics as `eps`). Recorded in the L4 products as `temperature_source`/`temperature_qc`. |
 | `--conductivity NAME` | Conductivity channel for the measured practical salinity (default: auto = `JAC_C` when present) |
+| `--chi-qc-criterion {auto,var_resolved,k_max_ratio}` | Resolution statistic of `chi_final`'s soft probe selection (default: `auto` = `var_resolved` under Method 1, `k_max_ratio` under Method 2). `k_max_ratio` reproduces a Method 1 product from before 2026-12. Also `chi.spectral_qc_criterion` |
+| `--var-resolved-min V` | Minimum `var_resolved` under that criterion (default: 0.5; 0.3 is the looser option). Also `chi.var_resolved_min` |
+| `--k-max-ratio-min R` | Minimum `K_max/kB` under the `k_max_ratio` criterion (default: 0.5; 1.0 is the stricter option). Also `chi.k_max_ratio_min` |
 | `--sort-resolution {noise,sample}` | What the temperature sort of the background `N2`/`dTdz` orders (default: `noise`, a key averaged to the sensor's noise-limited vertical resolution, on the instrument's slow-rate samples). `sample` sorts the slow channels as interpolated onto the fast grid, as before 2026-12; that grid gives no standard errors. Also `stratification.sort_resolution` in the YAML config |
 | `--significance K` | `K_T`/`Gamma` need `\|dTdz\|` >= K x `dTdz_se`, `Gamma`/`K_rho` need `N2` >= K x `N2_se` (default: 3; `0` = no gate, as before 2026-12). Also `stratification.significance` |
 

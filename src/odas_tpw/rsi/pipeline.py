@@ -28,10 +28,15 @@ from odas_tpw.chi.l3_chi import process_l3_chi
 from odas_tpw.chi.l4_chi import (
     _CHI_FOM_LIMIT,
     _CHI_K_MAX_RATIO_MIN,
+    _CHI_VAR_RESOLVED_MIN,
+    CHI_QC_CRITERION,
     L4ChiData,
     chi_final_and_fallback,
     process_l4_chi_epsilon,
     process_l4_chi_fit,
+    qc_limit_text,
+    validate_qc_criterion,
+    validate_qc_minimum,
 )
 from odas_tpw.rsi.adapter import pfile_to_l1data
 from odas_tpw.rsi.binning import bin_by_depth
@@ -58,8 +63,9 @@ _CHI_HP_CUT = 0.25
 # (K_T/Gamma) are the SINGLE source of truth in l4_chi.py (imported above), so
 # the reported L4ChiData.chi_final and the mixing products here are guaranteed
 # to filter with identical limits — they cannot drift out of sync. The band
-# mirrors the chi-from-epsilon fom_limit in window.py and the K_max_ratio >= 0.5
-# convention (77% of the model variance in band; see CLAUDE.md).
+# mirrors the chi-from-epsilon fom_limit in window.py. The RESOLUTION criterion
+# is the one the L4ChiData applied (var_resolved >= 0.5 for Method 1,
+# K_max_ratio >= 0.5 for Method 2 by default; l4_chi.CHI_QC_CRITERIA).
 
 
 def _qc_chi_final(
@@ -69,6 +75,10 @@ def _qc_chi_final(
     fom_limit: float = _CHI_FOM_LIMIT,
     k_max_ratio_min: float = _CHI_K_MAX_RATIO_MIN,
     use_qc_fallback: bool = False,
+    *,
+    var_resolved: np.ndarray | None = None,
+    criterion: str = "k_max_ratio",
+    var_resolved_min: float = _CHI_VAR_RESOLVED_MIN,
 ) -> np.ndarray:
     """Per-window geometric-mean chi over probes that pass spectral QC.
 
@@ -86,8 +96,23 @@ def _qc_chi_final(
     spectral test is a finite number with no evidence behind it, and nothing
     downstream could tell it apart (issue #180 F04). Set True to restore the
     pre-#180 behaviour.
+
+    ``criterion`` is the APPLIED resolution criterion, as
+    :func:`odas_tpw.chi.l4_chi.chi_final_and_fallback` takes it: ``"k_max_ratio"``
+    (the default of this helper, and the only one before 2026-12) or
+    ``"var_resolved"``, which tests ``var_resolved >= var_resolved_min``
+    instead of ``k_max_ratio >= k_max_ratio_min``.
     """
-    res = chi_final_and_fallback(chi, fom, k_max_ratio, fom_limit, k_max_ratio_min)
+    res = chi_final_and_fallback(
+        chi,
+        fom,
+        k_max_ratio,
+        fom_limit,
+        k_max_ratio_min,
+        var_resolved=var_resolved,
+        criterion=criterion,
+        var_resolved_min=var_resolved_min,
+    )
     if use_qc_fallback:
         return res.chi_final
     return np.where(res.qc_fallback, np.nan, res.chi_final)
@@ -256,6 +281,9 @@ def run_pipeline(
     fit_method: str = "iterative",
     chi_first_bin: int = FIRST_BIN,
     chi_noise_subtraction: str = NOISE_SUBTRACTION,
+    chi_qc_criterion: str = CHI_QC_CRITERION,
+    chi_var_resolved_min: float = _CHI_VAR_RESOLVED_MIN,
+    chi_k_max_ratio_min: float = _CHI_K_MAX_RATIO_MIN,
     # Chain selection
     compute_chi_epsilon: bool = True,
     compute_chi_fit: bool = False,
@@ -318,6 +346,17 @@ def run_pipeline(
         How the noise model is subtracted in the chi amplitude (``[chi]
         noise_subtraction``; :data:`odas_tpw.chi.chi.NOISE_SUBTRACTION`, issue
         #284). ``"clipped"`` reproduces a product from before the change.
+    chi_qc_criterion : {"auto", "var_resolved", "k_max_ratio"}
+        Resolution criterion of the soft spectral QC behind ``chi_final``,
+        ``K_T`` and ``Gamma`` (``[chi] spectral_qc_criterion``;
+        :data:`odas_tpw.chi.l4_chi.CHI_QC_CRITERIA`). ``"auto"``:
+        ``var_resolved >= chi_var_resolved_min`` for Method 1 (L4_chi_epsilon),
+        ``K_max_ratio >= chi_k_max_ratio_min`` for Method 2 (L4_chi_fit).
+        ``"k_max_ratio"`` reproduces a product from before 2026-12.
+    chi_var_resolved_min, chi_k_max_ratio_min : float
+        The limits (``[chi] var_resolved_min``, ``[chi] k_max_ratio_min``;
+        0.5 each). 0.3 is the documented looser ``var_resolved`` option and 1.0
+        the stricter ``K_max_ratio`` one for Method 2.
     (all other params documented in plan)
 
     Returns
@@ -341,6 +380,9 @@ def run_pipeline(
     chi_noise_subtraction = validate_noise_subtraction(
         chi_noise_subtraction, where="chi_noise_subtraction"
     )
+    chi_qc_criterion = validate_qc_criterion(chi_qc_criterion, "chi_qc_criterion")
+    chi_var_resolved_min = validate_qc_minimum(chi_var_resolved_min, "chi_var_resolved_min")
+    chi_k_max_ratio_min = validate_qc_minimum(chi_k_max_ratio_min, "chi_k_max_ratio_min")
 
     if diss_length is None:
         diss_length = 4 * fft_length
@@ -402,6 +444,9 @@ def run_pipeline(
                 fit_method=fit_method,
                 chi_first_bin=chi_first_bin,
                 chi_noise_subtraction=chi_noise_subtraction,
+                chi_qc_criterion=chi_qc_criterion,
+                chi_var_resolved_min=chi_var_resolved_min,
+                chi_k_max_ratio_min=chi_k_max_ratio_min,
                 compute_chi_epsilon=compute_chi_epsilon,
                 compute_chi_fit=compute_chi_fit,
                 bin_size=bin_size,
@@ -454,6 +499,9 @@ def _pipeline_one_file(
     goodman: bool,
     sort_resolution: str = "noise",
     significance: float = 3.0,
+    chi_qc_criterion: str = CHI_QC_CRITERION,
+    chi_var_resolved_min: float = _CHI_VAR_RESOLVED_MIN,
+    chi_k_max_ratio_min: float = _CHI_K_MAX_RATIO_MIN,
 ) -> None:
     """Process one .P file (run_pipeline's per-file body)."""
     from odas_tpw.rsi.helpers import (
@@ -606,6 +654,9 @@ def _pipeline_one_file(
             fit_method=fit_method,
             chi_first_bin=chi_first_bin,
             chi_noise_subtraction=chi_noise_subtraction,
+            chi_qc_criterion=chi_qc_criterion,
+            chi_var_resolved_min=chi_var_resolved_min,
+            chi_k_max_ratio_min=chi_k_max_ratio_min,
             compute_chi_epsilon=compute_chi_epsilon,
             compute_chi_fit=compute_chi_fit,
             bin_size=bin_size,
@@ -670,6 +721,9 @@ def _process_profile(
     sort_resolution: str = "noise",
     significance: float = 3.0,
     se_notes: list[str] | None = None,
+    chi_qc_criterion: str = CHI_QC_CRITERION,
+    chi_var_resolved_min: float = _CHI_VAR_RESOLVED_MIN,
+    chi_k_max_ratio_min: float = _CHI_K_MAX_RATIO_MIN,
 ) -> xr.Dataset | None:
     """Process a single profile: L1→L2→L3→L4→chi→binning→NetCDF."""
     s_slow, e_slow = prof_slice
@@ -784,6 +838,9 @@ def _process_profile(
                         f_AA=f_AA,
                         first_bin=chi_first_bin,
                         noise_subtraction=chi_noise_subtraction,
+                        qc_criterion=chi_qc_criterion,
+                        var_resolved_min=chi_var_resolved_min,
+                        k_max_ratio_min=chi_k_max_ratio_min,
                     )
                     n_valid = np.sum(np.isfinite(l4_chi_eps.chi_final))
                     logger.info(f"Chi (Method 1): {n_valid} valid estimates")
@@ -800,6 +857,9 @@ def _process_profile(
                         f_AA=f_AA,
                         first_bin=chi_first_bin,
                         noise_subtraction=chi_noise_subtraction,
+                        qc_criterion=chi_qc_criterion,
+                        var_resolved_min=chi_var_resolved_min,
+                        k_max_ratio_min=chi_k_max_ratio_min,
                     )
                     n_valid = np.sum(np.isfinite(l4_chi_fit_result.chi_final))
                     logger.info(f"Chi (Method 2): {n_valid} valid estimates")
@@ -902,10 +962,34 @@ def _process_profile(
             # QC the per-probe chi before the mixing products (K_T/Gamma) so a
             # high-fom / poorly-resolved thermistor window cannot bias them. This
             # matches chi_primary.chi_final, which is now QC'd at the source with
-            # the same thresholds; the raw per-probe chi_primary.chi array is what
-            # the L4_chi output carries for traceability.
+            # the same criterion and thresholds (read back from chi_primary, so
+            # the two cannot differ); the raw per-probe chi_primary.chi array is
+            # what the L4_chi output carries for traceability.
+            mix_criterion = chi_primary.qc_criterion or "k_max_ratio"
+            mix_vr_min = (
+                _CHI_VAR_RESOLVED_MIN
+                if chi_primary.qc_var_resolved_min is None
+                else chi_primary.qc_var_resolved_min
+            )
+            mix_kmr_min = (
+                _CHI_K_MAX_RATIO_MIN
+                if chi_primary.qc_k_max_ratio_min is None
+                else chi_primary.qc_k_max_ratio_min
+            )
             chi_for_mixing = _qc_chi_final(
-                chi_primary.chi, chi_primary.fom, chi_primary.K_max_ratio
+                chi_primary.chi,
+                chi_primary.fom,
+                chi_primary.K_max_ratio,
+                k_max_ratio_min=mix_kmr_min,
+                var_resolved=chi_primary.var_resolved,
+                criterion=mix_criterion,
+                var_resolved_min=mix_vr_min,
+            )
+            gate_note = (
+                " NaN also where no probe passed chi's spectral QC "
+                f"(chi_qc_fallback=1): fom within a factor {_CHI_FOM_LIMIT:.4g} of 1 and "
+                f"{qc_limit_text(mix_criterion, mix_vr_min, mix_kmr_min)} "
+                f"(the {mix_criterion} criterion)."
             )
             # The coefficients need a gradient `significance` standard errors
             # from zero (#284 H3; 0 = no gate).
@@ -1010,7 +1094,7 @@ def _process_profile(
                         "comment": (
                             "K_T = chi / (2*(dT/dz)^2), Osborn & Cox (1972), "
                             "doi:10.1080/03091927208236085. NaN where "
-                            f"|dT/dz| < 1e-4 K/m{sig_T} (well-mixed)."
+                            f"|dT/dz| < 1e-4 K/m{sig_T} (well-mixed).{gate_note}"
                         ),
                         **sig_attr,
                     },
@@ -1025,7 +1109,7 @@ def _process_profile(
                             "(1982), doi:10.1175/1520-0485(1982)012<0256:DOTROD>"
                             "2.0.CO;2. epsilon paired from the nearest shear-"
                             f"probe window. NaN where N2 < 1e-9 s-2{sig_N} or "
-                            f"|dT/dz| < 1e-4 K/m{sig_T}. Canonical value ~0.2."
+                            f"|dT/dz| < 1e-4 K/m{sig_T}. Canonical value ~0.2.{gate_note}"
                         ),
                         **sig_attr,
                     },
@@ -1043,7 +1127,21 @@ def _process_profile(
                             f"N2 < 1e-9 s-2{sig_N} or K_rho > 10 m2 s-1 (physically "
                             "implausible diffusivity: the unbounded near-floor-N2 "
                             "artifact, or contaminated near-surface windows where "
-                            "epsilon is itself spurious)."
+                            "epsilon is itself spurious). NOT gated by chi's "
+                            "spectral QC: compare K_T with K_rho_K_T."
+                        ),
+                        **sig_attr,
+                    },
+                ),
+                "K_rho_K_T": (
+                    np.where(np.isfinite(mix.K_T), mix.K_rho, np.nan),
+                    {
+                        "units": "m2 s-1",
+                        "long_name": "K_rho in the windows that carry a K_T",
+                        "comment": (
+                            "K_rho where K_T is finite, NaN elsewhere: the Osborn "
+                            "diffusivity over the sample of windows K_T is built "
+                            f"from, for a like-for-like comparison.{gate_note}"
                         ),
                         **sig_attr,
                     },
@@ -1111,6 +1209,9 @@ def _process_profile(
             noise_subtraction = getattr(chi_primary, "noise_subtraction", None)
             if noise_subtraction is not None and noise_subtraction != "clipped":
                 binned.attrs["noise_subtraction"] = str(noise_subtraction)
+            # The soft-QC gate behind the binned chi, K_T and Gamma, under the
+            # L4 chi file's attribute names.
+            binned.attrs.update(_chi_qc_attrs(chi_primary))
 
         stamp_provenance(binned.attrs, "binning (L5)", inherit=False)
         binned.to_netcdf(prof_dir / "L5_binned.nc")
@@ -1297,6 +1398,36 @@ def _write_l4_epsilon(
     ds.to_netcdf(path)
 
 
+def _chi_qc_attrs(l4_chi: L4ChiData) -> dict[str, Any]:
+    """The ``chi_spectral_qc_*`` attributes of the gate *l4_chi*'s chi_final used.
+
+    The perturb products' names. Only the limit of the APPLIED resolution
+    criterion is written. An object built without the record is
+    ``K_max_ratio >= 0.5``, the only gate before 2026-12.
+    """
+    criterion = l4_chi.qc_criterion or "k_max_ratio"
+    attrs: dict[str, Any] = {
+        "chi_spectral_qc": "true",
+        "chi_spectral_qc_fom_limit": float(
+            _CHI_FOM_LIMIT if l4_chi.qc_fom_limit is None else l4_chi.qc_fom_limit
+        ),
+        "chi_spectral_qc_criterion": criterion,
+    }
+    if criterion == "var_resolved":
+        attrs["chi_spectral_qc_var_resolved_min"] = float(
+            _CHI_VAR_RESOLVED_MIN
+            if l4_chi.qc_var_resolved_min is None
+            else l4_chi.qc_var_resolved_min
+        )
+    else:
+        attrs["chi_spectral_qc_K_max_ratio_min"] = float(
+            _CHI_K_MAX_RATIO_MIN
+            if l4_chi.qc_k_max_ratio_min is None
+            else l4_chi.qc_k_max_ratio_min
+        )
+    return attrs
+
+
 def _write_l4_chi(
     l4_chi: L4ChiData,
     path: Path,
@@ -1319,6 +1450,13 @@ def _write_l4_chi(
     """
     n_gradt = l4_chi.n_gradt
     probe_names = [f"T{i + 1}" for i in range(n_gradt)]
+    # The soft-QC gate chi_final was formed with, as the L4ChiData records it.
+    qc_attrs = _chi_qc_attrs(l4_chi)
+    qc_text = qc_limit_text(
+        qc_attrs["chi_spectral_qc_criterion"],
+        qc_attrs.get("chi_spectral_qc_var_resolved_min", _CHI_VAR_RESOLVED_MIN),
+        qc_attrs.get("chi_spectral_qc_K_max_ratio_min", _CHI_K_MAX_RATIO_MIN),
+    )
 
     ds = xr.Dataset(
         {
@@ -1352,7 +1490,9 @@ def _write_l4_chi(
                     "flag_meanings": "at_least_one_probe_passed no_probe_passed",
                     "comment": (
                         "1 where NO probe passed the two-sided fom band with "
-                        "K_max_ratio >= 0.5, so chi_final is the geometric mean of "
+                        f"{qc_text} (the resolution criterion applied: global "
+                        "attributes chi_spectral_qc_*), so chi_final is the "
+                        "geometric mean of "
                         "probes that all failed spectral QC. The value is reported "
                         "(no window is lost) but it is EXCLUDED from K_T / Gamma / "
                         "K_rho by default: a mixing coefficient built from a chi "
@@ -1423,6 +1563,50 @@ def _write_l4_chi(
                     "long_name": "K_max to Batchelor wavenumber ratio",
                 },
             ),
+            "var_resolved": (
+                ["probe", "time"],
+                (
+                    np.full_like(l4_chi.fom, np.nan)
+                    if l4_chi.var_resolved is None
+                    else l4_chi.var_resolved
+                ),
+                {
+                    "units": "1",
+                    "long_name": "Batchelor gradient-spectrum variance-resolved fraction",
+                    "comment": (
+                        "Fraction of the model temperature-gradient (Batchelor/"
+                        "Kraichnan) variance within the band [K_min, K_max] chi "
+                        "integrated, relative to the full spectrum; NO FP07 |H|^2 "
+                        "attenuation. The resolution criterion of the soft spectral "
+                        "QC under Method 1 (var_resolved >= var_resolved_min). NOT "
+                        "the L4_epsilon product's var_resolved, which is the Nasmyth "
+                        "shear fraction."
+                    ),
+                },
+            ),
+            "var_resolved_sensor": (
+                ["probe", "time"],
+                (
+                    np.full_like(l4_chi.fom, np.nan)
+                    if l4_chi.var_resolved_sensor is None
+                    else l4_chi.var_resolved_sensor
+                ),
+                {
+                    "units": "1",
+                    "long_name": "sensor-weighted resolved fraction of the gradient variance",
+                    "comment": (
+                        "Integral over the band [K_min, K_max] of the model gradient "
+                        "spectrum times the FP07 |H|^2, divided by the model's "
+                        "variance over all wavenumbers: the fraction of the true "
+                        "gradient variance the sensor-attenuated, band-limited "
+                        "measurement contains, and the reciprocal of the total "
+                        "correction the estimate applied. var_resolved is the same "
+                        "ratio without |H|^2. REPORTED, NOT GATED "
+                        "(docs/chi_mathematics.md). NaN where the correction could "
+                        "not be integrated."
+                    ),
+                },
+            ),
             "sea_water_pressure": (
                 ["time"],
                 l4_chi.pres,
@@ -1458,6 +1642,8 @@ def _write_l4_chi(
             "method": l4_chi.method,
         },
     )
+    # The soft-QC gate behind chi_final (and K_T / Gamma).
+    ds.attrs.update(qc_attrs)
     # The chi band's lowest FFT bin (issue #191), as chi_io records it: only a
     # value other than 1, so the attr's absence means bin 1.
     first_bin = getattr(l4_chi, "first_bin", None)

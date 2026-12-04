@@ -83,6 +83,15 @@ DEFAULTS: dict[str, dict] = {
         # before the key existed, it is dropped from the canonical view so
         # those hashes are unchanged.
         "noise_subtraction": "signed",
+        # The soft spectral QC behind chi_final, K_T and Gamma: its resolution
+        # criterion (chi.l4_chi.CHI_QC_CRITERIA; auto = var_resolved for
+        # Method 1, k_max_ratio for Method 2) and limits. Read by `rsi-tpw
+        # pipeline` only: the `rsi-tpw chi` product is per probe and applies
+        # no gate, so the keys are left out of its canonical view (hash and
+        # config.yaml) and never reach it.
+        "spectral_qc_criterion": "auto",
+        "var_resolved_min": 0.5,
+        "k_max_ratio_min": 0.5,
         "salinity": None,
         "temperature": "auto",
         "conductivity": "auto",
@@ -113,6 +122,11 @@ DEFAULTS: dict[str, dict] = {
 # hash of every chi run from before the key existed is unchanged.
 _CHI_DROP_WHEN_UNSET = ("fp07_response", "fp07_slow_response")
 
+# [chi] keys only `rsi-tpw pipeline` reads (the soft-QC gate of chi_final). The
+# `rsi-tpw chi` product applies no gate, so they are never part of its hash,
+# its config.yaml or its keyword arguments.
+CHI_PIPELINE_ONLY_KEYS = ("spectral_qc_criterion", "var_resolved_min", "k_max_ratio_min")
+
 
 class _RsiConfigManager(ConfigManager):
     def _section_view_postprocess(self, section: str, mapping: dict) -> dict:
@@ -120,6 +134,7 @@ class _RsiConfigManager(ConfigManager):
             return {
                 k: v for k, v in mapping.items()
                 if not (k in _CHI_DROP_WHEN_UNSET and v is None)
+                and k not in CHI_PIPELINE_ONLY_KEYS
             }
         if section == "epsilon":
             # At the values that reproduce the code from before each key
@@ -176,6 +191,15 @@ class _RsiConfigManager(ConfigManager):
             from odas_tpw.chi.chi import validate_noise_subtraction
 
             validate_noise_subtraction(noise_subtraction, where="[chi] noise_subtraction")
+        from odas_tpw.chi.l4_chi import validate_qc_criterion, validate_qc_minimum
+
+        if chi.get("spectral_qc_criterion") is not None:
+            validate_qc_criterion(
+                chi["spectral_qc_criterion"], where="[chi] spectral_qc_criterion"
+            )
+        for key in ("var_resolved_min", "k_max_ratio_min"):
+            if chi.get(key) is not None:
+                validate_qc_minimum(chi[key], where=f"[chi] {key}")
         slow = (config.get("chi") or {}).get("fp07_slow_response")
         if slow is not None:
             from odas_tpw.chi.fp07_slow import parse_slow_response
@@ -289,6 +313,14 @@ chi:
                         # noise, which reads high near the noise floor
                         # (issue #284) and reproduces a product made
                         # before the change
+  spectral_qc_criterion: auto  # rsi-tpw pipeline only: the resolution
+                        # statistic chi_final's probe selection uses beside
+                        # the fom band. auto = var_resolved under Method 1
+                        # (kB from epsilon), k_max_ratio under Method 2;
+                        # k_max_ratio reproduces a Method 1 product made
+                        # before 2026-12
+  var_resolved_min: 0.5 # var_resolved criterion (0.3 = the looser option)
+  k_max_ratio_min: 0.5  # k_max_ratio criterion (1.0 = the stricter option)
   salinity: null        # PSU value, or "measured" (JAC/selected C+T) (null = 35, fixed S)
   temperature: auto     # reference temperature for viscosity/kappa_T: auto =
                         # first plausible of T1..Tn, T, JAC_T; a channel name
