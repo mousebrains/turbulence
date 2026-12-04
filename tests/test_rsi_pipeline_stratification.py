@@ -28,10 +28,17 @@ MAIN = {
             0.0001644344153312856], 0.0001271963403334425),
     "dTdz": ([-0.005191683188987393, -0.01862856125952552, -0.008369774809019678,
               -0.082150615907379], -0.044882385781796805),
-    "K_T": ([np.nan, np.nan, 0.0003015240152314904, 3.23611657537607e-05],
-            7.670002680239118e-05),
-    "K_rho": ([1.513585317517083, np.nan, 6.092235928722827e-05, 3.866092556371211e-06],
-              9.48469269168723e-05),
+}
+# K_T (through Method-1 chi's kB) and K_rho use epsilon, and this pipeline has
+# no option for the epsilon estimator of before #284 (H5, M1, M2). So these are
+# NOT main's values: they are the legacy stratification with the present
+# epsilon, pinned when the two changes met. Against main (27aeaa1) they are
+# 1.009x in K_T and 1.04-1.15x in K_rho at these windows (medians 1.009, 1.004).
+LEGACY_STRAT_PRESENT_EPSILON = {
+    "K_T": ([np.nan, np.nan, 0.0003044171731626154, 3.2660498223682446e-05],
+            7.742484939111518e-05),
+    "K_rho": ([1.7341537854357405, np.nan, 6.32138503428439e-05, 4.026749100115379e-06],
+              9.52160900454792e-05),
 }
 AT = [0, 10, 31, 48]
 
@@ -124,7 +131,7 @@ class TestDefault:
 class TestLegacy:
     def test_reproduces_main(self, runs):
         ds, _ = runs["legacy"]
-        for name, (at, median) in MAIN.items():
+        for name, (at, median) in {**MAIN, **LEGACY_STRAT_PRESENT_EPSILON}.items():
             got = ds[name].values
             np.testing.assert_allclose(got[AT], at, rtol=1e-9, atol=0, err_msg=name)
             assert np.nanmedian(got) == pytest.approx(median, rel=1e-9), name

@@ -194,6 +194,10 @@ Note that perturb and `rsi-tpw` use different spectral defaults (perturb: `fft_s
 | `f_AA` | float | `98.0` | Anti-aliasing filter cutoff [Hz] |
 | `f_limit` | float | `null` | Upper frequency limit [Hz] (null = f_AA) |
 | `fit_order` | int | `3` | Polynomial fit order for Nasmyth integration |
+| `hp_correction` | bool | `true` | Divide the shear spectra by the response of the high-pass filter (Lueck et al. 2024, Sec. 3.3.3); `false` reproduces products made before 2026-12 |
+| `e10_model` | str | `lueck2024` | First estimate from the variance to 10 cpm: `lueck2024` (eq. 19, with the window's viscosity) or `odas` (one constant, before 2026-12) |
+| `isr_margin` | float | `1.0` | Inertial-subrange fit reported when the first estimate >= `isr_margin` x 1.5e-5 W/kg (`1.6` before 2026-12) |
+| `isr_log_bias_correction` | bool | `true` | Remove the log bias of the inertial-subrange fit (reads 15% low at 9.5 degrees of freedom otherwise); `false` is the ODAS fit |
 | `despike_thresh` | float | `8` | Despike threshold: ratio of the rectified high-passed signal to its low-passed envelope |
 | `despike_smooth` | float | `0.5` | Low-pass cutoff [Hz] for the despike envelope smoother |
 | `despike_half_width` | float | `0.04` | Shear spike removal half-width [s], in (0, 0.5]. The despiker replaces half of it before each detected spike and all of it after, so `0.04` (the ODAS default) replaces ~60 ms per spike and `0.01` ~14 ms. Narrow it for a narrow electrical pulse (a ~16 ms pulse at 20× the record rms: `0.04` → −0.05 dex, `0.02` → −0.01 to −0.02, `0.01` → +0.02 to +0.05 dex in epsilon); a pulse below `despike_thresh` is never detected at any half-width. At `0.04` the key leaves the stage signatures unchanged |

@@ -6,11 +6,14 @@ Steps:
   1. Divide each section into overlapping dissipation windows.
   2. Compute frequency spectra (Welch method, cosine window, 50% FFT overlap).
   3. Apply Goodman coherent-noise removal using vibration/accel signals.
-  4. Convert frequency spectra to wavenumber spectra using mean segment speed.
-  5. Record per-window pressure, temperature, speed, section number.
+  4. Correct the shear spectra for the L2 high-pass filter (Sec. 3.3.3).
+  5. Convert frequency spectra to wavenumber spectra using mean segment speed.
+  6. Record per-window pressure, temperature, speed, section number.
 """
 
 from __future__ import annotations
+
+import logging
 
 import numpy as np
 
@@ -23,7 +26,18 @@ from odas_tpw.scor160.io import (
     L3Data,
     L3Params,
 )
+from odas_tpw.scor160.l2 import hp_power_response
 from odas_tpw.scor160.spectral import csd_matrix_batch
+
+logger = logging.getLogger(__name__)
+
+#: A high-pass correction above this at the first non-zero FFT bin is reported
+#: (never capped).  The recommended cutoff, half that bin's frequency, gives
+#: 1.5625; a cutoff AT the bin gives 4.  The per-segment detrend already
+#: removes part of what a segment holds at that bin (about 15% of white noise,
+#: more of a red spectrum), and the filter response is steep there, so a large
+#: factor multiplies leakage rather than restoring signal.
+HP_CORRECTION_WARN = 2.0
 
 # Macoun & Lueck (2004) spatial response correction constants
 MACOUN_LUECK_K_MAX = 150  # cpm — correction not applied above this wavenumber
@@ -57,6 +71,36 @@ def _build_window_arrays(
             vib_windows[w] = l2.vib[:, s : s + diss_length].T
 
     return shear_windows, vib_windows
+
+
+def hp_spectral_correction(F: np.ndarray, fs: float, f_hp: float) -> np.ndarray:
+    """Factor that undoes the L2 high-pass in a shear frequency spectrum.
+
+    Lueck et al. (2024, Sec. 3.3.3): "the spectra should be corrected for the
+    first-order, high-pass filter applied both forwards and backwards at L2",
+    by the inverse of its magnitude-squared response, ``[1 + (f_HP/f)^2]^2``
+    (1.5625 at the first non-zero bin for the recommended ``f_HP`` of half
+    that bin).  The response comes from :func:`scor160.l2.hp_power_response`,
+    i.e. from the coefficients L2 filtered with.
+
+    The zero-frequency bin is left alone (factor 1): the filter's response is
+    0 there, the bin is not an estimate of the shear spectrum, and the
+    estimators treat it separately.
+
+    One factor serves the raw and the Goodman-cleaned spectra.  L2 runs the
+    SAME filter over shear and vibration, so every term of the cleaned
+    spectrum ``UU - UA AA^-1 AU`` carries ``|H_HP|^2`` exactly once (it
+    cancels between ``UA``, ``AU`` and ``AA^-1``) and the coherent-noise
+    removal is unchanged by correcting afterwards (the cleaned spectra then
+    match the ATOMIX Faroe Bank reference to 1.000 at bins 1-5, with no
+    scatter; docs/atomix_benchmark.md).  The vibration spectra need the same
+    factor only if they are published, and L3Data does not carry them.
+    """
+    corr = np.ones(len(F))
+    if f_hp > 0:
+        pos = F > 0
+        corr[pos] = 1.0 / hp_power_response(F[pos], fs, f_hp)
+    return corr
 
 
 def _apply_macoun_lueck(kcyc: np.ndarray) -> np.ndarray:
@@ -247,6 +291,24 @@ def process_l3(l2: L2Data, l1: L1Data, params: L3Params) -> L3Data:
 
     groups = window_groups(l2.section_number, params)
 
+    # Once per call, not per window: say so when the high-pass correction is
+    # large.  Nothing is capped or changed.
+    if params.hp_correction and params.HP_cut > 0 and n_freq > 1:
+        f1 = fs / nfft
+        hp_first = float(hp_spectral_correction(np.array([0.0, f1]), fs, params.HP_cut)[1])
+        if hp_first > HP_CORRECTION_WARN:
+            logger.warning(
+                "High-pass correction is x%.2f at the first non-zero FFT bin "
+                "(%.3g Hz; HP_cut %.3g Hz, fft_length %d): the lowest bins are "
+                "dominated by detrend leakage and filter transients, not by "
+                "shear the correction can restore.  The recommended cutoff is "
+                "half the first bin's frequency (x1.5625).  Nothing is capped.",
+                hp_first,
+                f1,
+                params.HP_cut,
+                nfft,
+            )
+
     for sec_id, starts, diss_length_g in groups:
         n_windows = len(starts)
         if n_windows < 1:
@@ -295,6 +357,13 @@ def process_l3(l2: L2Data, l1: L1Data, params: L3Params) -> L3Data:
             )  # (n_windows, n_freq, n_shear)
         else:
             sh_freq_spec_clean = sh_freq_spec.copy()
+
+        # Undo the L2 high-pass (Lueck et al. 2024, Sec. 3.3.3), raw and
+        # cleaned alike: see hp_spectral_correction.
+        if params.hp_correction:
+            hp_corr = hp_spectral_correction(F, fs, params.HP_cut)
+            sh_freq_spec = sh_freq_spec * hp_corr[np.newaxis, :, np.newaxis]
+            sh_freq_spec_clean = sh_freq_spec_clean * hp_corr[np.newaxis, :, np.newaxis]
 
         # Per-window mean values
         for w in range(n_windows):

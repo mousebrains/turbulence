@@ -22,16 +22,22 @@ moored-horizontal profilers. This package re-processes the benchmark's own
 cleaned L3 spectra through its epsilon estimator and compares against the
 published L4 dissipation.
 
-Re-run at the v0.4.0 release commit, 1416 spectra pooled across probes:
+Re-run after [issue #284](https://github.com/mousebrains/turbulence/issues/284)
+(2026-12), 1416 spectra pooled across probes, in the reference's convention
+(inertial-subrange log-bias correction off, see below):
 
 | Dataset | Spectra | log10 bias | log10 RMSD | r | Within 0.5 decade |
 |---------|---------|-----------|-----------|-----|------------------|
-| Faroe Bank Channel (VMP2000) | 684 | +0.009 | 0.012 | 1.000 | 100% |
-| Haro Strait (VMP250) | 64 | +0.009 | 0.025 | 0.999 | 100% |
-| Haro Strait, constant speed | 64 | +0.007 | 0.023 | 0.999 | 100% |
-| Rockall Trough (Epsilometer) | 362 | +0.089 | 0.096 | 0.999 | 100% |
-| Baltic Sea (MSS90-L) | 122 | +0.006 | 0.008 | 1.000 | 100% |
-| Minas Passage (MR1000) | 120 | +0.031 | 0.031 | 1.000 | 100% |
+| Faroe Bank Channel (VMP2000) | 684 | +0.002 | 0.003 | 1.000 | 100% |
+| Haro Strait (VMP250) | 64 | +0.006 | 0.014 | 1.000 | 100% |
+| Haro Strait, constant speed | 64 | +0.006 | 0.021 | 0.999 | 100% |
+| Rockall Trough (Epsilometer) | 362 | +0.087 | 0.095 | 0.999 | 100% |
+| Baltic Sea (MSS90-L) | 122 | +0.002 | 0.003 | 1.000 | 100% |
+| Minas Passage (MR1000) | 120 | +0.029 | 0.029 | 1.000 | 100% |
+
+At the v0.4.0 release the same table read +0.009 / 0.012, +0.009 / 0.025,
++0.007 / 0.023, +0.089 / 0.096, +0.006 / 0.008 and +0.031 / 0.031 (bias /
+RMSD); products carrying `software_version` 0.4.0 are of that estimator.
 
 Full per-level detail, including the L1 -> L2 and L1 -> L4 comparisons that
 cover the rest of the chain, is in [atomix_benchmark.md](atomix_benchmark.md).
@@ -53,6 +59,37 @@ cover the rest of the chain, is in [atomix_benchmark.md](atomix_benchmark.md).
   them with
   `rsi-tpw sensors --cal-dir` and `--diff-gain` before believing a level, and
   resolve an outlier by measurement, not by the fleet's consensus.
+- **Production departs from the reference on purpose in one place.** The
+  inertial-subrange fit averages the log of the spectrum, which reads low by
+  `exp(1.5 (psi(d/2) - ln(d/2)))` for `d` degrees of freedom (0.85 at the
+  9.5 of a 4 s window of 1 s FFTs with two accelerometers); ODAS and the
+  reference have that bias, and production now removes it
+  (`isr_log_bias_correction`, on by default; the attribute of that name on a
+  dissipation file says). Run that way, the entries with inertial-subrange
+  spectra read higher than the reference by what the correction predicts:
+  Haro Strait +0.017 and +0.016 (RMSD 0.038), Minas Passage +0.038 (0.038).
+- **One constant was chosen on this benchmark.** `X_ISR = 0.01`, the upper
+  limit of the inertial-subrange fit, was picked because the reference
+  matches it (ODAS 4.5.1 uses 0.02). The margin on the method switch, 1.6
+  until 2026-12 and also fitted here, is gone: with the e/e_10 model of
+  Lueck et al. (2024, eq. 19) no margin is needed.
+- **The estimator reads low when few FFT bins lie below `K_95`**, a bias the
+  benchmark shares and cannot show. On a synthetic Nasmyth spectrum run
+  through the whole chain (1 s FFT, 4 s window; median over truth, n = 1194
+  per cell):
+
+  | speed | 1e-10 | 1e-9 | 1e-8 | 1e-7 | 1e-6 W/kg |
+  |---|---|---|---|---|---|
+  | 0.3 m/s | 0.48 | 0.76 | 0.87 | 0.93 | 0.97 |
+  | 0.7 m/s | 0.84 | 0.93 | 0.97 | 0.98 | 0.99 |
+  | 1.0 m/s | 0.92 | 0.97 | 0.98 | 0.99 | 0.99 |
+
+  Before the high-pass correction of 2026-12 the first row was 0.36, 0.58,
+  0.76, 0.87, 0.93; with a 0.5 s FFT it is 0.12, 0.32, 0.71, 0.87, 0.95
+  now. The 1e-10 column rests on 5 to 7 bins (1 to 3 at 0.3 m/s) of a
+  noise-free synthetic; treat it as the sign and rough size of the effect,
+  not a correction factor. Full table and what causes the remainder:
+  [epsilon_mathematics.md](epsilon_mathematics.md), Section 6.
 - **The two VMP250 entries rest on 64 spectra each.** Their third digit is
   not meaningful.
 - **Speed is an input, not a validated output.** Epsilon scales steeply with
@@ -335,6 +372,9 @@ numbers, what epsilon was validated against, and what chi's systematic is.
 > relative field; the absolute level carries an estimated systematic
 > uncertainty of order 1.5x arising from the FP07 time-constant correction,
 > which is not independently anchored.
+
+(Those are v0.4.0's numbers. For a later version quote the table above:
+0.003-0.095 in the reference's convention.)
 
 Cite the **version** DOI, not the concept DOI, when the numbers matter --
 the concept DOI resolves to whatever the latest release happens to be, which

@@ -225,6 +225,15 @@ DEFAULTS: dict[str, dict] = {
         # Method 1's epsilon, chi -- but not profiles, whose data it leaves
         # alone.
         "record_locked_shear": False,
+        # Estimator conventions (issue #284; rsi.dissipation._compute_epsilon).
+        # Each is in the stage signature at every value, the default included:
+        # the defaults changed the numbers, so a product made before them is a
+        # different version. hp_correction false, e10_model odas, isr_margin
+        # 1.6 and isr_log_bias_correction false reproduce those products.
+        "hp_correction": True,
+        "e10_model": "lueck2024",
+        "isr_margin": 1.0,
+        "isr_log_bias_correction": True,
         "salinity": None,
         "epsilon_minimum": 1e-13,
         "T_source": None,  # reference temperature for seawater
@@ -1625,6 +1634,25 @@ epsilon:
                           # nothing on clean shear. Re-versions diss and chi,
                           # not profiles.
                           # See the record_locked_* attrs on the diss files.
+  hp_correction: true     # divide the shear spectra by the response of the
+                          # shear high-pass (Lueck et al. 2024, Sec. 3.3.3),
+                          # which leaves the first FFT bin at 0.64 otherwise.
+                          # false = products from before 2026-12, and ODAS.
+  e10_model: lueck2024    # model for the first estimate e_1 that picks the
+                          # method and the first integration limit:
+                          # lueck2024 = Lueck et al. 2024 eq. 19, with each
+                          # window's viscosity; odas = one constant for every
+                          # viscosity (products from before 2026-12)
+  isr_margin: 1.0         # e_1 >= isr_margin * 1.5e-5 W/kg switches a window
+                          # from spectral integration to the inertial-subrange
+                          # fit. 1.0 = Lueck et al. 2024 and ODAS; it was 1.6
+                          # (with e10_model: odas) before 2026-12.
+  isr_log_bias_correction: true  # remove the log bias of the inertial-subrange
+                          # fit: without it those estimates (epsilon above
+                          # ~1.5e-5 W/kg) read low by exp(1.5 (psi(d/2) -
+                          # ln(d/2))), d = dof_spec: 0.85 at fft 1 s / diss
+                          # 4 s with two accelerometers. false = ODAS and the
+                          # ATOMIX reference values, which carry the bias.
   salinity: null          # viscosity salinity: null = fixed 35; a number =
                           # that fixed PSU; "measured" = per-profile from
                           # C/T/P (TEOS-10, needs conductivity); "hotel" (or

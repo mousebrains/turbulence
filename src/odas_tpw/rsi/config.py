@@ -48,6 +48,13 @@ DEFAULTS: dict[str, dict] = {
         # Subtract shear interference locked to the .p data record
         # (rsi.record_locked). Dropped from the canonical view while false.
         "record_locked_shear": False,
+        # Estimator conventions (issue #284). In the hash at every value: the
+        # defaults changed the numbers. hp_correction false, e10_model odas,
+        # isr_margin 1.6, isr_log_bias_correction false = before 2026-12.
+        "hp_correction": True,
+        "e10_model": "lueck2024",
+        "isr_margin": 1.0,
+        "isr_log_bias_correction": True,
         "salinity": None,
         "temperature": "auto",
         "conductivity": "auto",
@@ -236,6 +243,17 @@ epsilon:
                         # corrects only samples where the per-profile record
                         # mean is significant. Needs a .p file or a profile
                         # NetCDF from rsi-tpw prof
+  hp_correction: true   # divide the shear spectra by the response of the
+                        # shear high-pass (Lueck et al. 2024, Sec. 3.3.3);
+                        # false = before 2026-12, and ODAS
+  e10_model: lueck2024  # first estimate e_1: lueck2024 = Lueck et al. 2024
+                        # eq. 19 with each window's viscosity; odas = one
+                        # constant for every viscosity (before 2026-12)
+  isr_margin: 1.0       # e_1 >= isr_margin * 1.5e-5 W/kg selects the
+                        # inertial-subrange fit (1.6 before 2026-12)
+  isr_log_bias_correction: true  # remove the log bias of the inertial-subrange
+                        # fit, exp(1.5 (psi(d/2) - ln(d/2))) for d = dof_spec
+                        # (0.85 at 9.5); false = ODAS and the ATOMIX reference
   salinity: null        # PSU value, or "measured" (JAC/selected C+T) (null = 35, fixed S)
   temperature: auto     # reference temperature for viscosity: auto = first
                         # plausible of T1..Tn, T, JAC_T; a channel name (QC
