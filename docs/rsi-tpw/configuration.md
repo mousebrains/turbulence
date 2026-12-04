@@ -137,6 +137,33 @@ to order.
 
 ---
 
+### `stratification` — Background Stratification (pipeline only)
+
+Read by `rsi-tpw pipeline`, the only `rsi-tpw` command that computes `N2`,
+`dTdz` and the mixing coefficients (`K_T`, `Gamma`, `K_rho`, in
+`L4_chi_epsilon.nc` and the binned products). It is not part of any epsilon or
+chi output-directory hash.
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `sort_resolution` | `"noise"` \| `"sample"` | `"noise"` | What the temperature sort orders. `noise`: a key box-car averaged to the sensor's noise-limited vertical resolution, on the instrument's own slow-rate temperature, salinity and pressure samples, so sensor noise is not sorted into a gradient and `N2_se`/`dTdz_se` count each sample once. `sample`: the raw samples of the slow channels as interpolated onto the fast grid, which is what the pipeline did before 2026-12. That grid has no sample noise to measure and holds each slow sample `fs_fast/fs_slow` times, so under `sample` the standard errors are NaN (attribute `se_void`) and a WARNING is logged once per file. CLI: `--sort-resolution`. |
+| `significance` | float | `3.0` | `K_T` and `Gamma` are NaN where `\|dTdz\|` < this x `dTdz_se`, `Gamma` and `K_rho` where `N2` < this x `N2_se`; `0` = no gate, as before 2026-12. NaN standard errors pass nothing, so `sort_resolution: sample` needs `significance: 0`. The values that survive the gate are biased low near the threshold ([table](../mixing_efficiency.md#what-the-significance-gate-does-to-a-mean)). CLI: `--significance`. |
+
+Both are recorded on the product: `sort_resolution` on `N2`, `dTdz` and their
+standard errors, `significance` on the three coefficients. Before 2026-12-03
+the pipeline computed its stratification on the fast-grid interpolation
+whatever was requested: the `noise` sort was inert there (`N2` and `dTdz`
+identical to the `sample` sort's in 49 of 49 windows of
+`tests/data/SN479_0006.p`) and the standard errors were too small by the
+square root of the interpolation factor (`dTdz_se` 2.84x, range 2.72-3.06, and
+`N2_se` 2.87x, 2.84-3.35, over those windows; 8 fast samples per slow one),
+while the product was stamped `sort_resolution = noise` (issue #284). From the
+slow samples that file's `N2` is 0.982-1.009 and its `dTdz` 0.996-1.004 of the
+earlier values: the cast is strongly stratified, so the sort had little noise
+to order.
+
+---
+
 ## Example Configuration File
 
 ```yaml

@@ -524,6 +524,9 @@ decision; the table is what it has to be consistent with.
   commit from `software_version`, and take any chi statement from the
   documentation at that commit.
 
+(Those are v0.4.0's numbers. For a later version quote the table above:
+0.003-0.095 in the reference's convention.)
+
 Cite the **version** DOI, not the concept DOI, when the numbers matter --
 the concept DOI resolves to whatever the latest release happens to be, which
 is not what produced your figures. Both are listed in

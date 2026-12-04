@@ -531,6 +531,38 @@ What remains:
 - **The assumed `d` against the estimator's.** In the same time-series runs the effective degrees of freedom of the ISR bins, from `E[ln X] - ln E[X]`, are 9.7 to 10.0 where `1.9 * (7 - 2)` = 9.5 is assumed, 13.4 to 13.7 against 13.3 (7 segments, no accelerometers), 5.8 to 5.9 against 5.7 (3, none) and 1.98 to 2.00 against 1.9 (3, two): within about 5%, the assumed value on the low side, which over-corrects by under 1% for `d` of 5.7 or more (about 5% at 1.9, where the residual above is several times larger).
 - **Quality metrics.** The model now passes through the mean of the spectrum instead of its log-mean. On three VMP-250 files (127 ISR probe-windows, `d` = 9.5) the median `fom` of the ISR windows went from 1.14 to 1.05, `mad` from 0.207 to 0.210, `FM` from 0.816 to 0.828, and the share with `FM > 1.15` from 15% to 19% (n = 127, so 5 windows). Variance-method windows are untouched by this correction.
 
+### Log bias of the fit
+
+The fit sets the mean of the LOG of observed over model to zero (Lueck et al. 2024, eq. 20). A spectral estimate with `d` degrees of freedom is the true value times `chi2_d / d`, whose mean is 1 but whose mean log is negative:
+
+```
+E[ln(chi2_d / d)] = psi(d/2) - ln(d/2)          (about -1/d; psi is the digamma function)
+```
+
+so the fitted level sits below the true one and epsilon, which goes as the level to the 3/2, is low by `exp(1.5 * (psi(d/2) - ln(d/2)))`: 0.76 at `d` = 5.7, 0.85 at 9.5, 0.89 at 13.3, 0.92 at 19. ODAS has the same fit, so the ATOMIX reference values carry the bias and the benchmark cannot show it.
+
+By default the expectation is subtracted inside the fit (`bias` above), with `d = 1.9 * (num_ffts - n_v)`: the `num_ffts` half-overlapped segments of THAT window, less one per vibration signal removed by Goodman cleaning (never less than one segment). For a regular window this is the `dof_spec` attribute of the product. A near-bed window laid out with `bbl_diss_length` is shorter and uses its own count (3 segments where the regular window has 7 in the SUNRISE bottom-up layout), so its `d` is smaller than the attribute, which describes the regular window only. The flyer rule then keeps only bins within 0.5 decade of the fitted model, which truncates the same distribution, so in the two refit passes a bin inside that band has the expectation of the truncated distribution subtracted instead. Both numbers come from the chi-squared distribution alone ([`l4.py: isr_log_bias`](../src/odas_tpw/scor160/l4.py)); nothing is fitted to data. `isr_log_bias_correction: false` gives the ODAS fit, and the attribute of the same name on a dissipation file says which it is.
+
+A flyer that the 20% cap leaves in the fit keeps the untruncated expectation. For `d` of 5.7 or more, noise puts fewer than 2% of bins outside the band, so a spectrum with more than 20% there does not fit the model, and the correction is held to what noise explains. (Giving such a bin the expectation of the tail it sits in is the right statistics at `d` below 4, but on three real VMP files it multiplied the poorly fitting windows by up to 2.3; as implemented the largest factor there is 1.5.)
+
+Measured, ISR estimate over truth, on an exact Nasmyth spectrum times chi-squared noise (geometric mean, n = 1000 per case, 16 to 63 bins in the fit, epsilon 1e-5 to 1e-3 W/kg):
+
+| | `d` = 5.7 | 9.5 | 13.3 | 19 |
+|---|---|---|---|---|
+| uncorrected | 0.81–0.83 | 0.86–0.88 | 0.89–0.90 | 0.92–0.93 |
+| digamma term only, flyer rule not accounted for | 1.15–1.17 | 1.04–1.05 | 1.02 | 1.00 |
+| corrected | 0.97–0.99 | 0.97–1.00 | 0.99–1.00 | 0.99–1.00 |
+
+The medians of the corrected fit are 0.98 to 1.00 and its arithmetic means 1.00 to 1.01. The uncorrected fit sits above the bare theory (0.76, 0.85, 0.89, 0.92) because the flyer rule drops the long low tail; correcting with the digamma term alone therefore over-corrects, by 15% at `d` = 5.7.
+
+What remains:
+
+- **Few bins in the fit.** With 4 to 10 bins (a 0.5 s FFT, or a slow platform) the geometric mean of the corrected fit is 0.87 to 0.99 for `d` of 5.7 to 13.3 (0.72 to 0.89 uncorrected), while its arithmetic mean is 0.99 to 1.03. The fit range is chosen from the same noisy spectrum and the flyer band sits on a noisy level; the uncorrected fit has both effects too.
+- **Through the whole chain** (synthetic shear, L2 → L4, 0.7 m/s, 1 s or 2 s FFT, epsilon 3e-5 to 1e-3 W/kg, `d` = 5.7 to 32, n = 474 to 1590 per case) the corrected fit reads 0.94 to 0.99 (median) against 0.73 to 0.88 before, and the ISR estimate over the variance estimate of the same spectra, the step at the method switch, is 0.95 to 0.99 against 0.75 to 0.89. About 2% of what is left is the detrend loss in the first bin (Section 6), which the fit averages in. With a 0.5 s FFT, or at 0.3 m/s, the fit has few bins and reads 0.83 to 0.95 against 0.57 to 0.78 before (step 0.86 to 0.94 against 0.60 to 0.79).
+- **`d` below about 4** (a 3-segment near-bed window with two accelerometers has `d` = 1.9): at 3.8 the corrected fit reads 0.93 to 0.99 against 0.70 to 0.74; at 1.9 the 20% flyer cap binds and it reads about 0.58 against 0.27. Neither is a measurement to lean on. With the noise taken from time series through the spectral estimator and Goodman cleaning instead (0.7 m/s, 1 s FFT, 2 s windows, two white accelerometers, 1e-3 W/kg, n = 1200 probe-windows, three seeds), the 3-segment, two-accelerometer window reads 0.61 to 0.63 (geometric mean; medians 0.64 to 0.66) against 0.30 uncorrected: the correction is conservative there by design (previous paragraph) and still leaves the ISR estimate of such a window 35 to 40% low. An independent emulation gave 0.61 to 0.67. Without accelerometers the same 3-segment window (`d` = 5.7) reads 0.95 to 0.96 against 0.79 to 0.80.
+- **The assumed `d` against the estimator's.** In the same time-series runs the effective degrees of freedom of the ISR bins, from `E[ln X] - ln E[X]`, are 9.7 to 10.0 where `1.9 * (7 - 2)` = 9.5 is assumed, 13.4 to 13.7 against 13.3 (7 segments, no accelerometers), 5.8 to 5.9 against 5.7 (3, none) and 1.98 to 2.00 against 1.9 (3, two): within about 5%, the assumed value on the low side, which over-corrects by under 1% for `d` of 5.7 or more (about 5% at 1.9, where the residual above is several times larger).
+- **Quality metrics.** The model now passes through the mean of the spectrum instead of its log-mean. On three VMP-250 files (127 ISR probe-windows, `d` = 9.5) the median `fom` of the ISR windows went from 1.14 to 1.05, `mad` from 0.207 to 0.210, `FM` from 0.816 to 0.828, and the share with `FM > 1.15` from 15% to 19% (n = 127, so 5 windows). Variance-method windows are untouched by this correction.
+
 ### Output
 
 The method returns:
