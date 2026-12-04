@@ -419,6 +419,37 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   "Record framing".
 
 ### Changed
+- **Standalone `perturb bin` and `perturb combo` read only the given
+  configuration's own directories, and exit 1 when there are none (issue #284
+  H7).** Both used to glob every `{stage}_NN` directory under the output root
+  into the one directory the current configuration resolves to, the highest NN
+  winning, and printed "complete" with exit status 0 on an empty root.
+  - **Now:** each upstream directory is found by the signature `perturb run`
+    gives it, without creating anything. The configuration is read as given
+    (what `perturb run` writes) and with `files.trim`/`files.merge` false (what
+    `perturb profiles|diss|chi|ctd` write). A reading is used only when every
+    stage the configuration runs resolves under it, one reading serves all
+    stages, and of two usable readings the one with the better worst match
+    wins: the exact signature, then the one directory of the same
+    configuration and code under another output root text (INFO), then the one
+    written by another code version (WARNING, once per directory).
+  - **Refusal:** when no reading is complete the command lists what each
+    reading found for each stage, once, on stderr, exits 1, and writes
+    nothing: not `logs/`, not a missing output root.
+  - **Same options as the run:** `bin` and `combo` take `--p-file-root` and
+    `--hotel-file`, applied by the function `perturb run` uses. Both rewrite
+    hashed configuration, so without them the directories of a run that was
+    given either could not be found.
+  - **A stage disabled in the YAML:** `perturb chi` and `perturb ctd` force
+    their stage on. With `chi.enable` (or `ctd.enable`) false, the directory is
+    looked up with the same forcing; an exact match is binned/combined with an
+    INFO line saying so, and no match is skipped silently. A chi directory of
+    another configuration is no longer binned because it is there.
+  - **Not done:** the output root text is still hashed verbatim. Normalizing
+    it (`results/` to `results`) would change the signature of every directory
+    already on disk, so `-o root/` against `-o root` is recognized and named
+    in the log instead of being called another code version.
+  - Docs: `docs/perturb/cli.md`.
 - **`speed.method: pressure` on a glider is an error (perturb).** On a glider,
   \|dP/dt\| is the vertical rate, not the flow past the sensors, and it used
   to be accepted with a warning that only the worker logs showed. The RIOT 2026
@@ -441,6 +472,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   warns).
 
 ### Fixed
+- **Altitude-binned heights were high by ~0.7% of the water depth (perturb,
+  `binning.method: altitude`; issue #284 H4).** The per-profile `bottom_depth`
+  is a pressure in dbar and the bin coordinate a depth in meters; the height
+  was formed as `bottom_depth[dbar] - depth[m]`. On the SUNRISE
+  height-above-bottom combos the difference is a median 0.167 m (5-95%
+  0.127-0.326 m, n = 46,369 profiles), against 0.25 m bins.
+  - **Now:** the datum is converted where it is used, with the same
+    `gsw.z_from_p` and latitude as the depth axis: height = z(bottom_depth) -
+    z(P). A datum whose `units` say meters is used as is; any other unit is
+    refused. Altitude-binned and altitude combo products change by that
+    amount when rebuilt.
+  - **Existing per-profile files bin correctly without a rebuild** (the stored
+    value was always dbar), but keep the old `bottom_depth` metadata until
+    they are rebuilt. New files no longer give it the CF name
+    `sea_floor_depth_below_sea_surface` over units of dbar; the `long_name` and
+    `comment` say it is a pressure and give the height formula, and the
+    altitude `bin` coordinate's `comment` states the datum and conversion.
+- **Standalone `perturb bin` sent `binning.method: altitude` profiles down the
+  time branch (issue #284 H7).** It tested `bin_method == "depth"`; it now
+  routes on `VERTICAL_BIN_METHODS`, as the pipeline does.
+- **`perturb bin -c A` and `perturb combo -c A` after runs of A and B filed
+  B's numbers under A (issue #284 H7).** See "Changed" above: only A's own
+  directories are read.
 - **chi's FP07 noise model on generic defaults is no longer silent (issue
   #282).** The noise model takes `e_b`, `b`, `g`, `adc_fs`, `adc_bits`,
   `beta_1` and `t_0` from the thermistor's configuration section and replaced

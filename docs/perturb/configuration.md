@@ -397,7 +397,7 @@ Controls binning of per-profile and per-diss NetCDFs.
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `method` | string | `"depth"` | Binning method: `"depth"` or `"time"` |
+| `method` | string | `"depth"` | Binning method: `"depth"`, `"time"`, or `"altitude"` (height above the detected seabed; needs `bottom.enable: true`). The per-profile datum `bottom_depth` is a **pressure in dbar**, so the height is `z(bottom_depth) - z(P)` with both converted to meters at the profile's latitude (`gsw.z_from_p`). Before issue #284 the datum was subtracted in dbar from a depth in meters, which put every window high by ~0.7% of the water depth (+0.13 m in 19 m of water): altitude-binned products made before that fix need `perturb bin` + `perturb combo` (or `perturb run`) again; the per-profile files are unchanged. The zero is the pressure port where the bottom stage detected the seabed, not the probes at the sediment. |
 | `width` | float | `1.0` | Bin width [m for depth, s for time] |
 | `aggregation` | string | `"mean"` | Aggregation: `"mean"` or `"median"` |
 | `diss_width` | float | `null` | Override bin width for diss (null = use `width`) |

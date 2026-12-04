@@ -669,19 +669,14 @@ def _scalars_to_dataarrays(scalars: dict[str, float]) -> dict:
             arr = xr.DataArray(np.float64(scalars[name]), attrs=_LATLON_SCALAR_ATTRS[name])
             out[name] = arr
     if "bottom_depth" in scalars:
+        from odas_tpw.rsi.profile import BOTTOM_DEPTH_ATTRS
+
         # Rides the same per-profile scalar path as lat/lon so `altitude`
         # binning can reach the seabed datum from a diss/chi file, which
         # otherwise carries no record of where the seabed was.
         out["bottom_depth"] = xr.DataArray(
             np.float64(scalars["bottom_depth"]),
-            attrs={
-                "units": "dbar",
-                "long_name": "detected seabed depth for this profile",
-                "comment": (
-                    "BEFORE the bottom.height back-off. "
-                    "Height above bottom = bottom_depth - depth."
-                ),
-            },
+            attrs=dict(BOTTOM_DEPTH_ATTRS),
         )
     return out
 
