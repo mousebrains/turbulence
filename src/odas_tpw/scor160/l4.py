@@ -136,7 +136,10 @@ def isr_log_bias(dof: float) -> tuple[float, float]:
 
     Returns ``(all, kept)``: the expectation over the whole distribution,
     ``(psi(d/2) - ln(d/2)) / ln 10``, and the conditional expectation for a
-    value within ``ISR_FLYER_THRESHOLD`` decades of the mean.
+    value within ``ISR_FLYER_THRESHOLD`` decades of the mean. *kept* is always
+    inside that band: as dof -> 0 it tends to 0 (the band's density flattens),
+    and as dof -> inf to *all* (the band holds the whole distribution). The
+    estimator's dof is ``spectral_dof``, never below 1.9.
     """
     if not np.isfinite(dof) or dof <= 0:
         raise ValueError(f"dof must be positive and finite, got {dof!r}")
@@ -152,14 +155,24 @@ def isr_log_bias(dof: float) -> tuple[float, float]:
         with np.errstate(over="ignore"):  # exp(y) -> inf gives density 0
             return float(np.exp(log_norm + k * (y - np.exp(y))))
 
-    def cond(lo: float, hi: float, fallback: float) -> float:
+    def cond(lo: float, hi: float) -> float:
         mass = quad(pdf, lo, hi)[0]
         if not mass > 1e-12:
-            return fallback
+            # Too little mass to divide by, in one of two regimes. dof < 2: the
+            # band holds ~edge*dof of the distribution (dof below ~9e-13 here),
+            # and its density exp(k (y - e^y)) flattens to uniform on the
+            # symmetric band, so the conditional mean tends to 0; the computed
+            # value is -0.027*k decades, -1.3e-14 at dof 1e-12. Returning the
+            # overall expectation instead put kept at -8.7e12 decades at dof
+            # 1e-13, far outside the band it is conditioned on. dof >= 2: the
+            # band holds at least 0.68 of the distribution and all of it as dof
+            # grows; a zero is quad missing a peak 1/sqrt(k) wide (dof >~ 1e9),
+            # where nothing is truncated and the conditional mean is *all*.
+            return 0.0 if k < 1.0 else overall
         return float(quad(lambda y: y * pdf(y), lo, hi)[0] / mass / ln10)
 
     edge = ISR_FLYER_THRESHOLD * ln10
-    return overall, cond(-edge, edge, overall)
+    return overall, cond(-edge, edge)
 
 FM_SIGMA_COEFF = 1.25
 FM_SIGMA_EXPONENT = -7 / 9

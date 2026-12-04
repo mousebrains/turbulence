@@ -406,24 +406,44 @@ _COUNT_ATTRS: dict[str, dict] = {
     "n_samples": {"units": "1", "long_name": N_SAMPLES_LONG_NAME},
 }
 
-# Global attributes of the per-profile inputs carried onto the binned product
-# (and from there the combo): the chi QC gate behind K_T / Gamma (#284 H2).
-def pool_se_attrs(attrs: dict, per_input: list[dict]) -> None:
+#: How many profiles stand behind a variable that carries no standard-error
+#: text, on a TIME-binned product: it has no profile dimension to count, and
+#: pooling it with another product's text needs the number (combo).
+SE_PROFILES_ATTR = "se_profiles"
+#: The variables a standard-error text (``se_basis`` / ``se_void``) is put on.
+SE_TEXT_VARS = frozenset({"N2", "N2_se", "dTdz", "dTdz_se"})
+_SE_KEYS = frozenset({"se_basis", "se_void", SE_PROFILES_ATTR})
+
+
+def pool_se_attrs(
+    attrs: dict,
+    per_input: list[dict],
+    counts: list[int] | None = None,
+    record_count: bool = False,
+) -> None:
     """Set *attrs*' ``se_basis`` / ``se_void`` to the pool over *per_input*.
 
     *per_input* holds one variable's attributes in each profile (or binned
-    file) the product pools. The first input's text would claim its own
-    counts, or its own void, for the whole product
+    file) the product pools, and *counts* how many profiles carrying it each
+    input holds (None: one each). An input's own :data:`SE_PROFILES_ATTR`
+    wins over its count. The first input's text would claim its own counts,
+    or its own void, for the whole product
     (``processing.mixing.pool_se_basis``). Untouched when no input says
-    anything.
+    anything, except that with *record_count* the number of profiles is then
+    recorded as :data:`SE_PROFILES_ATTR` (and dropped wherever a text says it).
     """
     from odas_tpw.processing.mixing import pool_se_basis
 
+    n_in = [1] * len(per_input) if counts is None else [int(c) for c in counts]
+    n_in = [int(a.get(SE_PROFILES_ATTR, c)) for a, c in zip(per_input, n_in, strict=True)]
     bases = [str(a.get("se_basis", "")) for a in per_input]
     voids = [str(a.get("se_void", "")) for a in per_input]
+    attrs.pop(SE_PROFILES_ATTR, None)
     if not any(bases) and not any(voids):
+        if record_count:
+            attrs[SE_PROFILES_ATTR] = sum(n_in)
         return
-    basis, void = pool_se_basis(bases, voids)
+    basis, void = pool_se_basis(bases, voids, n_in)
     for key, text in (("se_basis", basis), ("se_void", void)):
         if text:
             attrs[key] = text
@@ -431,14 +451,43 @@ def pool_se_attrs(attrs: dict, per_input: list[dict]) -> None:
             attrs.pop(key, None)
 
 
-def pool_se_attrs_dataset(out, datasets) -> None:
-    """The same for every variable of a dataset concatenated from *datasets*."""
+def _profiles_carrying(var, dim: str | None) -> int:
+    """How many profiles of *var* hold a value: slices along *dim* with a finite
+    one, or 1/0 for a variable of one profile (no *dim*)."""
+    finite = np.isfinite(np.asarray(var.values))
+    if dim is None or dim not in var.dims:
+        return int(finite.any())
+    other = tuple(i for i, d in enumerate(var.dims) if d != dim)
+    return int((finite.any(axis=other) if other else finite).sum())
+
+
+def pool_se_attrs_dataset(
+    out, datasets, count_dim: str | None = None, record_count: frozenset[str] = frozenset()
+) -> None:
+    """The same for every variable of a dataset concatenated from *datasets*.
+
+    An input that carries no text stands for the profiles of it that hold a
+    value (:func:`_profiles_carrying` along *count_dim*), as binning counts a
+    profile only where its variable has one: then pooling pooled products
+    gives the text of pooling their profiles at once. The variables named in
+    *record_count* record their count where they carry no text.
+    """
     for vname in out.data_vars:
-        per_input = [ds[vname].attrs for ds in datasets if vname in ds.data_vars]
-        if per_input:
-            pool_se_attrs(out[vname].attrs, per_input)
+        has = [ds[vname] for ds in datasets if vname in ds.data_vars]
+        record = str(vname) in record_count
+        # Counted only where a text or a recorded count needs it (the
+        # stratification variables, all floats), not over every variable.
+        if has and (record or any(_SE_KEYS & v.attrs.keys() for v in has)):
+            pool_se_attrs(
+                out[vname].attrs,
+                [v.attrs for v in has],
+                [_profiles_carrying(v, count_dim) for v in has],
+                record_count=record,
+            )
 
 
+# Global attributes of the per-profile inputs carried onto the binned product
+# (and from there the combo): the chi QC gate behind K_T / Gamma (#284 H2).
 _PRESERVE_GLOBAL_ATTRS: tuple[str, ...] = (
     "chi_spectral_qc",
     "chi_spectral_qc_fom_limit",
@@ -980,7 +1029,7 @@ def bin_by_depth(
     profile_var_attrs: dict[str, dict] = {}
     # ... except what a standard error rests on, which differs by profile:
     # pooled over all of them below (pool_se_attrs).
-    se_attrs: dict[str, list[dict]] = {}
+    se_attrs: dict[str, list[tuple[dict, int]]] = {}  # (attrs, profile column)
 
     for pi, (pfile, res) in enumerate(zip(profile_files, results)):
         with stage_log(log_dir, _source_stem(pfile)):
@@ -993,7 +1042,9 @@ def bin_by_depth(
             for vname, binned in res["vars"].items():
                 if vname not in profile_var_attrs and res.get("var_attrs", {}).get(vname):
                     profile_var_attrs[vname] = dict(res["var_attrs"][vname])
-                se_attrs.setdefault(vname, []).append(res.get("var_attrs", {}).get(vname, {}))
+                se_attrs.setdefault(vname, []).append(
+                    (res.get("var_attrs", {}).get(vname, {}), pi)
+                )
                 if vname not in result_vars:
                     result_vars[vname] = np.full((n_bins, n_profiles), np.nan)
                     if diagnostics:
@@ -1036,7 +1087,13 @@ def bin_by_depth(
 
     for vname, per_profile in se_attrs.items():
         if vname in profile_var_attrs:
-            pool_se_attrs(profile_var_attrs[vname], per_profile)
+            # A profile without a text counts where its column holds a value,
+            # as the combo counts a binned file's columns.
+            pool_se_attrs(
+                profile_var_attrs[vname],
+                [a for a, _ in per_profile],
+                [int(np.isfinite(result_vars[vname][:, pi]).any()) for _, pi in per_profile],
+            )
 
     data_vars: dict = {}
     for vname, arr in result_vars.items():
@@ -1230,6 +1287,13 @@ def bin_by_time(
                 bin_centers = (bin_edges[:-1] + bin_edges[1:]) / 2.0
 
                 binned_data = {"time": bin_centers}
+                # What each variable's standard errors rest on, pooled below
+                # as in the depth path (a time-binned N2_se otherwise read as a
+                # real sensor's, whatever its profile said).
+                se_text = {
+                    str(v): {k: ds[v].attrs[k] for k in ("se_basis", "se_void") if k in ds[v].attrs}
+                    for v in ds.data_vars
+                }
                 for vname in ds.data_vars:
                     if str(vname) in NOT_BINNED:
                         continue  # per-window metadata: a mean of it means nothing
@@ -1268,7 +1332,7 @@ def bin_by_time(
             if len(binned_data) > 1:
                 bds = xr.Dataset(
                     {
-                        k: (["time"], v, dict(_COUNT_ATTRS.get(k, {})))
+                        k: (["time"], v, {**_COUNT_ATTRS.get(k, {}), **se_text.get(k, {})})
                         for k, v in binned_data.items()
                         if k != "time"
                     },
@@ -1293,7 +1357,8 @@ def bin_by_time(
     if not all_binned:
         return xr.Dataset()
     out = xr.concat(all_binned, dim="time")
-    pool_se_attrs_dataset(out, all_binned)
+    # Each input is one profile; one without a value of a variable does not count.
+    pool_se_attrs_dataset(out, all_binned, record_count=SE_TEXT_VARS)
     out.attrs[INPUTS_ATTR] = input_versions(inputs)
     if dropped:
         out.attrs[TIME_BIN_SKIPPED_ATTR] = json.dumps(dropped)

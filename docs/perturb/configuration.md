@@ -696,8 +696,12 @@ salinity"). An interpolated salinity with no marks leaves `N2_se` void while
 **Several casts, several profiles.** A cast with fewer than ten real samples,
 or with no window holding two, has NaN errors. The file is void (`se_void`,
 the WARNING) only when every cast is; otherwise `se_basis` says in how many
-casts the errors were propagated and how many have none, and why. Binned and
-combo products pool their profiles' texts the same way.
+casts the errors were propagated and how many have none, and why. Each profile
+file carries its own cast's text, and an FP07 `dTdz_se` (`dTdz_source: fp07`)
+is judged per cast the same way. Binned and combo products, depth- and
+time-binned, pool their profiles' texts the same way, a profile without text
+counting where it holds a value; a time-binned product records that count as
+`se_profiles` on `N2`, `N2_se`, `dTdz` and `dTdz_se` where they have no text.
 
 **Everything else without sample noise is void.** When `ct.T_name` (or an FP07
 series, or a per-sample salinity for `N2_se`) is low-passed, held, quantized
