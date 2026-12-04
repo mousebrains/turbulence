@@ -35,7 +35,7 @@ logger = logging.getLogger(__name__)
 # stratification.* (config.build_signatures), so letting these reach the CTD
 # product -- even via an explicit ctd.variables -- would make the versioned CTD
 # dir silently stale across stratification changes.
-_STRATIFICATION_ONLY = frozenset({"N2", "dTdz"})
+_STRATIFICATION_ONLY = frozenset({"N2", "dTdz", "N2_se", "dTdz_se"})
 
 
 def _time_bin(

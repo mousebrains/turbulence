@@ -1059,16 +1059,26 @@ class TestCmdBinTimeMethod:
 
         from odas_tpw.perturb.cli import _cmd_bin
 
-        prof_dir = tmp_path / "profiles_00"
-        prof_dir.mkdir()
+        # Minimal config file containing the time-method override.
+        cfg = tmp_path / "config.yaml"
+        cfg.write_text(
+            "binning:\n  method: time\n  width: 1.0\n  aggregation: mean\n",
+            encoding="utf-8",
+        )
+
+        # `perturb bin` reads only the directories whose signature is this
+        # config's own (issue #284 H7), so make them with the pipeline's
+        # resolver rather than as a bare, unsigned `profiles_00`.
+        from odas_tpw.perturb.cli import _load_and_merge
+        from odas_tpw.perturb.pipeline import _setup_output_dirs
+
+        config = _load_and_merge(str(cfg))
+        config.setdefault("files", {})["output_root"] = str(tmp_path)
+        prof_dir = _setup_output_dirs(config)["profiles"]
         xr.Dataset(
             {"epsilon": (("time",), np.linspace(1e-8, 1e-9, 6))},
             coords={"time": np.arange(6, dtype=float)},
         ).to_netcdf(prof_dir / "demo.nc")
-
-        # Minimal config file containing the time-method override.
-        cfg = tmp_path / "config.yaml"
-        cfg.write_text("binning:\n  method: time\n  width: 1.0\n  aggregation: mean\n")
 
         args = Namespace(
             config=str(cfg),

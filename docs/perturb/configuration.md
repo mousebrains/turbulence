@@ -303,9 +303,12 @@ serves both stages (there is no `chi.T_source`).
 | `fit_method` | string | `"iterative"` | Method 2 fitting: `iterative` or `mle` (ignored when `use_epsilon: true`) |
 | `spectrum_model` | string | `"kraichnan"` | Theoretical spectrum: `batchelor` or `kraichnan` |
 | `first_bin` | int | `2` | Lowest FFT bin any chi estimate uses (DC = 0; must be >= 1). The per-segment linear detrend leaves bin 1 off the spectrum at its own wavenumber, ~30% low on the red spectra real data carry (issue #191; [chi_mathematics.md](../chi_mathematics.md#lowest-usable-bin-first_bin)). `1` reproduces a chi product made before bin 1 was dropped, and is left out of the stage signature; any other value is hashed and recorded in the chi file's `first_bin` attribute |
+| `noise_subtraction` | str | `signed` | How the noise model is subtracted in the chi amplitude (issue #284; [chi_mathematics.md](../chi_mathematics.md#noise-subtraction-and-the-band-noise_subtraction)). `signed`: with its sign, over a band the model sets, so the estimate is unbiased near the noise floor and a window whose result is <= 0 is NaN. `clipped`: negative differences set to zero over the bins of each window above 2x noise, which reads high near the floor (1.2-2.2x at chi = 1e-10 K^2/s on a glider, 1.02-1.15x on a VMP); it reproduces a chi product made before the change, and the key is left out of the configuration part of the stage signature, as before it existed (the other part, the engine fingerprint, changes with any edit to the engine's source, this one included, so a `clipped` rerun still lands in a new `chi_NN` unless `$ODAS_TPW_ENGINE_FINGERPRINT` is pinned). `signed` is hashed and recorded in the `noise_subtraction` attribute of the chi files and of `chi_binned` / `chi_combo` (`mixed` where signed and clipped inputs were aggregated; no attribute means clipped). Under `signed` the `K_max_ratio >= 0.5` gate on `K_T` / `Gamma` becomes a cut on chi at a given epsilon ([chi_mathematics.md](../chi_mathematics.md#what-the-k_max_ratio-floor-selects)). |
 | `salinity` | float \| `"measured"` \| `"hotel"` \| `null` | `null` | Salinity [PSU] for the viscosity in the chi spectral fit. `null` = fixed 35; a number = that fixed value; `"measured"` = per-profile practical salinity from the profile's own `JAC_C`/`JAC_T`/`P` (TEOS-10); `"hotel"` (or `"hotel:<var>"`) = a [hotel](#hotel--hotel-file-external-telemetry)-injected salinity channel |
 | `mixing` | bool | `true` | Append derived mixing quantities (`N2`, `dTdz`, `K_T`, `Gamma`, `K_rho`, plus the paired `epsilon_paired` for traceability) to the chi NetCDFs, on the chi window grid. The `N2` salinity follows the `stratification.salinity` setting (conductivity by default, or a hotel channel); see [mixing_efficiency.md](../mixing_efficiency.md) for definitions and masking |
 | `chi_minimum` | float | `1e-13` | Floor for `mk_chi_mean`: values <= this go to NaN |
+| `spectral_qc` | bool | `true` | Soft spectral QC on `chiMean`: a probe enters only with `fom` in `[1/1.15, 1.15]` **and** `K_max_ratio >= 0.5` (limits fixed in code, `chi/l4_chi.py`, the ones `rsi-tpw`'s `chi_final` uses; written to the products as `chi_spectral_qc_fom_limit` / `chi_spectral_qc_K_max_ratio_min`). Where no probe passes, all are kept and the window is marked `chiQCFallback = 1`, with `chiQCFallbackReason` naming the limit. Under Method 1 the `K_max_ratio` limit is an upper limit on epsilon: see [the conditioning of `K_T` and `Gamma`](../mixing_efficiency.md#k_t-and-gamma-are-conditioned-on-low-epsilon). `false` = unfiltered `chiMean`, and nothing is withheld from `K_T` / `Gamma` |
+| `mixing_use_qc_fallback` | bool | `false` | May a window with `chiQCFallback = 1` feed `K_T` and `Gamma`? `false`: `chiMean` is still reported there, `K_T` and `Gamma` are NaN, and `mixing_flag` says why. `K_rho` is not gated either way, so with `false` one bin's `K_T` and `K_rho` average different windows (`K_T_n`, `K_rho_n`, `n_samples` in the depth- and altitude-binned products and their combos, with or without `binning.diagnostics`; a time-binned chi product does not exist until the time-binning fix of issue #284, M17). `true` builds them from every window (the behavior before issue #180 F04) |
 | `fom_max` | float | `null` | Per-probe figure-of-merit cut (null = no cut). Same mechanism as `epsilon.fom_max` but on the chi NetCDFs: NaNs `chi[probe,seg]` / `chi_N` where `fom[probe,seg]` >= `fom_max` |
 | `diagnostics` | bool | `false` | Include diagnostic variables |
 
@@ -323,7 +326,7 @@ Controls time-binning of CTD channels per file.
 | `C_name` | string | `"JAC_C"` | Conductivity channel name |
 | `variables` | list | `null` | Explicit list of channels to bin (null = auto-detect) |
 | `method` | string | `"mean"` | Aggregation method: `"mean"` or `"median"` |
-| `diagnostics` | bool | `false` | Include diagnostic variables (n_samples, *_std) |
+| `diagnostics` | bool | `false` | Include diagnostic variables (`n_samples`, `*_std`, `*_n`) |
 
 ---
 
@@ -399,14 +402,14 @@ Controls binning of per-profile and per-diss NetCDFs.
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `method` | string | `"depth"` | Binning method: `"depth"` or `"time"` |
+| `method` | string | `"depth"` | Binning method: `"depth"`, `"time"`, or `"altitude"` (height above the detected seabed; needs `bottom.enable: true`). The per-profile datum `bottom_depth` is a **pressure in dbar**, so the height is `z(bottom_depth) - z(P)` with both converted to meters at the profile's latitude (`gsw.z_from_p`). Before issue #284 the datum was subtracted in dbar from a depth in meters, which put every window high by ~0.7% of the water depth (+0.13 m in 19 m of water): altitude-binned products made before that fix need `perturb bin` + `perturb combo` (or `perturb run`) again; the per-profile files are unchanged. The zero is the pressure port where the bottom stage detected the seabed, not the probes at the sediment. |
 | `width` | float | `1.0` | Bin width [m for depth, s for time] |
 | `aggregation` | string | `"mean"` | Aggregation: `"mean"` or `"median"` |
 | `diss_width` | float | `null` | Override bin width for diss (null = use `width`) |
 | `diss_aggregation` | string | `null` | Override aggregation for diss |
 | `chi_width` | float | `null` | Override bin width for chi |
 | `chi_aggregation` | string | `null` | Override aggregation for chi |
-| `diagnostics` | bool | `false` | Include diagnostic variables |
+| `diagnostics` | bool | `false` | Depth and altitude binning: add `n_samples` (samples in the bin) and, per variable, `*_std` and `*_n` (finite samples averaged). Not implemented for time binning (a warning says so). A chi binned product with the mixing quantities carries `n_samples`, `K_T_n`, `Gamma_n` and `K_rho_n` **whatever this is** (see [`chi.mixing_use_qc_fallback`](#chi--thermal-variance-dissipation-rate)); only there does `n_samples` have `units` and a `long_name` ("number of chi windows in the bin") |
 
 ---
 
@@ -445,8 +448,10 @@ product, which spans the whole up/down trajectory. Each variable's
 |-----------|------|---------|-------------|
 | `enable` | bool | `true` | Write `N2`/`dTdz` to the profile and diss products (not the CTD product) |
 | `window` | float | `2.0` | Background vertical window [dbar] for the profile product |
-| `sort` | `"temperature"` \| `"density"` \| `"none"` | `"temperature"` | How each window's parcels are reordered before its gradients are taken. `temperature` (the default since 2026-10; `density` before, see [the default changed](#the-default-changed-in-2026-10)): by conservative temperature (at the window's median salinity), monotonic along the trend of a fit over five windows; where that fit has an extremum inside the window, a gradient under 1e-4 K/m, or a change across the window under twice the scatter about it, the measured order is kept (a sort would order noise). Immune to salinity noise in dT/dz, but its N² still carries the salinity, and it removes real density-compensated inversions. `density`: Thorpe-sorted to static stability (adiabatic leveling). `none`: as measured. See [salinity noise](#salinity-noise-and-the-sort) |
+| `sort` | `"temperature"` \| `"density"` \| `"none"` | `"temperature"` | How each window's parcels are reordered before its gradients are taken. `temperature` (the default since 2026-10; `density` before, see [the default changed](#the-default-changed-in-2026-10)): by conservative temperature (at the window's median salinity), monotonic along the trend of a fit over five windows; where that fit has an extremum inside the window, a gradient under 1e-4 K/m, or a change across the window under twice the scatter about it, the measured order is kept. What is sorted is set by `sort_resolution`. Immune to salinity noise in dT/dz, but its N² still carries the salinity, and it removes real density-compensated inversions. `density`: Thorpe-sorted to static stability (adiabatic leveling). `none`: as measured. See [salinity noise](#salinity-noise-and-the-sort) |
 | `dTdz_source` | `"ct"` \| `"fp07"` | `"ct"` | `ct`: the `ct.T_name` channel. `fp07`: the FP07 thermistors (in-situ calibrated when `fp07.calibrate` ran), slow-rate, temperature-sorted (unsorted with `sort: none`), mean of the per-probe slopes. A probe that does not track `ct.T_name` (slope outside 0.5-2 or r < 0.9 over the casts) is dropped and named; with none usable, dT/dz falls back to `ct.T_name`, and the comment, the log and the run summary say so. `N2` stays on the CT pair |
+| `sort_resolution` | `"noise"` \| `"sample"` | `"noise"` | What the temperature sort orders (the CT and the FP07 gradient alike; no effect on `density` or `none`). `noise` (the default since 2026-12): the temperature box-car averaged over the smallest number of samples m at which the trend's change across them reaches twice the noise of their mean, m = ceil((2 sigma / (\|trend\| dz))^(2/3)), with sigma the per-sample noise measured in the data from second differences; the measured samples are placed in that key's order. An overturn larger than m samples is still sorted out; a smaller one stays as measured; fewer than two such lengths in the window keep the measured order. `sample`: the raw samples, as before. Recorded in the `sort_resolution` attribute of `N2`, `dTdz` and their standard errors, on those whose gradient was temperature-sorted only (not under `sort: density` or `none`, where it has no effect; an FP07 `dTdz` is temperature-sorted under `density` too). See [sensor noise and the sort](#sensor-noise-the-sort-and-the-significance-gate) |
+| `significance` | float | `3.0` | `K_T` and `Gamma` are NaN where `\|dTdz\|` < this x `dTdz_se`, `Gamma` and `K_rho` where `N2` < this x `N2_se`. `0`: no such gate, as before 2026-12 (the 1e-4 K/m and 1e-9 s⁻² floors always apply). Recorded in the `significance` attribute of the three coefficients. The gate selects on a noisy denominator, so the values that survive it are biased LOW near the threshold: where the true gradient is 3 standard errors, half the windows pass and their mean `K_T` is 0.69 of the truth (`K_rho` 0.82 with 48% passing); the bias is under 10% from about 4 standard errors up. Without the gate the mean is heavy-tailed and 1.3-2.2x HIGH there. A bin mean in weakly stratified water is therefore a mean over the windows that passed, not over the water: see [the table](../mixing_efficiency.md#what-the-significance-gate-does-to-a-mean) and compare `K_T_n` with `n_samples` (`binning.diagnostics: true`). NaN standard errors (`se_void`, [below](#inputs-without-sample-noise)) pass nothing |
 | `salinity` | float \| `"measured"` \| `"hotel"` \| `null` | `null` | Salinity source for `N2`. `null` = the profile's own conductivity via TEOS-10 (else 35 PSU); a number = that fixed PSU; `"measured"` = C/T/P (TEOS-10); `"hotel"` (or `"hotel:<var>"`) = a [hotel](#hotel--hotel-file-external-telemetry)-injected salinity channel (default variable `salinity`). Use `"hotel"` for gliders/MicroRiders with no onboard conductivity but an external CTD feed |
 
 #### Salinity noise and the sort
@@ -470,9 +475,112 @@ On stored products from the (unpumped) JAC CTDs of VMP-250s (2026-10,
 temperature-sorted value (shorter windows worse), putting `K_T` 1.06-2.0x high;
 the chi-window κ over the cast ran 0.80-0.97 by campaign, and the warning fired
 on 0-3 of 30 casts where `K_T` is 1.06-1.18x high and on 13-20 of 30 where it is
-about 2x high. On an unpumped SBE4 (VMP-5500) κ was 0.46-0.52.
+about 2x high. On an unpumped SBE4 (VMP-5500) κ was 0.46-0.52. (These ratios
+are against the raw-sample temperature sort, which sensor noise itself inflated
+where the gradient is weak; they overstate the density sort's bias there. See
+[below](#sensor-noise-the-sort-and-the-significance-gate).)
 `sort: temperature` or `dTdz_source: fp07` fixes dT/dz; N² needs a better
 salinity (a fixed value, or a hotel channel built from a T-S relation).
+
+#### Sensor noise, the sort and the significance gate
+
+A sort turns white sensor noise into a monotonic ramp. Sorting the raw 64 Hz
+samples of a JAC_T (2.0-2.2 mK per sample on four instruments) over a 2-s
+window inflated dT/dz on a linear synthetic profile with 2 mK of noise by
+1.11x at 1e-2 K/m and 1.73x at 3e-3 K/m at a fall speed of 0.67 m/s, and by
+1.05x and 1.45x at 1.0 m/s (mean of 600 windows each, standard error at most
+0.013; a faster profiler takes a larger temperature step per sample against
+the same noise); with `sort_resolution: noise` the median is within 3% of
+the noise-free sorted field in 346 of 348 resolved cells of a Monte Carlo
+(noise 0.1-2 mK, 1e-4 to 3e-2 K/m, 2- and 4-s windows at 0.3-1 m/s, with and
+without overturns of Thorpe scale 0.1-1 m, 500 windows each; the other two
+read up to +4.5%, where the raw-sample sort reads +43% to +75%). On 17 ARCTERX-2025 Interior casts (2,395 chi windows of 2 s, JAC_T at
+2.0 mK per sample; the FP07s read 0.07-0.15 mK in the same water), sorting the
+raw samples put N² 1.50x the unsorted value where N² is 1e-5 to 3e-5 s⁻² (19% of
+windows) and dT/dz 1.12-1.18x where it is 3e-3 to 1e-2 K/m (22%); the
+noise-resolved sort gives 1.03 and 1.00-1.03, and 0.96-0.97 of the FP07's own
+sorted gradient where the raw-sample sort gave 1.08-1.10. `K_rho` and `K_T` in
+those classes were 0.72-0.81x and 0.70-0.79x of what they are now. Above
+1e-4 s⁻² and 3e-2 K/m nothing moves (under 0.5%).
+
+`N2_se` and `dTdz_se` are stored beside `N2` and `dTdz` in every product that
+carries them (in binned and combo products as the bin mean of the per-window
+errors, not the error of the bin mean). They are the residual scatter about the
+fitted line, not less than the sensor noise, so they hold sensor noise and
+whatever a line does not fit, and no calibration or salinity bias. The
+`significance` gate uses them: on the same casts it removes 4% of the `K_T`
+windows (82% of the summed `K_T`), 27% of the `K_rho` windows (99% of the summed
+`K_rho`; a 2-s window of this CTD cannot tell N² below about 2e-5 s⁻² from
+zero) and 18% of the `Gamma` windows.
+
+What is left of the sort's bias is low, never high. In a Monte Carlo of
+sinusoidal overturns in a linear gradient (white noise 0.5-5 mK, 0.15-1 m/s,
+1- to 4-s windows, 3e-4 to 3e-2 K/m, 400 windows per configuration), of the
+116 configurations where at least 95% of windows pass the gate the median
+dT/dz is within 3% of the noise-free sorted field in 108, high in none and low
+in 8. In 7 of the 8 the sort did not run, because the trend was unresolved or
+the window lay inside the overturn, so the value is the measured-order one
+(0.77-0.95), exactly as with the raw-sample sort. In the other the box-car
+length approaches the Thorpe scale, and the overturn is only partly sorted
+out: at 0.6 m/s, a 2-s window, 1e-2 K/m and 5 mK the box-car is 22 samples
+(0.21 m) against a Thorpe scale of 0.33 m, and dT/dz reads 0.88 ± 0.01 (the
+raw-sample sort 0.92, the measured order 0.77). On the same 116 the raw-sample
+sort is within 3% in 48 and high in 60, by up to 1.75x.
+
+##### What the standard errors cover
+
+They are the sensor-noise error of the window's own fitted line. From the same
+Monte Carlo (z = error / reported standard error; its standard deviation is 1
+for an honest error):
+
+| Case | z standard deviation | Reading |
+|------|----------------------|---------|
+| White noise, linear profile (100 configurations) | 0.89-1.06 (`dTdz`), 0.90-1.08 (`N2`) | honest |
+| White noise on a staircase or on overturns smaller than the window | 0.24-1.08 | honest to too large; the low end at 1e-2 K/m and above, where the misfit dwarfs the noise |
+| Red noise, AR(1) with φ = 0.9 (linear profile, 100 configurations) | 4.2-8.5, median 5.4 | too small by that factor; nothing detects it, and the sort's inflation mostly survives too (1.18-1.55x where the raw-sample sort read 1.25-1.67x) |
+| Window inside one overturn (0.6-m windows, 1-m wavelength; 1e-3 K/m and above at 0.5 mK) | 3.6-26 | too small, the same for `sample` and `sort: none`: the line fits the overturn's limb, and the background gradient is not in the window |
+
+An FP07 `dTdz_se` is the mean of the per-probe errors. The probes sit in the
+same water, so the misfit of a line to it is common to them and does not
+average down; only their sensor noise does, and where that is all there is the
+mean overstates the error by up to √2 for two probes (the safe side for the
+gate). On the test cast the per-probe FP07 errors are 1.02-1.03 of the JAC_T's
+(median over 99 windows): the misfit of the water, not the sensors.
+
+##### Inputs without sample noise
+
+The noise-resolved sort and both standard errors read the sensor noise from the
+sample-to-sample differences and count each sample as an independent draw. A
+channel interpolated onto the instrument's grid has no such noise and far
+fewer independent samples than points: a **hotel** temperature (`ct.T_name:
+sci_water_temp` on a glider) is a ~0.5 Hz CTD record interpolated to 64 Hz.
+There the sort has nothing to resolve (it orders the raw samples) and a
+standard error computed as usual would be several times too small. So when
+`ct.T_name` (or an FP07 series, or a per-sample salinity for `N2_se`) is
+interpolated, low-passed, held, or quantized more coarsely than its noise, the
+standard error is NaN throughout, the variables carry the reason in a
+`se_void` attribute, the file logs one WARNING and the run summary lists it.
+With `significance` above 0 the coefficients that need that error are then NaN
+too: for such a deployment either set `significance: 0`, which gives the
+ungated coefficients of earlier products, or use `dTdz_source: fp07` for the
+temperature gradient (`K_T`; `Gamma` and `K_rho` still need `N2_se`). The test
+(`processing.mixing.sample_independence`) and what it measured on real
+channels are in that module: on 465 VMP-250 casts it refuses the JAC_T in
+none, a slow FP07 channel in 8 of 930 and a fast one averaged to 64 Hz in 24
+of 930 (casts where the bead resolves real structure at 64 Hz), and every
+interpolated, pchip, held or 0.25-Nyquist low-passed copy of the JAC_T in 29
+of 29 files. It does not catch a mild low-pass (0.5 Nyquist and above of a
+JAC_T, 0.25 and above of ideal white noise; errors low by up to about √2) or
+red noise.
+
+##### Canonical form
+
+Both keys follow the canonical-form rule below: `sort_resolution: sample` and
+`significance: 0` are what the code did before they existed, so only those
+values leave the CONFIG part of a stage signature as it was. The signature
+also holds the engine fingerprint, which changes with any edit to the source,
+so products made by an earlier release are recomputed either way unless
+`$ODAS_TPW_ENGINE_FINGERPRINT` is pinned.
 
 #### The default changed in 2026-10
 
@@ -484,7 +592,8 @@ recomputes products whatever `sort` says. The canonical form matters where the
 fingerprint does not: with `$ODAS_TPW_ENGINE_FINGERPRINT` pinned, and when the
 plot tools resolve a stage directory. There, a config that leaves `sort` unset
 (or `null`) resolves to `temperature` and gets a new signature, so it never
-picks up a density-sorted product; `sort: density` keeps the old one.
+picks up a density-sorted product; `sort: density` keeps the old one (since
+2026-12 only together with `sort_resolution: sample` and `significance: 0`).
 
 What changes in the products. N²: each parcel keeps its own salinity, so N² is
 not forced positive the way a density sort forces it. On SN479_0006 (ARCTERX
@@ -780,9 +889,11 @@ instruments:
 - chi divides the bead's observed **and** noise spectra by `|H_slow|^2` in
   every bin, unweighted, before anything else uses them (both methods, the
   detection gate, band, fom, K_max_ratio). Each bin keeps its S/N: under
-  Method 1 the gates, band, K_max and K_max_ratio are unchanged and chi rises
-  by a weighted mean of 1/e over the band (1.18-1.30x for T2005); under
-  Method 2 the fitted kB moves too. The stored spectra stay raw.
+  Method 1 the detection gate is unchanged, K_max is unchanged or one bin
+  lower (the band's edge is set by the model against the divided noise,
+  issue #284), and where the band is the same chi rises by a weighted mean
+  of 1/e over it (1.18-1.30x for T2005); under Method 2 the fitted kB moves
+  too. The stored spectra stay raw.
 - **Calibrated temperature only** (`fp07.calibrate: true`, or `fp07-cal`
   patched files): `|H_slow(0)| = 1` is relative to the DC level that
   calibration fixes.
@@ -824,4 +935,4 @@ instruments:
 
 ## Diagnostics
 
-Several sections include a `diagnostics` flag. When set to `true`, additional diagnostic variables (standard deviations, sample counts, etc.) are included in the output. Toggling diagnostics does **not** create a new output directory — the hash excludes the `diagnostics` key.
+Several sections include a `diagnostics` flag. When set to `true`, additional diagnostic variables (standard deviations, sample counts, etc.) are included in the output. The chi binned and combo products' `n_samples`, `K_T_n`, `Gamma_n` and `K_rho_n` are not diagnostics in this sense: they are always written. Toggling diagnostics does **not** create a new output directory — the hash excludes the `diagnostics` key.

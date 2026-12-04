@@ -305,6 +305,11 @@ DEFAULTS: dict[str, dict] = {
         # (chi.chi.FIRST_BIN, issue #191). At 1,
         # the band before the key existed, it is
         # dropped from the canonical view.
+        "noise_subtraction": "signed",  # How the noise model is subtracted
+        # in the chi amplitude (chi.chi.NOISE_SUBTRACTION,
+        # issue #284). At "clipped", the estimator before
+        # the key existed, it is dropped from the
+        # canonical view.
         "salinity": None,
         "mixing": True,  # Derived mixing quantities (N2, dTdz,
         # K_T, Gamma, K_rho) on the chi grid.
@@ -453,6 +458,13 @@ DEFAULTS: dict[str, dict] = {
         # default before), or "none" (as measured)
         "dTdz_source": "ct",  # "ct" = ct.T_name; "fp07" = the FP07
         # thermistors (mean of per-probe slopes; N2 stays on the CT pair)
+        "sort_resolution": "noise",  # what the temperature sort orders:
+        # "noise" (the default since 2026-12) = a key averaged to the sensor's
+        # noise-limited vertical resolution, so sensor noise is not sorted into a
+        # gradient; "sample" = the raw samples (as before)
+        "significance": 3.0,  # K_T/Gamma need |dTdz| >= this x dTdz_se,
+        # Gamma/K_rho need N2 >= this x N2_se; 0 = no such gate (as before
+        # 2026-12)
     },
     "parallel": {
         "jobs": 1,
@@ -595,6 +607,25 @@ _WINDOW_SECTIONS = ("epsilon", "chi")
 DTDZ_SOURCES = ("ct", "fp07")
 
 
+def validate_stratification_noise_keys(strat: dict) -> None:
+    """Reject a bad ``stratification.sort_resolution`` / ``significance``."""
+    from odas_tpw.processing.mixing import SORT_RESOLUTIONS
+
+    res = strat.get("sort_resolution")
+    if res is not None and res not in SORT_RESOLUTIONS:
+        raise ValueError(
+            f"stratification.sort_resolution: expected one of {list(SORT_RESOLUTIONS)}, "
+            f"got {res!r}"
+        )
+    sig = strat.get("significance")
+    if sig is not None:
+        ok = isinstance(sig, (int, float)) and not isinstance(sig, bool)
+        if not ok or not (sig >= 0 and sig < float("inf")):
+            raise ValueError(
+                f"stratification.significance: expected a finite number >= 0, got {sig!r}"
+            )
+
+
 class _PerturbConfigManager(ConfigManager):
     """ConfigManager with perturb's window-duration key semantics.
 
@@ -623,6 +654,22 @@ class _PerturbConfigManager(ConfigManager):
                 mapping.pop("sort")
             if mapping.get("dTdz_source") in ("ct", None):
                 mapping.pop("dTdz_source", None)
+            # The same rule for the 2026-12 keys: what the code did before they
+            # existed is sort_resolution: sample and significance: 0 (NOT the
+            # defaults), so only those are dropped, and a config that leaves
+            # them unset hashes differently from the older products.
+            if mapping.get("sort_resolution") is None:
+                mapping["sort_resolution"] = DEFAULTS["stratification"]["sort_resolution"]
+            if mapping["sort_resolution"] == "sample":
+                mapping.pop("sort_resolution")
+            if mapping.get("significance") is None:
+                mapping["significance"] = DEFAULTS["stratification"]["significance"]
+            sig = mapping["significance"]
+            if isinstance(sig, (int, float)) and not isinstance(sig, bool):
+                if sig == 0:
+                    mapping.pop("significance")
+                else:
+                    mapping["significance"] = float(sig)
         if section in _WINDOW_SECTIONS:
             for samples_key, sec_key in _WINDOW_KEY_PAIRS:
                 if sec_key in mapping and (
@@ -667,6 +714,10 @@ class _PerturbConfigManager(ConfigManager):
         out = super()._canonicalize_section(section, params)
         if section == "chi" and out.get("first_bin") == 1:
             out = {k: v for k, v in out.items() if k != "first_bin"}
+        # chi.noise_subtraction = "clipped" is the estimator from before the
+        # key existed (issue #284): out of the hash, kept in config.yaml, the same.
+        if section == "chi" and out.get("noise_subtraction") == "clipped":
+            out = {k: v for k, v in out.items() if k != "noise_subtraction"}
         return out
 
     def validate_config(self, config: dict) -> None:
@@ -766,6 +817,11 @@ class _PerturbConfigManager(ConfigManager):
             fft = chi.get("fft_length")
             if isinstance(fft, int) and not isinstance(fft, bool) and fft > 0:
                 check_first_bin_fits(first_bin, fft // 2 + 1, where="chi.first_bin")
+        noise_subtraction = chi.get("noise_subtraction")
+        if noise_subtraction is not None:
+            from odas_tpw.chi.chi import validate_noise_subtraction
+
+            validate_noise_subtraction(noise_subtraction, where="chi.noise_subtraction")
         # stratification.sort / dTdz_source pick a code path by membership, so a
         # typo would otherwise fall through to a default silently.
         strat = config.get("stratification") or {}
@@ -783,6 +839,7 @@ class _PerturbConfigManager(ConfigManager):
                     f"stratification.dTdz_source: expected one of {list(DTDZ_SOURCES)}, "
                     f"got {src!r}"
                 )
+            validate_stratification_noise_keys(strat)
         # hotel.max_gap is required when the hotel merge is enabled; validate
         # it (and every per-channel override) here so a missing value fails
         # once at load time rather than once per file inside the worker pool.
@@ -1702,10 +1759,29 @@ chi:
                           # linear detrend leaves bin 1 ~30% low on a red
                           # spectrum (issue #191); 1 reproduces a product
                           # made before bin 1 was dropped
+  noise_subtraction: "signed"  # chi amplitude: signed = noise subtracted
+                          # with its sign over a band the model sets;
+                          # clipped = negative differences zeroed over the
+                          # bins above 2x noise, which reads high near the
+                          # noise floor (issue #284) and reproduces a
+                          # product made before the change
   salinity: null          # viscosity salinity [PSU]: null = fixed 35; a
                           # number = that fixed S; "measured" = per-profile
                           # from JAC_C/JAC_T/P (TEOS-10); "hotel" (or
                           # "hotel:<var>") = a hotel-injected salinity channel
+  spectral_qc: true       # Soft spectral QC on chiMean: a probe enters only
+                          # with fom within a factor 1.15 of 1 AND K_max_ratio
+                          # (K_max/kB) >= 0.5; where NO probe passes, all are
+                          # kept and the window is marked chiQCFallback = 1
+                          # (chiQCFallbackReason says which limit). The limits
+                          # are fixed in code and written to the products'
+                          # chi_spectral_qc_* attributes. Under Method 1 kB
+                          # comes from the shear epsilon and K_max is capped by
+                          # the FP07 band, so the K_max_ratio limit is an UPPER
+                          # LIMIT ON EPSILON (~3e-8 W/kg at 1 m/s): with
+                          # mixing_use_qc_fallback: false, K_T and Gamma exist
+                          # only below it, and K_rho is not gated. See
+                          # docs/mixing_efficiency.md. false = unfiltered chiMean
   mixing_use_qc_fallback: false
                           # May a window kept ONLY by chi's soft spectral-QC
                           # fallback (chiQCFallback == 1 -- NO probe inside the
@@ -1734,7 +1810,7 @@ ctd:
   C_name: "JAC_C"         # conductivity channel
   variables: null         # channels to bin (null = auto-detect)
   method: "mean"          # aggregation method
-  diagnostics: false      # write n_samples, *_std per bin
+  diagnostics: false      # write n_samples, *_std, *_n per bin
 
 speed:
   # Through-water speed source. Computed AFTER the hotel merge, so
@@ -1799,7 +1875,10 @@ binning:
   diss_aggregation: null  # override aggregation for diss
   chi_width: null         # override bin width for chi
   chi_aggregation: null   # override aggregation for chi
-  diagnostics: false      # write n_samples, *_std per bin
+  diagnostics: false      # depth/altitude binning: add n_samples and, per
+                          # variable, *_std and *_n per bin. Chi binned
+                          # products with K_T / Gamma / K_rho carry n_samples,
+                          # K_T_n, Gamma_n and K_rho_n whatever this is
 
 netcdf:
   title: null
@@ -1880,6 +1959,26 @@ stratification:
                           # of per-probe slopes. The bead that measured chi then
                           # sets the gradient chi is normalized by, so a bead gain
                           # error cancels in K_T and Gamma. N2 stays on the CT pair.
+  sort_resolution: noise  # what the temperature sort orders. noise (the default
+                          # since 2026-12) = the temperature box-car averaged to
+                          # the sensor's noise-limited vertical resolution (the
+                          # per-sample noise is measured in the data; the length
+                          # grows as the gradient weakens), so sensor noise is
+                          # not sorted into a gradient: sorting the raw 64 Hz
+                          # samples of a 2 mK JAC_T over a 2-s window inflated
+                          # dT/dz 1.11x at 1e-2 K/m and 1.73x at 3e-3 K/m at a
+                          # fall speed of 0.67 m/s (1.05x and 1.45x at 1 m/s).
+                          # sample = the raw samples, as before. A ct.T_name
+                          # with no sample noise (a hotel temperature
+                          # interpolated onto the instrument's grid) has
+                          # nothing to resolve and gets NaN standard errors
+                          # (se_void), so set significance: 0 for one.
+  significance: 3.0       # K_T and Gamma are NaN where |dTdz| < this x dTdz_se,
+                          # Gamma and K_rho where N2 < this x N2_se (the standard
+                          # errors stored beside N2 and dTdz): a gradient not
+                          # distinguishable from zero makes a diffusivity out of
+                          # noise. 0 = no such gate, as before 2026-12 (the
+                          # 1e-4 K/m and 1e-9 s-2 floors always apply).
 
 parallel:
   jobs: 1

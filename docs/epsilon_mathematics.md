@@ -650,7 +650,7 @@ The spectral resolution ratio indicates what fraction of the theoretical spectru
 K_max_ratio = K_max / K_95
 ```
 
-where `K_95 = X_95 * (epsilon / nu^3)^(1/4)` is the wavenumber containing 95% of the Nasmyth variance. Values near 1.0 mean most variance is resolved; values below 0.5 mean most variance is extrapolated via the variance correction.
+where `K_95 = X_95 * (epsilon / nu^3)^(1/4)` is the wavenumber containing 95% of the Nasmyth variance. Values near 1.0 mean nearly all the variance is resolved (95% at 1.0). At 0.5 the band still holds 77% of the Nasmyth variance; half is resolved at a ratio of 0.30, so "most of the variance is extrapolated via the variance correction" holds only below about 0.30.
 
 ([`l4.py: _estimate_epsilon`](../src/odas_tpw/scor160/l4.py))
 
