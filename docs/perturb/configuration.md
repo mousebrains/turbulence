@@ -597,12 +597,109 @@ The noise-resolved sort and both standard errors read the sensor noise from the
 sample-to-sample differences and count each sample as an independent draw. A
 channel interpolated onto the instrument's grid has no such noise and far
 fewer independent samples than points: a **hotel** temperature (`ct.T_name:
-sci_water_temp` on a glider) is a ~0.5 Hz CTD record interpolated to 64 Hz.
-There the sort has nothing to resolve (it orders the raw samples) and a
-standard error computed as usual would be several times too small. So when
-`ct.T_name` (or an FP07 series, or a per-sample salinity for `N2_se`) is
-interpolated, low-passed, held, or quantized more coarsely than its noise, the
-standard error is NaN throughout, the variables carry the reason in a
+sci_water_temp` on a glider) is a 0.2-1 Hz CTD record interpolated to 64 Hz.
+There the sort finds nothing to resolve at 64 Hz and a standard error computed
+as usual would be several times too small.
+
+**A hotel channel gets its errors from its real samples.** The hotel merge
+marks the samples that stand for a real source sample (the per-profile files
+carry them as the variable's `hotel_measured_index` attribute), and the errors
+are propagated from those through the interpolation: `dTdz_se = s * sqrt(sum
+w²)` with `w` the weight of each real sample in the window's slope (those
+inside the window and the nearest one on each side), `sqrt(2) s / D` between
+two real samples a depth `D` apart, and the same for the two half-means of
+`N2_se`. `s` is the larger of the second-difference scatter of the cast's real
+samples (sensor noise plus whatever structure there is at their spacing) and
+the rms residual of the line through the real samples setting the window.
+`N2_se` and `dTdz_se` then carry a `se_basis` attribute (how many real
+samples, the median per window, the scatter, the windows left without an
+error) instead of `se_void`, the file logs one INFO line and the run summary
+names the count of such files. Nothing needs configuring, and
+`significance: 3` then keeps `K_T`, `Gamma` and `K_rho` wherever the CTD
+resolves the gradient. The marks, not a statistic, say a channel is
+interpolated: a merged channel takes this path even where its stored samples
+would pass for a sensor's (float32 rounding does that to a derived salinity).
+
+**A window needs two real samples inside it** (four then set its values: those
+two and the nearest one on each side). With fewer, its `N2_se` and `dTdz_se`
+are NaN, which fails the gate; `se_basis`, the INFO line and a run-summary
+notice count those windows. For the 4-s chi and diss windows of the defaults:
+
+| reference | real samples in a 4-s window | chi/diss-window errors |
+|---|---|---|
+| 1 Hz | 4 (3 with one dropped) | yes |
+| 0.5 Hz | 2 or 3 (1 or 2 with one dropped) | yes, unless a sample is missing |
+| 0.2 Hz | 0 or 1 | none: no `K_T`, `Gamma` or `K_rho` with `significance` above 0 |
+
+The profile product's 2-dbar windows have errors where the instrument takes two
+real samples to cross 2 dbar (slower than 0.2 dbar/s at 0.2 Hz), and a sample
+of that product has one only where the windows its value is interpolated
+between both do. `significance: 0` keeps the ungated values; longer windows
+(`chi.fft_length` and `diss_length`) are the other way. Two is where the
+synthetic casts below stop finding errors that are too small on profiles the
+real samples resolve; it does not make them honest where they do not.
+
+**The temperature sort is noise-resolved in real samples.** The noise of an
+interpolated series sits in its real samples, and the interpolant carries it
+from one to the next, so sorting the 64 Hz samples as they are orders that
+noise into a gradient. Under `sort_resolution: noise` the key is therefore the
+real samples' temperature averaged over `m = ceil((2 sigma / (|trend|
+dz))^(2/3))` of them (made odd; sigma their scatter, dz their spacing in
+depth), interpolated to the 64 Hz samples; a window holding fewer than two
+such lengths keeps the measured order. The measured values are placed in that
+order, and the errors follow the order used. `sort_resolution: sample` sorts
+the raw samples, as before, and is biased where the real samples' noise rivals
+the gradient across their spacing (below).
+
+What these errors are: the scatter and misfit of the real samples' own line,
+given the order. On synthetic casts (2-dbar windows at 0.1 and 0.3 m/s, real
+samples at 0.2-1 Hz with 0.5-5 mK of noise, 3e-4 to 3e-2 K/m, 180
+configurations per case; z = error / reported error, standard deviation 1 and
+mean 0 when honest), by the number of real samples inside a window, on a
+linear profile under the temperature sort: 0.90 with two (0.78-1.01 over the
+configurations; `N2` 0.88, 0.78-0.97), 0.93 with three, 0.95 with five or
+more, mean z within 0.08; 1.22 (1.01-1.42; `N2` 1.32, 1.11-1.53) with one,
+which is refused. The fraction of windows 3 errors from zero is within 0.05 of
+that under `sort: none` in every configuration with four or more inside. Under
+`sort_resolution: sample` the mean z reached -1.5 to -1.8 and up to 96-98% of
+windows passed the gate where 49% do unsorted. What they are not:
+
+- **conservative for structure the real samples do not resolve.** Smooth 1.5
+  mK structure at 2-10 m reads 0.93 (0.78-1.03; `N2` 0.97, 0.84-1.13) with
+  three real samples in a window but 1.25 (0.89-1.56; `N2` 1.31, 0.91-1.65)
+  with two, 1.5 m apart: too small in 14 and 20 of 30 configurations. An
+  under-sampled staircase (3-m steps, 0.3-m interfaces) is too small at every
+  count: 2.35 with two (to 6.5), 1.21 with five or more (to 4.9). The scatter
+  is a MAD, which keeps sheets out of it;
+- **exact for the interpolation used.** The weights assume a linear
+  interpolation in sample number whatever `hotel.interpolation` is. For
+  `pchip` (the default) and `cubic` the true weights have a norm 0.96 and 0.90
+  of these (z sd 0.93-1.01 in a review Monte Carlo); `quadratic` and `slinear`
+  are treated the same. The held kinds (`nearest`, `previous`, `next`, `zero`)
+  are treated as linear too, though the series is stepped: untested;
+- the error against a larger-scale background, as [above](#what-the-standard-errors-cover).
+
+**Salinity.** A salinity derived from a merged conductivity uses that
+channel's real samples; `stratification.salinity: hotel` its own channel's (a
+sample perturb refilled is not real). `ct.align: true` (the default) shifts a
+merged conductivity by whole samples, and its marks move with it, off the
+temperature's: `N2_se` is then the larger of the error propagated from the
+temperature's real samples and from the salinity's. A real temperature sensor
+beside an interpolated salinity keeps its own `dTdz_se`, and `N2_se` comes
+from the salinity's real samples (`se_basis` then starts "interpolated
+salinity"). An interpolated salinity with no marks leaves `N2_se` void while
+`dTdz_se` stands.
+
+**Several casts, several profiles.** A cast with fewer than ten real samples,
+or with no window holding two, has NaN errors. The file is void (`se_void`,
+the WARNING) only when every cast is; otherwise `se_basis` says in how many
+casts the errors were propagated and how many have none, and why. Binned and
+combo products pool their profiles' texts the same way.
+
+**Everything else without sample noise is void.** When `ct.T_name` (or an FP07
+series, or a per-sample salinity for `N2_se`) is low-passed, held, quantized
+more coarsely than its noise, or interpolated by anything but the hotel merge,
+the standard error is NaN throughout, the variables carry the reason in a
 `se_void` attribute, the file logs one WARNING and the run summary lists it.
 With `significance` above 0 the coefficients that need that error are then NaN
 too: for such a deployment either set `significance: 0`, which gives the

@@ -45,6 +45,7 @@ Gregg, M.C., E.A. D'Asaro, J.J. Riley, and E. Kunze, 2018: Mixing
 
 from __future__ import annotations
 
+import re
 import warnings
 from typing import Any, NamedTuple
 
@@ -266,6 +267,27 @@ SE_MAX_D2_RHO = -0.5
 SE_MAX_HELD = 0.5
 SE_MIN_SAMPLES = 64  # fewer finite second differences give no verdict
 
+# Real samples a window must hold INSIDE it for a standard error propagated
+# from an interpolated reference's real samples (_real_sample_errors); with
+# the nearest one on each side, four then set its values. Evidence, by the
+# number INSIDE, z = error / reported error (sd 1 when honest):
+# - a review Monte Carlo (2026-12; guard off, ~2-9k windows a group, 1 mK,
+#   pchip, linear profiles): 3 inside z sd 0.58-0.99, 2 inside 0.51-1.01,
+#   1 inside 1.72-1.77;
+# - ours (2026-12; guard off, linear profiles under the temperature sort, 180
+#   configurations of 0.2-1 Hz, 0.5-5 mK, 0.1 and 0.3 m/s, pchip and linear;
+#   30-34k windows in each group): 1 inside 1.22 pooled, 1.01-1.42 (dT/dz) and
+#   1.11-1.53 (N2) by configuration; 2 inside 0.91, 0.81-1.17 and 0.80-1.09;
+#   3 inside 0.92, 0.85-1.05 and 0.84-1.04.
+# An earlier version required 4, on a Monte Carlo that had grouped windows by
+# the real samples SETTING them (inside plus the two outside): its "three or
+# fewer" were windows with ONE inside. Two inside is honest on a profile the
+# real samples resolve. It is NOT where they do not: with 1.5 mK of smooth
+# structure at 2-10 m, windows with 2 inside (samples 1.5 m apart) read
+# 0.89-1.56 and 0.91-1.65, above 1.3 in 14 and 20 of 30 configurations, where
+# 3 inside read 0.78-1.03 and 0.84-1.13 (_real_sample_errors, Scope).
+SE_MIN_REAL_SAMPLES = 2
+
 
 class StratificationResult(NamedTuple):
     """Per-window background stratification."""
@@ -287,6 +309,12 @@ class StratificationResult(NamedTuple):
     # temperature.
     N2_se_note: str = ""
     dTdz_se_note: str = ""
+    # What the standard errors rest on when *T* is an interpolated series and
+    # its real samples were given (_real_sample_errors); "" for a real sensor.
+    se_basis: str = ""
+    # Then also ``(windows with a value but fewer than SE_MIN_REAL_SAMPLES real
+    # samples inside, so no standard error; windows with a value)``.
+    se_short: tuple[int, int] = (0, 0)
 
 
 class ProfileStratification(NamedTuple):
@@ -301,6 +329,8 @@ class ProfileStratification(NamedTuple):
     dTdz_se: np.ndarray  # one-sigma standard error of dTdz [K/m]
     N2_se_note: str = ""  # why N2_se is all NaN ("" when it stands)
     dTdz_se_note: str = ""  # why dTdz_se is all NaN ("" when it stands)
+    se_basis: str = ""  # see StratificationResult
+    se_short: tuple[int, int] = (0, 0)  # see StratificationResult
 
 
 class MixingResult(NamedTuple):
@@ -461,6 +491,8 @@ def sorted_stratification(
     min_dp: float = DEFAULT_MIN_DP,
     sort: str = DEFAULT_SORT,
     resolution: str = DEFAULT_SORT_RESOLUTION,
+    T_measured: npt.ArrayLike | None = None,
+    S_measured: npt.ArrayLike | None = None,
 ) -> StratificationResult:
     """Background N² and dT/dz per window from a sorted profile.
 
@@ -510,6 +542,27 @@ def sorted_stratification(
     sample-to-sample noise
     (:func:`sample_independence`): pass the sensor's own samples, never a
     series interpolated onto a faster grid.
+
+    Unless its real samples are known. *T_measured* (and *S_measured*, for a
+    per-sample *S*) are boolean arrays aligned with *T* and *S*, True at the
+    samples that stand for a real measurement (perturb's hotel merge records
+    them). A mask is PROVENANCE: a series that has one is interpolated and
+    takes the real-sample path whatever :func:`sample_independence` says of
+    it, so pass none for a real sensor (perturb never does). With only
+    *S_measured* (a real temperature, an interpolated salinity) ``dTdz_se``
+    stays the sensor's own and ``N2_se`` comes from the salinity's real
+    samples; with both, on different samples (ct_align moves a merged
+    conductivity), ``N2_se`` is the larger of the two propagations. N² and
+    dT/dz
+    are still those of the full interpolated series, but under
+    ``sort="temperature"`` with ``resolution="noise"`` its order comes from a
+    key averaged over the real samples (:func:`_real_key`; ``"sample"`` is
+    the plain sample sort, as before); the standard errors are then
+    propagated from the real samples
+    (:func:`_real_sample_errors`), ``se_basis`` says so and the notes are
+    empty. A refused *S* without *S_measured* leaves ``N2_se`` void, with its
+    note, while ``dTdz_se`` is computed; a window holding fewer than
+    SE_MIN_REAL_SAMPLES real samples has NaN errors (``se_short`` counts them).
     """
     _check_sort(sort)
     _check_resolution(resolution)
@@ -518,13 +571,24 @@ def sorted_stratification(
     P = np.asarray(P, dtype=np.float64)
     T = np.asarray(T, dtype=np.float64)
     n_win = len(win_times)
+    T_real = _as_mask(T_measured, len(T), "T_measured")
+    S_real = _as_mask(S_measured, len(T), "S_measured")
+    # An interpolated temperature whose real samples are marked: the sort key
+    # and the standard errors come from those (_real_key, _real_sample_errors).
+    # Provenance, not a statistic, says a series is interpolated: float32
+    # storage alone gives an interpolated series enough rounding noise to pass
+    # sample_independence.
+    wins: list[tuple[int, np.ndarray, np.ndarray]] = []
 
     if S is None or np.ndim(S) == 0:
         S_const = 35.0 if S is None else float(S)  # type: ignore[arg-type]
         S_arr = None
+        S_real = None  # a fixed salinity has no samples to mark
     else:
         S_const = np.nan
         S_arr = np.asarray(S, dtype=np.float64)
+    hotel = T_real is not None
+    masked = hotel or S_real is not None
 
     N2 = np.full(n_win, np.nan)
     dTdz = np.full(n_win, np.nan)
@@ -546,6 +610,14 @@ def sorted_stratification(
         S_all = S_arr if S_arr is not None else np.full(len(P), S_const)
         CT_all = gsw.CT_from_t(gsw.SA_from_SP(S_all, P, lon, lat), T, P)
     ext_half = TSORT_TREND_SPAN * win_half_width
+    fin = np.isfinite(P) & np.isfinite(T) & np.isfinite(depth)
+    if S_arr is not None:
+        fin &= np.isfinite(S_arr)
+    r_all = np.flatnonzero(T_real & fin) if hotel and T_real is not None else None
+    sigma_real = float("nan")
+    if r_all is not None and CT_all is not None:
+        sigma_real = _noise_sigma(CT_all[r_all])
+    numbers = np.arange(len(T))
 
     for j, tau in enumerate(win_times):
         sel = np.abs(t - tau) <= win_half_width
@@ -578,28 +650,56 @@ def sorted_stratification(
             trend_dir, c1 = _trend(depth[ext], CT_all[ext], float(zw.min()), float(zw.max()))
             direction = trend_dir
             if sort == "temperature" and resolution == "noise" and direction != 0:
-                # The key is CT at the window's median SA (as in
-                # _stable_window) over the span, so salinity noise stays out.
-                idx_ext = np.flatnonzero(ext)
-                key_ext = gsw.CT_from_t(np.full(idx_ext.size, np.median(SA)), T[ext], P[ext])
-                where = np.searchsorted(idx_ext, np.flatnonzero(sel)[good])
-                direction, key = _resolved_key(key_ext, where, c1, zw, direction)
+                if r_all is not None:
+                    idx = np.flatnonzero(sel)[good]
+                    direction, key = _real_key(
+                        direction, c1, sigma_real, float(np.median(SA)), T, P, depth,
+                        numbers, idx, r_all[ext[r_all]], r_all[sel[r_all]],
+                    )
+                else:
+                    # The key is CT at the window's median SA (as in
+                    # _stable_window) over the span, so salinity noise stays out.
+                    idx_ext = np.flatnonzero(ext)
+                    key_ext = gsw.CT_from_t(
+                        np.full(idx_ext.size, np.median(SA)), T[ext], P[ext]
+                    )
+                    where = np.searchsorted(idx_ext, np.flatnonzero(sel)[good])
+                    direction, key = _resolved_key(key_ext, where, c1, zw, direction)
 
+        applied: list[np.ndarray] | None = [] if masked else None
         N2[j], dTdz[j], dTdz_rho[j], dTdz_T[j], N2_se[j], dTdz_se[j] = _stable_window(
             Pw, zw, Tw, SA, CT, sigma, lat, min_dp, sort=sort, direction=direction,
-            want_kappa=want_kappa, key=key, kappa_direction=trend_dir,
+            want_kappa=want_kappa, key=key, kappa_direction=trend_dir, order_out=applied,
         )
+        if applied:
+            wins.append((j, np.flatnonzero(sel)[good], applied[0]))
 
     # Standard errors count every sample as an independent draw: void them for
-    # an input that has no measurable sample noise (sample_independence).
-    n2_note, dtdz_note = _se_notes(T, S_arr)
-    if n2_note:
-        N2_se[:] = np.nan
-    if dtdz_note:
-        dTdz_se[:] = np.nan
+    # an input that has no measurable sample noise (sample_independence), or
+    # propagate them from the real samples of one whose real samples are marked.
+    basis = ""
+    short = (0, 0)
+    if masked:
+        at = np.cumsum(fin) - 1  # a sample's place among the finite ones
+        S_fin = S_arr[fin] if S_arr is not None else np.full(int(fin.sum()), S_const)
+        SA_fin = gsw.SA_from_SP(S_fin, P[fin], lon, lat)
+        N2_se, dTdz_se, n2_note, dtdz_note, basis, short = _masked_errors(
+            N2, dTdz, N2_se, dTdz_se,
+            [(j, at[idx], order) for j, idx, order in wins],
+            np.flatnonzero(fin), depth[fin], P[fin], SA_fin,
+            gsw.CT_from_t(SA_fin, T[fin], P[fin]), lat,
+            None if T_real is None else T_real[fin],
+            None if S_real is None else S_real[fin], T, S_arr,
+        )
+    else:
+        n2_note, dtdz_note = _se_notes(T, S_arr)
+        if n2_note:
+            N2_se[:] = np.nan
+        if dtdz_note:
+            dTdz_se[:] = np.nan
     return StratificationResult(
         N2=N2, dTdz=dTdz, dTdz_T=dTdz_T, dTdz_rho=dTdz_rho, N2_se=N2_se, dTdz_se=dTdz_se,
-        N2_se_note=n2_note, dTdz_se_note=dtdz_note,
+        N2_se_note=n2_note, dTdz_se_note=dtdz_note, se_basis=basis, se_short=short,
     )
 
 
@@ -652,7 +752,9 @@ def sample_independence(x: npt.ArrayLike) -> str | None:
     coarsely than its noise (the ``SE_*`` constants give the rule and what it
     measured on real channels). The stratification functions then return NaN
     standard errors, which fail :func:`mixing_coefficients`' significance
-    gate, and callers report the reason. N2 and dT/dz themselves are returned
+    gate, and callers report the reason; unless the series is an interpolated
+    one whose real samples the caller marks (``T_measured``), from which the
+    errors are then propagated (:func:`_real_sample_errors`). N2 and dT/dz themselves are returned
     as computed; under ``resolution="noise"`` their sort key then has length 1
     (the plain sample sort), because no noise was measured to resolve.
     """
@@ -700,15 +802,534 @@ def _se_notes(T: np.ndarray, S_arr: np.ndarray | None) -> tuple[str, str]:
     salinity that is one value throughout is a fixed salinity, not a series
     without noise, and is not judged.
     """
+    t_note = _temperature_note(T)
+    s_note = _salinity_note(S_arr)
+    return "; ".join(x for x in (t_note, s_note) if x), t_note
+
+
+def _temperature_note(T: np.ndarray) -> str:
+    """``"temperature: <why>"`` when :func:`sample_independence` refuses *T*, else ""."""
     t_why = sample_independence(T)
+    return f"temperature: {t_why}" if t_why else ""
+
+
+def _salinity_note(S_arr: np.ndarray | None) -> str:
+    """The same for a per-sample salinity (a constant one is not judged)."""
     s_why = None
     if S_arr is not None:
         finite = S_arr[np.isfinite(S_arr)]
         if finite.size and np.ptp(finite) > 0.0:
             s_why = sample_independence(S_arr)
-    t_note = f"temperature: {t_why}" if t_why else ""
-    s_note = f"salinity: {s_why}" if s_why else ""
-    return "; ".join(x for x in (t_note, s_note) if x), t_note
+    return f"salinity: {s_why}" if s_why else ""
+
+
+def _as_mask(mask: npt.ArrayLike | None, n: int, name: str) -> np.ndarray | None:
+    """A ``*_measured`` argument as a boolean array of length *n*, or None."""
+    if mask is None:
+        return None
+    arr = np.asarray(mask, dtype=bool)
+    if arr.shape != (n,):
+        raise ValueError(f"{name} has shape {arr.shape}; expected ({n},)")
+    return arr
+
+
+def _interp_weights(c: np.ndarray, at: np.ndarray, real: np.ndarray) -> np.ndarray:
+    """Weights of the real samples in ``sum(c * x)`` for a linear interpolant *x*.
+
+    *at* are the sample numbers of the summed samples and *real* (increasing)
+    those of the real samples; between two real samples the interpolant is
+    their straight line in sample number (uniform sampling, so in time), and
+    before the first or after the last it is that sample's value. Returns one
+    weight per real sample; those of the samples that do not touch *at* are 0.
+    """
+    nr = real.size
+    j = np.searchsorted(real, at, side="right") - 1
+    lo = np.clip(j, 0, nr - 1)
+    hi = np.clip(j + 1, 0, nr - 1)
+    span = (real[hi] - real[lo]).astype(np.float64)
+    frac = np.zeros(at.size)
+    inner = (j >= 0) & (span > 0)
+    frac[inner] = (at[inner] - real[lo[inner]]) / span[inner]
+    w: np.ndarray = np.bincount(lo, c * (1.0 - frac), nr) + np.bincount(hi, c * frac, nr)
+    return w
+
+
+def _bracket_scatter(z: np.ndarray, x: np.ndarray, sigma: float) -> float:
+    """Per-real-sample scatter of a window: *sigma*, or the bracket's misfit if larger.
+
+    *z*, *x* are the depths and values of the real samples that set the
+    interpolant inside the window. With three or more, the rms residual of
+    their least-squares line (m - 2 degrees of freedom) replaces *sigma* when
+    it is the larger, as in :func:`_line_se`. Three, not four: one degree of
+    freedom is a poor estimate, but it is only ever used to RAISE the error,
+    and a window with three real samples is where structure the samples do
+    not resolve hurts most (see :func:`_real_sample_errors`).
+    """
+    m = z.size
+    if m < 3:
+        return sigma
+    zc = z - np.mean(z)
+    sxx = float(zc @ zc)
+    if not sxx > 0.0:
+        return sigma
+    xc = x - np.mean(x)
+    resid = xc - (float(zc @ xc) / sxx) * zc
+    return max(sigma, float(np.sqrt(float(resid @ resid) / (m - 2))))
+
+
+def _real_sample_errors(
+    wins: list[tuple[int, np.ndarray, np.ndarray]],
+    n_win: int,
+    sample: np.ndarray,
+    z: np.ndarray,
+    P: np.ndarray,
+    SA: np.ndarray,
+    CT: np.ndarray,
+    lat: float,
+    T_real: np.ndarray | None,
+    b_real: np.ndarray | None,
+) -> tuple[np.ndarray, np.ndarray, str, str, tuple[int, int]]:
+    """Standard errors of N² and dT/dz for an interpolated temperature.
+
+    For a series whose real samples the caller marked (*T_real*; perturb's
+    hotel merge records them), whatever :func:`sample_independence` says of
+    it (float32 storage alone lets an interpolated series pass). With *T_real*
+    None only ``N2_se`` is computed, from *b_real* (an interpolated salinity
+    beside a real temperature sensor). The 64 Hz
+    samples of such a series are not draws: between two real samples they are
+    a line (or a pchip curve) through them. So the error is propagated from
+    the real samples: a window's dT/dz is, the sort aside, a linear
+    combination ``sum_i c_i x_i`` of its samples (the least-squares slope:
+    ``c_i = (z_i - mean z) / Sxx``), each ``x_i`` a linear interpolation of
+    the two real samples around it, hence ``sum_j w_j y_j`` over the real
+    samples ``y_j`` that set the interpolant inside the window: those inside
+    it and the nearest one on each side (the bracket). Then
+
+        ``dTdz_se = s_T * sqrt(sum_j w_j^2)``
+
+    and, for the difference of the deep- and shallow-half means *dz* apart
+    (``c_i = +1/n2`` and ``-1/n1``),
+
+        ``N2_se = g * s_b * sqrt(sum_j w_j^2) / dz``
+
+    with the buoyancy variable ``b = beta*SA - alpha*CT`` of
+    :func:`_stable_window`. A window between two real samples a depth ``D``
+    apart gives ``sqrt(2) * s_T / D``, the error of a two-point difference.
+
+    ``s_T`` (``s_b``) is the per-real-sample scatter, the larger of
+
+    - :func:`_noise_sigma` of the cast's real samples in measured order. At a
+      real CTD's 1-5 s spacing the second differences hold ocean structure as
+      well as sensor noise, so in expectation this is no smaller than the
+      sensor noise. That does NOT make the errors conservative: the MAD keeps
+      sheets out of it, and the Monte Carlo below finds them too small
+      wherever the real samples do not resolve the structure;
+    - with three or more real samples in the bracket, the rms residual of
+      their least-squares line (:func:`_bracket_scatter`).
+
+    A formula that treats the bracket as the fitted points (``s_T /
+    sqrt(Sxx)`` over the bracket's depths, ``sqrt(1/n1 + 1/n2)`` over its
+    halves) was tried first and is TOO SMALL, by 1.0-2.0x (z-score sd, 72
+    configurations of a linear profile; worst with one real sample in the
+    window): the two outer samples enter only through the part of their
+    intervals inside the window, and the bracket's depth span is wider than
+    the window the gradient was fitted in.
+
+    Scope, from a Monte Carlo (2026-12; 2-dbar windows at 0.1 and 0.3 m/s,
+    real samples at 0.2, 0.5 and 1 Hz with 0.5-5 mK of white noise, pchip and
+    linear to 64 Hz, 3e-4 to 3e-2 K/m; 2,000 windows in each of 180
+    configurations per case; z = error / reported error, sd 1 when honest):
+
+    By the number of real samples INSIDE a window, under the temperature sort
+    (:func:`_real_key`), pooled and (by configuration with >= 300 windows):
+
+    - linear profile: 2 inside, dT/dz 0.90 (0.78-1.01), N² 0.88 (0.78-0.97);
+      3 inside 0.93 (0.84-1.01) and 0.92 (0.83-1.00); 5 or more 0.95
+      (0.88-1.09) and 0.94 (0.86-1.09); mean z within 0.07 throughout. One
+      inside (refused, SE_MIN_REAL_SAMPLES): 1.22 (1.01-1.42) and 1.32
+      (1.11-1.53);
+    - smooth structure (1.5 mK at 2, 4.5 and 10 m): 2 inside 1.25 (0.89-1.56)
+      and 1.31 (0.91-1.65), TOO SMALL (above 1.3) in 14 and 20 of 30
+      configurations: real samples 1.5 m apart do not resolve the 2-m scale;
+      3 inside 0.93 (0.78-1.03) and 0.97 (0.84-1.13); 5 or more 0.94
+      (0.61-1.21) and 0.98 (0.64-1.38);
+    - a staircase (3-m steps, 0.3-m interfaces): TOO SMALL at every count: 2
+      inside 2.35 (0.78-6.48) and 1.58 (0.77-2.47); 4 inside 1.88 (to 6.29)
+      and 1.57 (to 4.75); 5 or more 1.21 (to 4.88) and 1.06 (to 3.61); above
+      1.3 in 52 (dT/dz) and 48 (N²) of 240 groups. The MAD keeps sheets out of
+      the scatter, so steps the real samples under-sample are not in the error.
+
+    With 2e-3 of salinity noise on a linear profile N² read 0.92 (0.80-1.15)
+    with 2 inside and 0.95 (0.84-1.07) with 5 or more (dT/dz mean z to +0.34
+    there, which is not noise: the sort fits CT at the window's median SA, the
+    unsorted truth CT at each sample's, 6e-5 K/m apart on the noise-free field
+    with 2e-3 /m of salinity gradient).
+
+    Arguments are the cast's finite samples: *sample* their sample numbers
+    (increasing; gaps where samples were dropped), *z*, *P*, *SA*, *CT*;
+    *wins* the ``(k, indices, order)`` of each window that holds a value,
+    *order* the order :func:`_stable_window` applied (the parcel each
+    position holds); *b_real*
+    the real samples of the buoyancy variable (*T_real* and the salinity's
+    real samples), or None when the salinity's are unknown: N2_se is then
+    not computed. Returns ``(N2_se, dTdz_se, basis, why_not, short)``: NaN
+    where a window holds fewer than SE_MIN_REAL_SAMPLES real samples
+    (*short* counts those, and the windows); *why_not* says why
+    nothing could be computed at all (then *basis* is "").
+
+    The sort. The fitted series is the measured one placed in the order
+    applied, so each sample's coefficient is that of the position it was put
+    in (``c[order] = c_position``), and the weights follow: the error is that
+    of the value actually computed, GIVEN the order. What is left out is the
+    order's own dependence on the noise. Under ``resolution="noise"`` the
+    order comes from :func:`_real_key`, a key averaged over real samples
+    until it resolves the trend, and the Monte Carlo above (which sorts)
+    shows the omission does not matter there: mean z within 0.08 and a
+    fraction of windows 3 errors from zero within 0.05 of that under
+    ``sort="none"`` in every one of 150 configurations (windows with four or
+    more inside). Under
+    ``resolution="sample"`` the raw samples are ordered, real-sample noise is
+    sorted into the VALUE where it rivals the gradient across the real
+    samples' spacing (mean z to -1.5 and up to 0.96 of windows passing where
+    0.49 do unsorted in our grid; -1.76 and 0.98 in a review's), and the
+    error does not contain that bias.
+
+    Also not in it: the interpolant's own shape. The weights assume a linear
+    interpolation in sample number, whatever ``hotel.interpolation`` was:
+    for pchip and cubic the true weights (brute force) have a norm 0.96x and
+    0.90x of these and reach further real samples, with z sd 0.93-1.01 in a
+    review Monte Carlo; quadratic and slinear are treated the same. A held
+    interpolation (nearest, previous, next, zero) is treated as a linear one
+    too, though the series is stepped: untested. And as everywhere here,
+    these are errors of the window's own line, not of its gradient as an
+    estimate of a larger-scale background (:func:`_stable_window`).
+    """
+    N2_se = np.full(n_win, np.nan)
+    dTdz_se = np.full(n_win, np.nan)
+    # Windows are counted short on the series that is marked: the temperature,
+    # or the buoyancy variable when only the salinity is.
+    count_on = T_real if T_real is not None else b_real
+    r_t = np.flatnonzero(T_real) if T_real is not None else np.empty(0, dtype=np.intp)
+    sigma_t = float("nan")
+    if T_real is not None:
+        sigma_t = _noise_sigma(CT[r_t]) if r_t.size else float("nan")
+        if not np.isfinite(sigma_t):
+            return N2_se, dTdz_se, "", (
+                f"its {r_t.size} real sample(s) in the cast are too few to measure "
+                "their scatter (ten are needed)"
+            ), (0, len(wins))
+    r_b = np.flatnonzero(b_real) if b_real is not None else np.empty(0, dtype=np.intp)
+    d2 = np.zeros((2, 0))
+    if r_b.size >= 3:
+        d2 = np.stack([x[2:] - 2.0 * x[1:-1] + x[:-2] for x in (SA[r_b], CT[r_b])])
+    counts: list[int] = []
+    n_short = 0
+    for k, idx, order in wins:
+        if count_on is None or int(np.count_nonzero(count_on[idx])) < SE_MIN_REAL_SAMPLES:
+            n_short += 1
+            continue
+        n = idx.size
+        zs = z[idx[np.argsort(P[idx], kind="stable")]]  # the positions' depths
+        zc = zs - np.mean(zs)
+        sxx = float(zc @ zc)
+        if T_real is not None and sxx > 0.0:
+            # Position j holds parcel order[j]: that parcel's coefficient in
+            # the slope is the position's.
+            c = np.empty(n)
+            c[order] = zc / sxx
+            w = _interp_weights(c, sample[idx], sample[r_t])
+            used = np.flatnonzero(w != 0.0)
+            # (A window held at one real sample has no gradient: its weight is
+            # the sum of the centered depths, zero to rounding.)
+            if used.size >= 2:
+                br = r_t[used]
+                dTdz_se[k] = _bracket_scatter(z[br], CT[br], sigma_t) * float(np.sqrt(w @ w))
+                counts.append(int(used.size))
+        half = n // 2
+        if r_b.size < 2 or half < 1 or d2.shape[1] < 8:
+            continue
+        if b_real is None or int(np.count_nonzero(b_real[idx])) < SE_MIN_REAL_SAMPLES:
+            continue
+        dz_pair = float(np.mean(zs[half:]) - np.mean(zs[:half]))
+        if not dz_pair > 0.0:
+            continue
+        c = np.empty(n)
+        c[order[:half]] = -1.0 / half
+        c[order[half:]] = 1.0 / (n - half)
+        w = _interp_weights(c, sample[idx], sample[r_b])
+        used = np.flatnonzero(w != 0.0)
+        if used.size < 2:
+            continue
+        sa_m, ct_m, p_m = float(np.mean(SA[idx])), float(np.mean(CT[idx])), float(np.mean(P[idx]))
+        alpha, beta = float(gsw.alpha(sa_m, ct_m, p_m)), float(gsw.beta(sa_m, ct_m, p_m))
+        db = beta * d2[0] - alpha * d2[1]
+        sigma_b = 1.4826 * float(np.median(np.abs(db - np.median(db)))) / np.sqrt(6.0)
+        br = r_b[used]
+        s_b = _bracket_scatter(z[br], beta * SA[br] - alpha * CT[br], sigma_b)
+        N2_se[k] = float(gsw.grav(lat, p_m)) * s_b * float(np.sqrt(w @ w)) / dz_pair
+        if T_real is None:
+            counts.append(int(used.size))
+    short = (n_short, len(wins))
+    if not counts:
+        if T_real is None and r_b.size < 10:
+            return N2_se, dTdz_se, "", (
+                f"its {r_b.size} real sample(s) in the cast are too few to measure "
+                "their scatter (ten are needed)"
+            ), short
+        return N2_se, dTdz_se, "", (
+            f"none of its {len(wins)} window(s) holds {SE_MIN_REAL_SAMPLES} of its real "
+            "samples, the fewest a standard error is propagated from"
+        ), short
+    if T_real is None:
+        return N2_se, dTdz_se, (
+            f"{SALINITY_BASIS}: N2_se propagated from its {r_b.size} real samples "
+            f"(median {int(np.median(counts))} set each window's value); {short[0]} of "
+            f"{short[1]} windows hold fewer than {SE_MIN_REAL_SAMPLES} real samples and "
+            "have none"
+        ), "", short
+    basis = se_basis_text(r_t.size, int(np.median(counts)), sigma_t, short)
+    return N2_se, dTdz_se, basis, "", short
+
+
+def se_basis_text(n_real: int, per_window: int, sigma: float, short: tuple[int, int]) -> str:
+    """The ``se_basis`` sentence of :func:`_real_sample_errors`."""
+    return (
+        f"interpolated reference: standard errors propagated from its {n_real} real "
+        f"samples (median {per_window} set each window's values), per-sample scatter "
+        f"{1e3 * sigma:.3g} mK (sensor noise plus structure at the real samples' "
+        f"spacing); {short[0]} of {short[1]} windows hold fewer than "
+        f"{SE_MIN_REAL_SAMPLES} real samples and have none"
+    )
+
+
+def _real_key(
+    direction: int,
+    c1: float,
+    sigma: float,
+    sa_med: float,
+    T: np.ndarray,
+    P: np.ndarray,
+    z: np.ndarray,
+    sample: np.ndarray,
+    idx: np.ndarray,
+    r_ext: np.ndarray,
+    r_in: np.ndarray,
+) -> tuple[int, np.ndarray | None]:
+    """:func:`_resolved_key` for an interpolated temperature, counted in REAL samples.
+
+    The 64 Hz samples of an interpolated series carry no noise of their own
+    (:func:`sample_independence`), so :func:`_resolved_key` finds nothing to
+    resolve and the raw samples are sorted: the real samples' noise, which the
+    interpolant carries from one to the next, is ordered into a gradient
+    exactly as a real sensor's was before the noise-resolved sort. Here the
+    same rule is applied where the noise lives. The box-car length is
+    ``m = ceil((TSORT_RESOLVE_SNR * sigma / (|c1| * dz))^(2/3))`` made odd,
+    with *sigma* the real samples' scatter (:func:`_noise_sigma` over the
+    cast's real samples) and ``dz`` their spacing in depth inside the window;
+    the real samples' temperature (CT at the window's median SA, *sa_med*) is
+    averaged over m of them and carried to the window's samples by linear
+    interpolation in sample number, the interpolation
+    :func:`_real_sample_errors` assumes. The measured (interpolated) values
+    are then placed in that key's order.
+
+    *idx* are the window's samples, *r_ext* the real samples of the trend span
+    and *r_in* those inside the window (all indices into *T*, *P*, *z*,
+    *sample*). Returns ``(direction, key)`` as :func:`_resolved_key` does:
+    ``(direction, None)`` when m is 1 or the scatter is unknown (sort the raw
+    samples), ``(0, None)`` when fewer than two lengths m of real samples fit
+    in the window, or it holds fewer than two real samples (keep the measured
+    order).
+
+    Sorting the real samples and re-interpolating was considered instead and
+    rejected: it changes the values between real samples (the product's own
+    profile), where this only reorders the samples the series already has, as
+    every other sort here does.
+    """
+    n_in = r_in.size
+    if n_in < 2:
+        return 0, None
+    dz = float(np.ptp(z[r_in])) / (n_in - 1)
+    if not (np.isfinite(sigma) and sigma > 0.0 and dz > 0.0 and abs(c1) > 0.0):
+        return direction, None
+    m_raw = (TSORT_RESOLVE_SNR * sigma / (abs(c1) * dz)) ** (2.0 / 3.0)
+    if m_raw <= 1.0:
+        return direction, None
+    if m_raw > n_in:
+        return 0, None
+    m = int(np.ceil(m_raw)) | 1
+    if n_in // m < 2:
+        return 0, None
+    key_real = gsw.CT_from_t(np.full(r_ext.size, sa_med), T[r_ext], P[r_ext])
+    ref = float(np.median(key_real))
+    kernel = np.ones(m)
+    smooth = ref + np.convolve(key_real - ref, kernel, mode="same") / np.convolve(
+        np.ones(r_ext.size), kernel, mode="same"
+    )
+    return direction, np.interp(sample[idx], sample[r_ext], smooth)
+
+
+#: In a void note: the series IS marked as interpolated, and says why its real
+#: samples gave no error (perturb words its warning by this).
+MARKED_NOTE = "interpolated onto this grid with its real samples marked"
+#: How ``se_basis`` starts when only the salinity is interpolated: it then
+#: covers ``N2_se`` alone (``dTdz_se`` is the real temperature sensor's own).
+SALINITY_BASIS = "interpolated salinity"
+
+
+def _masked_errors(
+    N2: np.ndarray,
+    dTdz: np.ndarray,
+    N2_se: np.ndarray,
+    dTdz_se: np.ndarray,
+    wins: list[tuple[int, np.ndarray, np.ndarray]],
+    sample: np.ndarray,
+    z: np.ndarray,
+    P: np.ndarray,
+    SA: np.ndarray,
+    CT: np.ndarray,
+    lat: float,
+    T_real: np.ndarray | None,
+    S_real: np.ndarray | None,
+    T: np.ndarray,
+    S_arr: np.ndarray | None,
+) -> tuple[np.ndarray, np.ndarray, str, str, str, tuple[int, int]]:
+    """The standard errors when a mask says which samples of T and/or S are real.
+
+    Returns ``(N2_se, dTdz_se, N2_se note, dTdz_se note, se_basis, se_short)``.
+    A series with a mask is interpolated BY PROVENANCE and takes the
+    real-sample path (:func:`_real_sample_errors`) whatever
+    :func:`sample_independence` says of it; one without a mask is judged by
+    that statistic as before.
+
+    - *T_real* given: both errors from the real samples. ``N2_se`` is
+      propagated from the temperature's real samples and, when the salinity
+      is marked on different ones, from those too, the larger of the two
+      being kept: each set of knots carries its own series' noise whole and
+      the other's interpolated between its knots. A refused S without a mask
+      leaves ``N2_se`` void, with its note.
+    - only *S_real* given (a real temperature sensor with an interpolated
+      salinity): ``dTdz_se`` stays the sensor's own; ``N2_se`` is propagated
+      from the salinity's real samples, with the buoyancy scatter measured at
+      those (it then counts the temperature's noise at one sample in 64 or so
+      as if it were all of them: slightly too large). A refused, unmarked T
+      voids both, as without masks.
+    - Nothing computable (*why_not* of :func:`_real_sample_errors`): void, and
+      the note says the series is marked and why that did not help.
+    """
+    nan = np.full(N2_se.shape, np.nan)
+    t_note = "" if T_real is not None else _temperature_note(T)
+    s_note = "" if S_real is not None else _salinity_note(S_arr)
+    if t_note:
+        return nan, nan.copy(), "; ".join(x for x in (t_note, s_note) if x), t_note, "", (0, 0)
+    live = [w for w in wins if np.isfinite(dTdz[w[0]])]
+    b_real: np.ndarray | None = None
+    if not s_note:
+        b_real = T_real if T_real is not None else S_real
+    n2_r, dt_r, basis, why_not, short = _real_sample_errors(
+        live, N2_se.size, sample, z, P, SA, CT, lat, T_real, b_real
+    )
+    if (
+        not s_note
+        and T_real is not None
+        and S_real is not None
+        and not np.array_equal(T_real, S_real)
+    ):
+        # The salinity's real samples are not the temperature's (a conductivity
+        # shifted by ct_align, a hotel salinity with refilled samples): the
+        # buoyancy variable has two sets of knots. Each set carries its own
+        # series' noise whole and the other's interpolated, so the larger of
+        # the two propagations is taken (NaN where either has none).
+        n2_s = _real_sample_errors(live, N2_se.size, sample, z, P, SA, CT, lat, None, S_real)[0]
+        n2_r = np.maximum(n2_r, n2_s)
+    n2_r[~np.isfinite(N2)] = np.nan
+    if T_real is None:
+        if why_not:
+            return nan, dTdz_se, f"salinity: {MARKED_NOTE}, but {why_not}", "", "", short
+        return n2_r, dTdz_se, "", "", basis, short
+    if why_not:
+        note = f"temperature: {MARKED_NOTE}, but {why_not}"
+        return nan, nan.copy(), note, note, "", short
+    if b_real is None:
+        note = s_note + " (and no S_measured says which of its samples are real)"
+        return nan, dt_r, note, "", basis, short
+    if np.isfinite(N2).any() and not np.isfinite(n2_r).any():
+        note = (
+            f"salinity: {MARKED_NOTE}, but no window holds {SE_MIN_REAL_SAMPLES} of its "
+            "real samples and enough of them to measure their scatter"
+        )
+        return nan, dt_r, note, "", basis, short
+    return n2_r, dt_r, "", "", basis, short
+
+
+_SHORT_RE = re.compile(r"(\d+) of (\d+) windows hold fewer")
+_SCATTER_RE = re.compile(r"scatter (\S+?)(?: to (\S+))? mK")
+_POOLED_RE = re.compile(r" in (\d+) of (\d+) profiles")
+_POOLED_VOID_RE = re.compile(r"; (\d+) of \d+ profiles have no standard error \((.*)\)$")
+_ALL_VOID_RE = re.compile(r" \(all (\d+) profiles\)$")
+
+
+def pool_se_basis(bases: list[str], voids: list[str]) -> tuple[str, str]:
+    """``(se_basis, se_void)`` of a product that pools several profiles.
+
+    *bases* and *voids* hold each profile's ``se_basis`` and void note (""
+    where it has none; both "" for a real sensor, whose errors stand on their
+    own). An entry may itself be a pooled text (a combo pools binned files):
+    its counts are read back and summed. The product is void only when EVERY
+    profile is: then the first reason, with the count. Otherwise the basis
+    says in how many profiles the errors were propagated from real samples,
+    the range of their scatter, the windows without an error summed over
+    them, and how many profiles have none and why (the first reason). One
+    profile alone keeps its own text.
+    """
+    if len(bases) == 1:
+        return (bases[0], "") if bases[0] else ("", voids[0])
+    n = n_basis = n_void = k = w = 0
+    first_void = ""
+    scatter: list[float] = []
+    heads: list[str] = []
+    for b, v in zip(bases, voids):
+        if b:
+            m = _POOLED_RE.search(b)
+            n_basis += int(m.group(1)) if m else 1
+            n += int(m.group(2)) if m else 1
+            mv = _POOLED_VOID_RE.search(b)
+            if mv:
+                n_void += int(mv.group(1))
+                first_void = first_void or mv.group(2)
+            ms = _SHORT_RE.search(b)
+            if ms:
+                k, w = k + int(ms.group(1)), w + int(ms.group(2))
+            msc = _SCATTER_RE.search(b)
+            scatter.extend(float(g) for g in (msc.groups() if msc else ()) if g)
+            heads.append(b)
+        elif v:
+            ma = _ALL_VOID_RE.search(v)
+            count = int(ma.group(1)) if ma else 1
+            n, n_void = n + count, n_void + count
+            first_void = first_void or _ALL_VOID_RE.sub("", v)
+        else:
+            n += 1
+    if n_void == n:
+        return "", f"{first_void} (all {n} profiles)"
+    tail = f"; {n_void} of {n} profiles have no standard error ({first_void})" if n_void else ""
+    if not n_basis:
+        # Real sensors, some of them refused.
+        return (f"standard errors stand in {n - n_void} of {n} profiles" + tail) if tail else "", ""
+    head = (
+        f"{SALINITY_BASIS}: N2_se propagated from its real samples"
+        if all(h.startswith(SALINITY_BASIS) for h in heads)
+        else "interpolated reference: standard errors propagated from its real samples"
+    )
+    sc = ""
+    if scatter:
+        sc = (
+            f", per-sample scatter {min(scatter):.3g} to {max(scatter):.3g} mK (sensor noise "
+            "plus structure at the real samples' spacing)"
+        )
+    return (
+        f"{head} in {n_basis} of {n} profiles{sc}; {k} of {w} windows hold fewer than "
+        f"{SE_MIN_REAL_SAMPLES} real samples and have none" + tail
+    ), ""
 
 
 def _resolved_key(
@@ -848,7 +1469,7 @@ def _line_se(z: np.ndarray, x: np.ndarray, sigma: float) -> tuple[float, float]:
 
 def _stable_window(
     Pw, zw, Tw, SAw, CTw, sigmaw, lat, min_dp, sort=DEFAULT_SORT, direction=0, want_kappa=True,
-    key=None, kappa_direction=None,
+    key=None, kappa_direction=None, order_out=None,
 ):
     """N², dT/dz, the two sort_kappa gradients and two standard errors for one window.
 
@@ -872,7 +1493,8 @@ def _stable_window(
     resolution, aligned with the samples), else by the temperature itself.
     The sort_kappa gradients always order the raw samples, along
     *kappa_direction* (default *direction*), so that diagnostic and its
-    thresholds do not depend on the sort resolution.
+    thresholds do not depend on the sort resolution. *order_out*, when a list,
+    receives the order applied (the parcel index each position holds).
 
     Standard errors (:func:`_line_se`): ``dTdz_se = s_T / sqrt(Sxx)`` with
     ``s_T`` the rms residual of the fitted line through the reordered
@@ -942,17 +1564,20 @@ def _stable_window(
     # lapse rate is a reversible gradient that produces no thermal variance, so
     # the Osborn-Cox K_T/Gamma denominator must use dCT/dz (audit r1-1).
     if sort == "density":
-        SA_stable = SAw[den_order]
-        CT_stable = CTw[den_order]
-        t_fit, t_meas = CT_stable, CTw
+        applied = den_order
+        t_fit, t_meas = CTw[applied], CTw
     elif sort == "temperature":
-        SA_stable = SAw[t_order]
-        CT_stable = CTw[t_order]
-        t_fit, t_meas = ct_key[t_order], ct_key
+        applied = t_order
+        t_fit, t_meas = ct_key[applied], ct_key
     else:  # "none"
-        SA_stable = SAw[pos_order]
-        CT_stable = CTw[pos_order]
-        t_fit, t_meas = CT_stable, CTw
+        applied = pos_order
+        t_fit, t_meas = CTw[applied], CTw
+    SA_stable = SAw[applied]
+    CT_stable = CTw[applied]
+    if order_out is not None:
+        # The parcel each position holds: _real_sample_errors propagates
+        # through the order actually used.
+        order_out.append(applied)
     dTdz = _slope(z_stable, t_fit)
     s_t, sxx = _line_se(z_stable, t_fit, _noise_sigma(t_meas))
     dTdz_se = s_t / np.sqrt(sxx)
@@ -1009,6 +1634,8 @@ def profile_stratification_full(
     min_dp: float = DEFAULT_MIN_DP,
     sort: str = DEFAULT_SORT,
     resolution: str = DEFAULT_SORT_RESOLUTION,
+    T_measured: npt.ArrayLike | None = None,
+    S_measured: npt.ArrayLike | None = None,
 ) -> ProfileStratification:
     """Sorted N²/dT/dz vs pressure for one cast, on a coarse depth grid.
 
@@ -1039,6 +1666,11 @@ def profile_stratification_full(
     sort, resolution : str
         Parcel order and what the temperature sort orders, as in
         :func:`sorted_stratification`.
+    T_measured, S_measured : array_like of bool, shape (n,), or None
+        For an interpolated *T* (and a per-sample *S*): which samples stand
+        for a real measurement. Read only when
+        :func:`sample_independence` refuses *T*; see
+        :func:`sorted_stratification`.
 
     Returns
     -------
@@ -1048,7 +1680,8 @@ def profile_stratification_full(
         :func:`sort_kappa` (NaN without a per-sample salinity), and the
         standard errors of N² and dT/dz (all NaN, with ``N2_se_note`` /
         ``dTdz_se_note`` saying why, for an input without measurable sample
-        noise; see
+        noise and no *T_measured*; from the real samples, with ``se_basis``
+        saying so, when it is given; see
         :func:`sorted_stratification`). All empty when the cast has too few
         valid samples.
     """
@@ -1067,9 +1700,12 @@ def profile_stratification_full(
     else:
         S_arr = np.asarray(S, dtype=np.float64)
 
+    T_real = _as_mask(T_measured, len(P_arr), "T_measured")
+    S_real = _as_mask(S_measured, len(P_arr), "S_measured")
     good = np.isfinite(P_arr) & np.isfinite(T_arr)
     if S_arr is not None:
         good &= np.isfinite(S_arr)
+    sample = np.flatnonzero(good)  # sample numbers, for the real-sample errors
     P_arr, T_arr = P_arr[good], T_arr[good]
     S_arr = S_arr[good] if S_arr is not None else None
     empty = np.empty(0, dtype=np.float64)
@@ -1092,6 +1728,15 @@ def profile_stratification_full(
     dTdz_rho = np.full(len(target_P), np.nan)
     N2_se = np.full(len(target_P), np.nan)
     dTdz_se = np.full(len(target_P), np.nan)
+    # An interpolated temperature whose real samples are marked: the sort key
+    # and the standard errors come from those (_real_key, _real_sample_errors).
+    if S_arr is None:
+        S_real = None
+    hotel = T_real is not None  # provenance, not a statistic (sorted_stratification)
+    masked = hotel or S_real is not None
+    r_all = np.flatnonzero(T_real[good]) if hotel and T_real is not None else None
+    sigma_real = _noise_sigma(CT[r_all]) if r_all is not None else float("nan")
+    wins: list[tuple[int, np.ndarray, np.ndarray]] = []
     for k, pt in enumerate(target_P):
         sel = np.abs(P_arr - pt) <= half_w
         if np.sum(sel) < min_samples:
@@ -1107,25 +1752,45 @@ def profile_stratification_full(
             trend_dir, c1 = _trend(depth[ext], CT[ext], float(zw.min()), float(zw.max()))
             direction = trend_dir
             if sort == "temperature" and resolution == "noise" and direction != 0:
-                idx_ext = np.flatnonzero(ext)
-                key_ext = gsw.CT_from_t(
-                    np.full(idx_ext.size, np.median(SA[sel])), T_arr[ext], P_arr[ext]
-                )
-                where = np.searchsorted(idx_ext, np.flatnonzero(sel))
-                direction, key = _resolved_key(key_ext, where, c1, zw, direction)
+                if r_all is not None:
+                    direction, key = _real_key(
+                        direction, c1, sigma_real, float(np.median(SA[sel])), T_arr, P_arr,
+                        depth, sample, np.flatnonzero(sel), r_all[ext[r_all]],
+                        r_all[sel[r_all]],
+                    )
+                else:
+                    idx_ext = np.flatnonzero(ext)
+                    key_ext = gsw.CT_from_t(
+                        np.full(idx_ext.size, np.median(SA[sel])), T_arr[ext], P_arr[ext]
+                    )
+                    where = np.searchsorted(idx_ext, np.flatnonzero(sel))
+                    direction, key = _resolved_key(key_ext, where, c1, zw, direction)
+        applied: list[np.ndarray] | None = [] if masked else None
         N2[k], dTdz[k], dTdz_rho[k], dTdz_T[k], N2_se[k], dTdz_se[k] = _stable_window(
             Pw, zw, T_arr[sel], SA[sel], CT[sel], sigma[sel], lat, min_dp,
             sort=sort, direction=direction, want_kappa=want_kappa,
-            key=key, kappa_direction=trend_dir,
+            key=key, kappa_direction=trend_dir, order_out=applied,
         )
+        if applied:
+            wins.append((k, np.flatnonzero(sel), applied[0]))
 
-    n2_note, dtdz_note = _se_notes(T_arr, S_arr)  # see sorted_stratification
-    if n2_note:
-        N2_se[:] = np.nan
-    if dtdz_note:
-        dTdz_se[:] = np.nan
+    basis = ""
+    short = (0, 0)
+    if masked:  # see sorted_stratification
+        N2_se, dTdz_se, n2_note, dtdz_note, basis, short = _masked_errors(
+            N2, dTdz, N2_se, dTdz_se, wins, sample, depth, P_arr, SA, CT, lat,
+            None if T_real is None else T_real[good],
+            None if S_real is None else S_real[good], T_arr, S_arr,
+        )
+    else:
+        n2_note, dtdz_note = _se_notes(T_arr, S_arr)
+        if n2_note:
+            N2_se[:] = np.nan
+        if dtdz_note:
+            dTdz_se[:] = np.nan
     return ProfileStratification(
-        target_P, N2, dTdz, dTdz_T, dTdz_rho, N2_se, dTdz_se, n2_note, dtdz_note
+        target_P, N2, dTdz, dTdz_T, dTdz_rho, N2_se, dTdz_se, n2_note, dtdz_note, basis,
+        short,
     )
 
 

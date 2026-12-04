@@ -22,6 +22,7 @@ from odas_tpw.perturb.binning import (
     _carries_mixing,
     _merge_global_attrs,
     _merge_input_attrs,
+    pool_se_attrs_dataset,
 )
 from odas_tpw.perturb.netcdf_schema import GLOBAL_ATTRS, apply_schema
 
@@ -60,7 +61,9 @@ def _glue_widthwise(datasets: list[xr.Dataset]) -> xr.Dataset:
     # join="exact": the binned files share one global bin grid, so a mismatched
     # 'bin' coordinate (a stale/extra file, or a re-run at a different depth
     # range) should fail loudly rather than silently outer-join + NaN-pad.
-    return xr.concat(datasets, dim="profile", join="exact")
+    out = xr.concat(datasets, dim="profile", join="exact")
+    pool_se_attrs_dataset(out, datasets)  # not the first file's counts
+    return out
 
 
 def _glue_lengthwise(datasets: list[xr.Dataset]) -> xr.Dataset:
@@ -70,7 +73,9 @@ def _glue_lengthwise(datasets: list[xr.Dataset]) -> xr.Dataset:
     """
     if not datasets:
         return xr.Dataset()
-    return xr.concat(datasets, dim="time")
+    out = xr.concat(datasets, dim="time")
+    pool_se_attrs_dataset(out, datasets)
+    return out
 
 
 def make_combo(

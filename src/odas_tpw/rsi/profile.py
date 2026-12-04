@@ -60,6 +60,12 @@ _FLOAT64_SENSOR_TYPES = frozenset({"therm", "thermistor"})
 #: unit is m), and a consumer that wants a height must convert both terms to
 #: meters first -- ``bottom_depth - depth`` mixes dbar and m and reads high by
 #: ~0.7% of the water depth (issue #284 H4).
+# Variable attribute of a merged (hotel) channel in a per-profile NetCDF: the
+# profile-local indices (int32) of the samples that stand for a real source
+# sample. Absent on an instrument's own channels, and where the profile holds
+# no real sample of the channel.
+HOTEL_MEASURED_ATTR = "hotel_measured_index"
+
 BOTTOM_DEPTH_ATTRS: dict[str, str] = {
     "units": "dbar",
     "long_name": "sea pressure at the detected seabed for this profile",
@@ -457,6 +463,21 @@ def extract_profiles(
                 spans = encode_spans(local)
                 if spans:
                     var.bad_buffer_spans = spans
+            # Which samples of a merged (hotel) channel stand for a real source
+            # sample, in PROFILE-LOCAL indices: the rest are interpolation, and
+            # the window stratification's standard errors are propagated from
+            # these (processing.mixing: T_measured). An attribute, like the
+            # spans above, so no product averages a mask as if it were data.
+            ch_meas = (data.get("hotel_measured") or {}).get(ch_name)
+            if ch_meas is not None and len(ch_meas) == len(ch_data):
+                local_meas = (
+                    ch_meas[s_fast:e_fast]
+                    if dim == "time_fast"
+                    else ch_meas[s_slow:s_slow_end]
+                )
+                idx_meas = np.flatnonzero(local_meas)
+                if idx_meas.size:
+                    var.setncattr(HOTEL_MEASURED_ATTR, idx_meas.astype(np.int32))
 
         ds.fs_fast = float(fs_fast)
         ds.fs_slow = float(fs_slow)
@@ -545,6 +566,8 @@ def _channel_attrs(
         attrs["sort_resolution"] = info["sort_resolution"]
     if info.get("se_void"):
         attrs["se_void"] = info["se_void"]
+    if info.get("se_basis"):
+        attrs["se_basis"] = info["se_basis"]
     # Hotel merge gap limit [s] (perturb hotel.max_gap), so downstream
     # interp-fills of a merged channel can honour the same gate.
     if info.get("hotel_max_gap") is not None:
@@ -587,6 +610,12 @@ def _channel_attrs(
         if source:
             attrs[BEAD_COEFFS_SOURCE_ATTR] = source
     return attrs
+
+
+def _hotel_measured(pf: Any) -> dict[str, np.ndarray]:
+    """``pf.hotel_measured`` (perturb's hotel merge), or {} for a plain PFile."""
+    masks = getattr(pf, "hotel_measured", None)
+    return dict(masks) if isinstance(masks, dict) else {}
 
 
 def _load_from_pfile(pf: "PFile") -> dict[str, Any]:
@@ -634,6 +663,7 @@ def _load_from_pfile(pf: "PFile") -> dict[str, Any]:
         "t_slow": pf.t_slow,
         "record_framing": (0, int(spr)) if isinstance(spr, (int, np.integer)) else None,
         "bad_masks": bad_masks,
+        "hotel_measured": _hotel_measured(pf),
         "t_fast_units": f"seconds since {pf.start_time.isoformat()}",
         "t_slow_units": f"seconds since {pf.start_time.isoformat()}",
         "start_epoch_s": pf.start_time.timestamp(),
