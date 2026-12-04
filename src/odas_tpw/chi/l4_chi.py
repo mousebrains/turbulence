@@ -17,12 +17,14 @@ import numpy as np
 
 from odas_tpw.chi.chi import (
     FIRST_BIN,
+    NOISE_SUBTRACTION,
     _chi_from_epsilon,
     _iterative_fit,
     _mle_fit_kB,
     _usable_bins,
     check_first_bin_fits,
     validate_first_bin,
+    validate_noise_subtraction,
 )
 from odas_tpw.chi.fp07 import fp07_double_pole, fp07_transfer
 from odas_tpw.chi.fp07_pair import signal_weighted
@@ -71,6 +73,10 @@ class L4ChiData:
     # so a writer can record it. None only from a caller that built the
     # dataclass itself.
     first_bin: int | None = None
+    # How the noise was subtracted (chi.chi.NOISE_SUBTRACTION, issue #284), so
+    # a writer can record it. None only from a caller that built the dataclass
+    # itself.
+    noise_subtraction: str | None = None
 
     @property
     def n_spectra(self) -> int:
@@ -109,6 +115,7 @@ def _process_l4_chi(
     f_AA: float,
     mask_bad_buffers: bool = True,
     first_bin: int = FIRST_BIN,
+    noise_subtraction: str = NOISE_SUBTRACTION,
 ) -> L4ChiData:
     """Shared L4 chi processing loop.
 
@@ -286,6 +293,7 @@ def _process_l4_chi(
         chi_qc_fallback=chi_res.qc_fallback,
         mad_shape=mad_shape_out,
         first_bin=int(first_bin),
+        noise_subtraction=str(noise_subtraction),
     )
 
 
@@ -297,6 +305,7 @@ def process_l4_chi_epsilon(
     f_AA: float = 98.0,
     mask_bad_buffers: bool = True,
     first_bin: int = FIRST_BIN,
+    noise_subtraction: str = NOISE_SUBTRACTION,
 ) -> L4ChiData:
     """Compute chi from known epsilon (Method 1).
 
@@ -313,6 +322,9 @@ def process_l4_chi_epsilon(
     first_bin : int
         Lowest FFT bin chi uses, DC = bin 0 (:data:`odas_tpw.chi.chi.FIRST_BIN`,
         issue #191). 1 reproduces a product from before bin 1 was dropped.
+    noise_subtraction : str
+        ``"signed"`` (:data:`odas_tpw.chi.chi.NOISE_SUBTRACTION`, issue #284)
+        or ``"clipped"``, which reproduces a product from before the change.
 
     Returns
     -------
@@ -320,6 +332,7 @@ def process_l4_chi_epsilon(
     """
     first_bin = validate_first_bin(first_bin)
     check_first_bin_fits(first_bin, l3_chi.n_wavenumber)
+    noise_subtraction = validate_noise_subtraction(noise_subtraction)
     # Pre-compute time matching
     epsi_final = l4_diss.epsi_final
     epsi_times = _to_float64_seconds(l4_diss.time)
@@ -355,6 +368,7 @@ def process_l4_chi_epsilon(
             kappa_T,
             _dof_at(l3_chi, j),
             first_bin=first_bin,
+            noise_subtraction=noise_subtraction,
         )
         return (
             er.chi,
@@ -367,7 +381,9 @@ def process_l4_chi_epsilon(
             er.mad_shape,
         )
 
-    return _process_l4_chi(l3_chi, _chi_eps_func, "epsilon", f_AA, mask_bad_buffers, first_bin)
+    return _process_l4_chi(
+        l3_chi, _chi_eps_func, "epsilon", f_AA, mask_bad_buffers, first_bin, noise_subtraction
+    )
 
 
 def process_l4_chi_fit(
@@ -378,6 +394,7 @@ def process_l4_chi_fit(
     f_AA: float = 98.0,
     mask_bad_buffers: bool = True,
     first_bin: int = FIRST_BIN,
+    noise_subtraction: str = NOISE_SUBTRACTION,
 ) -> L4ChiData:
     """Compute chi by spectral fitting (Method 2).
 
@@ -395,6 +412,11 @@ def process_l4_chi_fit(
     first_bin : int
         Lowest FFT bin chi uses, DC = bin 0 (:data:`odas_tpw.chi.chi.FIRST_BIN`,
         issue #191). 1 reproduces a product from before bin 1 was dropped.
+    noise_subtraction : str
+        ``"signed"`` (:data:`odas_tpw.chi.chi.NOISE_SUBTRACTION`, issue #284)
+        or ``"clipped"``, which reproduces a product from before the change.
+        It sets the chi amplitude at each fitted kB; the chi that seeds the
+        first kB fit is the clipped integral in both.
 
     Returns
     -------
@@ -402,6 +424,7 @@ def process_l4_chi_fit(
     """
     first_bin = validate_first_bin(first_bin)
     check_first_bin_fits(first_bin, l3_chi.n_wavenumber)
+    noise_subtraction = validate_noise_subtraction(noise_subtraction)
 
     def _chi_fit_func(j, _ci, spec_obs, noise_K, K, W, nu, kappa_T, tau0, H2, _h2, f_AA_eff):
         if fit_method == "iterative":
@@ -419,6 +442,7 @@ def process_l4_chi_fit(
                 kappa_T,
                 _dof_at(l3_chi, j),
                 first_bin=first_bin,
+                noise_subtraction=noise_subtraction,
             )
         else:
             # The MLE's seed chi, over the same bins the fit may use.
@@ -456,6 +480,7 @@ def process_l4_chi_fit(
                 kappa_T,
                 _dof_at(l3_chi, j),
                 first_bin=first_bin,
+                noise_subtraction=noise_subtraction,
             )
             kB_prev = result.kB
             for _ in range(2):
@@ -476,6 +501,7 @@ def process_l4_chi_fit(
                     kappa_T,
                     _dof_at(l3_chi, j),
                     first_bin=first_bin,
+                    noise_subtraction=noise_subtraction,
                 )
                 if (
                     np.isfinite(result.kB)
@@ -496,13 +522,15 @@ def process_l4_chi_fit(
             result.mad_shape,
         )
 
-    return _process_l4_chi(l3_chi, _chi_fit_func, "fit", f_AA, mask_bad_buffers, first_bin)
+    return _process_l4_chi(
+        l3_chi, _chi_fit_func, "fit", f_AA, mask_bad_buffers, first_bin, noise_subtraction
+    )
 
 
 # Chi spectral-QC thresholds shared by chi_final and the mixing products, so the
 # reported chi and the chi that drives K_T/Gamma are filtered identically.
 _CHI_FOM_LIMIT = 1.15          # two-sided obs/model variance-ratio band [1/x, x]
-_CHI_K_MAX_RATIO_MIN = 0.5     # K_max/kB floor (77% of Kraichnan variance below)
+_CHI_K_MAX_RATIO_MIN = 0.5     # band holds 77% of the model variance here (half at 0.30)
 
 # Method-2 (spectral-fit) applicability limit. The Batchelor wavenumber kB is
 # recovered from in-band spectrum only (K <= K_AA = f_AA_eff / speed); when the

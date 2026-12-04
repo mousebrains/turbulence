@@ -27,7 +27,7 @@ rsi-tpw eps VMP/*.p -c config.yaml -o results/ --fft-length 512  # CLI overrides
 
 ## Configuration Sections
 
-The configuration file has three sections: `profiles`, `epsilon`, and `chi`. Each parameter is optional — unset values fall back to defaults.
+The configuration file has four sections: `profiles`, `epsilon`, `chi`, and `stratification` (read by `rsi-tpw pipeline` only). Each parameter is optional — unset values fall back to defaults.
 
 ---
 
@@ -64,6 +64,10 @@ Controls computation of the turbulent kinetic energy dissipation rate (epsilon) 
 | `f_AA` | float | `98.0` | Anti-aliasing filter cutoff frequency [Hz]. Spectral estimates above this frequency are excluded from variance integration. |
 | `f_limit` | float | `null` | Upper frequency limit [Hz] for spectral integration. The limit used is the smaller of `f_limit` and `0.9 * f_AA`, so `null` means `0.9 * f_AA` (88.2 Hz at the default) and a value between that and `f_AA` changes nothing. Set lower to exclude high-frequency noise. |
 | `fit_order` | int | `3` | Polynomial order for the log-log fit used to determine the upper integration limit in the Nasmyth spectrum fitting. |
+| `hp_correction` | bool | `true` | Divide the shear spectra by the response of the high-pass filter (Lueck et al. 2024, Sec. 3.3.3). `false` reproduces products made before 2026-12. |
+| `e10_model` | string | `lueck2024` | Model for the first estimate from the variance to 10 cpm: `lueck2024` (eq. 19, with the window's viscosity) or `odas` (one constant at every viscosity, before 2026-12). Decides which method a window is reported with. |
+| `isr_margin` | float | `1.0` | The inertial-subrange fit is reported when the first estimate is at least `isr_margin` x 1.5e-5 W/kg. `1.6` before 2026-12. |
+| `isr_log_bias_correction` | bool | `true` | Remove the log bias of the inertial-subrange fit, which otherwise reads low by 15% at 9.5 degrees of freedom. `false` is the ODAS fit. |
 | `despike_thresh` | float | `8` | Spike detection threshold. Ratio of the instantaneous rectified high-pass signal to its smoothed envelope. Higher values are less aggressive. |
 | `despike_smooth` | float | `0.5` | Low-pass cutoff frequency [Hz] for the spike detection envelope smoother. |
 | `despike_half_width` | float | `0.04` | Shear spike removal half-width [s], in (0, 0.5]. The despiker replaces half of it before each detected spike and all of it after (as ODAS `despike.m`), so `0.04` (the ODAS default) replaces ~60 ms per spike (31 samples at 512 Hz) and `0.01` ~14 ms (7 samples). A narrow electrical pulse needs less than a probe strike: for a ~16 ms pulse injected at 20× the record rms into clean shear, `0.04` biased epsilon by −0.05 dex, `0.02` by −0.01 to −0.02 and `0.01` by +0.02 to +0.05 (median over windows; two pulse shapes and host files). No half-width helps a pulse below `despike_thresh`, which is never detected (see `record_locked_shear`). The accelerometers are not despiked. |
@@ -71,6 +75,8 @@ Controls computation of the turbulent kinetic energy dissipation rate (epsilon) 
 | `salinity` | float \| `"measured"` | `null` | Salinity for computing kinematic viscosity via TEOS-10 (gsw): a fixed PSU value, or `"measured"` = per-sample practical salinity from the resolved conductivity/temperature channels and pressure (falls back to fixed S with a warning when no conductivity exists). If `null`, uses a simplified viscosity formula assuming S = 35. |
 | `temperature` | string \| float | `"auto"` | Reference-temperature source for viscosity and `T_mean`. `"auto"` = first plausible of `T1`..`Tn`, `T`, `JAC_T` — implausible channels (railed, drifting, mostly non-finite) are skipped with a warning, and QC evaluates in-water samples (P > 0.5 dbar) when pressure is available; a channel name is honored even when it fails QC (with a warning); a number = constant reference temperature [°C] (ODAS `constant_temp` parity). Recorded in the products as `temperature_source`/`temperature_qc`. (ODAS divergence, deliberate: ODAS uses T1 with no plausibility check and silently substitutes 10 °C when temperature is missing; here a file with no plausible reference temperature errors instead of publishing wrong-viscosity products.) |
 | `conductivity` | string | `"auto"` | Conductivity channel behind `salinity: "measured"`. `"auto"` = `JAC_C` when present (no error otherwise); an explicit name must exist as a slow channel. Recorded as `conductivity_source`. |
+
+`hp_correction`, `e10_model`, `isr_margin` and `isr_log_bias_correction` are recorded as attributes of the same names on every dissipation file, with `HP_cut`; a file without them was made before 2026-12, with the "before 2026-12" values above. `rsi-tpw pipeline` does not take them: it runs on the defaults, refuses a config that sets any of them to another value (exit 2, naming the keys), and records the same attributes on its `L4_epsilon.nc` and `L4_chi_epsilon.nc` (not on `L5_binned.nc` or `L6_combined.nc`, which carry no upstream processing attributes).
 
 ---
 
@@ -95,11 +101,39 @@ Controls computation of the thermal variance dissipation rate (chi) from FP07 th
 | `fit_method` | string | `"iterative"` | Method 2 spectral fitting algorithm. `"iterative"`: an iterative variant of the chi-constrained MLE of Peterson & Fer (2014); the iteration and the lower integration limit are this package's ([chi_mathematics.md](../chi_mathematics.md#8-method-2b-iterative-integration)). `"mle"`: Maximum Likelihood Estimation (Ruddick et al. 2000). Only used when epsilon is not provided. |
 | `spectrum_model` | string | `"kraichnan"` | Theoretical temperature gradient spectrum model. `"batchelor"`: Gaussian rolloff (Batchelor 1959). `"kraichnan"`: Exponential rolloff (Bogucki et al. 1997). |
 | `first_bin` | int | `2` | Lowest FFT bin any chi estimate uses (DC = 0; must be >= 1). The per-segment linear detrend leaves bin 1 off the spectrum at its own wavenumber, ~30% low on the red spectra real data carry (issue #191; [chi_mathematics.md](../chi_mathematics.md#lowest-usable-bin-first_bin)). `1` reproduces a chi product made before bin 1 was dropped and keeps that run's output-directory hash; any other value is hashed and recorded in the chi file's `first_bin` attribute. Also honored by `rsi-tpw pipeline`. |
+| `noise_subtraction` | str | `signed` | How the noise model is subtracted in the chi amplitude (issue #284; [chi_mathematics.md](../chi_mathematics.md#noise-subtraction-and-the-band-noise_subtraction)). `signed`: with its sign, over a band the model sets, so the estimate is unbiased near the noise floor and a window whose result is <= 0 is NaN. `clipped`: negative differences set to zero over the bins of each window above 2x noise, which reads high near the floor (1.2-2.2x at chi = 1e-10 K^2/s on a glider, 1.02-1.15x on a VMP); it reproduces a chi product made before the change and keeps that run's output-directory hash. `signed` is hashed and recorded in the chi file's `noise_subtraction` attribute; no attribute means clipped. Also honored by `rsi-tpw pipeline`, whose L4 chi, L5 and L6 files carry the attribute (L6: `mixed` if its profiles differ). Under `signed` the `K_max_ratio >= 0.5` gate on `K_T` / `Gamma` becomes a cut on chi at a given epsilon ([chi_mathematics.md](../chi_mathematics.md#what-the-k_max_ratio-floor-selects)). The viewers (`ql`, `dl`) always show `signed`. |
 | `salinity` | float \| `"measured"` | `null` | Salinity for computing kinematic viscosity: a fixed PSU value, or `"measured"` (see the `epsilon` section). If `null`, uses simplified S = 35 formula. |
 | `temperature` | string \| float | `"auto"` | Reference-temperature source for viscosity/κ_T and `T_mean` (same semantics as the `epsilon` section). |
 | `conductivity` | string | `"auto"` | Conductivity channel behind `salinity: "measured"` (same semantics as the `epsilon` section). |
 | `fp07_response` | list of paths | `null` | Per-bead FP07 response corrections written by `fp07-pair fit` ([runbook](../fp07pair/runbook.md)); the CLI form is `--fp07-response FILE`, repeatable. `rsi-tpw chi` only: `rsi-tpw pipeline` refuses it. Left unset it is dropped from the output-directory hash. |
 | `fp07_slow_response` | mapping | `null` | A bead's slow parallel response path, divided out of its spectra: keyed by bead serial, each entry `{beta, tau_s_ms, first, last}` (or a list of such spans) with a mandatory UTC span, as in the example block below. Calibrated temperature only; never with `fp07_response`; `rsi-tpw chi` only (`rsi-tpw pipeline` refuses it). See [the fp07-pair runbook](../fp07pair/runbook.md) and `chi/fp07_slow.py`. |
+
+---
+
+### `stratification` — Background Stratification (pipeline only)
+
+Read by `rsi-tpw pipeline`, the only `rsi-tpw` command that computes `N2`,
+`dTdz` and the mixing coefficients (`K_T`, `Gamma`, `K_rho`, in
+`L4_chi_epsilon.nc` and the binned products). It is not part of any epsilon or
+chi output-directory hash.
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `sort_resolution` | `"noise"` \| `"sample"` | `"noise"` | What the temperature sort orders. `noise`: a key box-car averaged to the sensor's noise-limited vertical resolution, on the instrument's own slow-rate temperature, salinity and pressure samples, so sensor noise is not sorted into a gradient and `N2_se`/`dTdz_se` count each sample once. `sample`: the raw samples of the slow channels as interpolated onto the fast grid, which is what the pipeline did before 2026-12. That grid has no sample noise to measure and holds each slow sample `fs_fast/fs_slow` times, so under `sample` the standard errors are NaN (attribute `se_void`) and a WARNING is logged once per file. CLI: `--sort-resolution`. |
+| `significance` | float | `3.0` | `K_T` and `Gamma` are NaN where `\|dTdz\|` < this x `dTdz_se`, `Gamma` and `K_rho` where `N2` < this x `N2_se`; `0` = no gate, as before 2026-12. NaN standard errors pass nothing, so `sort_resolution: sample` needs `significance: 0`. The values that survive the gate are biased low near the threshold ([table](../mixing_efficiency.md#what-the-significance-gate-does-to-a-mean)). CLI: `--significance`. |
+
+Both are recorded on the product: `sort_resolution` on `N2`, `dTdz` and their
+standard errors, `significance` on the three coefficients. Before 2026-12-03
+the pipeline computed its stratification on the fast-grid interpolation
+whatever was requested: the `noise` sort was inert there (`N2` and `dTdz`
+identical to the `sample` sort's in 49 of 49 windows of
+`tests/data/SN479_0006.p`) and the standard errors were too small by the
+square root of the interpolation factor (`dTdz_se` 2.84x, range 2.72-3.06, and
+`N2_se` 2.87x, 2.84-3.35, over those windows; 8 fast samples per slow one),
+while the product was stamped `sort_resolution = noise` (issue #284). From the
+slow samples that file's `N2` is 0.982-1.009 and its `dTdz` 0.996-1.004 of the
+earlier values: the cast is strongly stratified, so the sort had little noise
+to order.
 
 ---
 
@@ -145,6 +179,17 @@ epsilon:
                         # corrects only samples where the per-profile record
                         # mean is significant. Needs a .p file or a profile
                         # NetCDF from rsi-tpw prof
+  hp_correction: true   # divide the shear spectra by the response of the
+                        # shear high-pass (Lueck et al. 2024, Sec. 3.3.3);
+                        # false = before 2026-12, and ODAS
+  e10_model: lueck2024  # first estimate e_1: lueck2024 = Lueck et al. 2024
+                        # eq. 19 with each window's viscosity; odas = one
+                        # constant for every viscosity (before 2026-12)
+  isr_margin: 1.0       # e_1 >= isr_margin * 1.5e-5 W/kg selects the
+                        # inertial-subrange fit (1.6 before 2026-12)
+  isr_log_bias_correction: true  # remove the log bias of the inertial-subrange
+                        # fit, exp(1.5 (psi(d/2) - ln(d/2))) for d = dof_spec
+                        # (0.85 at 9.5); false = ODAS and the ATOMIX reference
   salinity: null        # PSU value, or "measured" (JAC/selected C+T) (null = 35, fixed S)
   temperature: auto     # reference temperature for viscosity: auto = first
                         # plausible of T1..Tn, T, JAC_T; a channel name (QC
@@ -174,6 +219,12 @@ chi:
                         # linear detrend leaves bin 1 ~30% low on a red
                         # spectrum (issue #191); 1 reproduces a product
                         # made before bin 1 was dropped
+  noise_subtraction: signed  # chi amplitude: signed = noise subtracted with
+                        # its sign over a band the model sets; clipped =
+                        # negative differences zeroed over the bins above 2x
+                        # noise, which reads high near the noise floor
+                        # (issue #284) and reproduces a product made
+                        # before the change
   salinity: null        # PSU value, or "measured" (JAC/selected C+T) (null = 35, fixed S)
   temperature: auto     # reference temperature for viscosity/kappa_T: auto =
                         # first plausible of T1..Tn, T, JAC_T; a channel name
@@ -191,6 +242,13 @@ chi:
                         #           first: "2021-06-29T18:00:00Z",
                         #           last: "2022-06-20T08:30:00Z"}
                         # Calibrated temperature only. See chi/fp07_slow.py
+
+stratification:         # rsi-tpw pipeline only
+  sort_resolution: noise  # noise = sort a key averaged to the sensor's
+                        # noise-limited resolution; sample = the raw samples
+                        # (products made before 2026-12)
+  significance: 3.0     # K_T/Gamma need |dTdz| >= this x dTdz_se, Gamma/K_rho
+                        # N2 >= this x N2_se; 0 = no gate
 ```
 
 ## `null` Values
@@ -208,7 +266,7 @@ In YAML, `null` means "not set." When a parameter is `null`:
 
 The chi command supports two methods, selected automatically based on whether epsilon data is provided:
 
-**Method 1** (with `--epsilon-dir`): Uses shear-probe epsilon to compute the Batchelor wavenumber kB. Chi is then the noise-subtracted temperature gradient spectrum integrated over the measured band only, `[K_min, K_max]`: the contiguous span of the bins at or above `first_bin`, at or below `0.9 f_AA / W`, where the spectrum exceeds twice the noise model. That integral is multiplied by a model ratio (total variance of the Batchelor or Kraichnan spectrum at that kB over its variance inside the band after FP07 attenuation), which restores the variance outside the band and the sensor's in-band attenuation. Nothing is integrated to kB; `K_max / kB` is reported as `K_max_ratio`. This is the preferred method when shear probe data is available.
+**Method 1** (with `--epsilon-dir`): Uses shear-probe epsilon to compute the Batchelor wavenumber kB. Chi is then the noise-subtracted temperature gradient spectrum integrated over the measured band only, `[K_min, K_max]`: from bin `first_bin` up to the last bin, at or below `0.9 f_AA / W`, where the model signal at that kB is at least a quarter of the noise model (`noise_subtraction: signed`, the default; under `clipped` the band is the contiguous span of the bins where the spectrum exceeds twice the noise model). That integral is multiplied by a model ratio (total variance of the Batchelor or Kraichnan spectrum at that kB over its variance inside the band after FP07 attenuation), which restores the variance outside the band and the sensor's in-band attenuation. Nothing is integrated to kB; `K_max / kB` is reported as `K_max_ratio`. This is the preferred method when shear probe data is available.
 
 > **Note:** `rsi-tpw eps -o epsilon/` writes into a hash-tracked
 > subdirectory (`epsilon/eps_00/`); `--epsilon-dir` searches the given

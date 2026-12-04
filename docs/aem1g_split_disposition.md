@@ -35,7 +35,8 @@ consumed by AEM1-G. Four facts point the other way, and they are decisive.
 **Its coupling is to the `.p` format, not to the EM problem.** It reaches into
 `odas_tpw.rsi.p_file` for `PFile` and for the private `_parse_header`,
 `_detect_endian` and `HEADER_BYTES` (`clocksync/extract.py:46`), and it carries
-a correctness fact that only makes sense next to the reader: header word 10 (counting from 1; index 9 in `p_file.py`) is
+a correctness fact that only makes sense next to the reader: header word 10
+(1-based, as in `docs/rsi-tpw/odas_file_format.md`; index 9 in `_H`) is
 *integer milliseconds*, unlike ODAS MATLAB's `Milli`, which `odas_p2mat.m`
 writes as fractional seconds despite the name. Reading one as the other is a
 factor-of-1000 error in precisely the sub-second term the package exists to

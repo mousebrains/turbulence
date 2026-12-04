@@ -32,17 +32,21 @@ stay elevated at depth through ocean turbulence (which is why it was
 previously excluded), but the high-passed residual settles to a flat
 background.
 
-THE SMOOTHING WINDOW IS NOT A FREE PARAMETER. The residual is
-``w - movmean(w, window)``, so the window sets the high-pass corner and is
-only meaningful *relative to the cast length*. Once it is a large fraction of
-the cast, the "smooth descent" baseline absorbs the wash and the residual
-loses the signal. Measured on SUNRISE (18-24 m casts, ~20 s) the peak residual
-ratio falls from 6.1x at a 2 m window to 2.3x at 6 m, and two of five
-vessel-years read as having *no prop wash at all* at the 6 m default -- while
-at 2 m the wash is plainly there in every one. Roughly 10% of the cast span
-worked on both ASTRAL (long casts) and SUNRISE (short). A peak ratio near 1.0
-is evidence about the window until the short-window case has been checked; the
-caller warns when the configured window exceeds 30% of the cast span.
+THE SMOOTHING WINDOW. The residual is ``w - movmean(w, window)``, so the
+window sets the high-pass corner. The moving mean must not be zero-padded at
+the ends of the cast (:func:`edge_normalized_mean`, #284 M18): until 2026-12
+it was (``np.convolve(..., mode="same")``), which pulled the baseline toward
+zero within half a window of BOTH ends and manufactured a residual ramp there,
+of bin standard deviation ``w * dz / (window * sqrt(12))``: 3x the background
+at a 6 m window and 9x at 2 m on a cast with no wash at all. The window
+sensitivity documented from SUNRISE (peak residual ratio "6.1x at a 2 m window,
+2.3x at 6 m", "two of five vessel-years with no prop wash at 6 m") carried that
+1/window signature. Re-measured with the corrected mean
+(docs/top_trim_and_validation.md section 2; 1,078 casts, 18-230 m), the peak
+ratio moves by at most ~35% between 2 m and 10 m windows and the median trim
+depth by one 0.5 dbar bin. The caller still warns when the configured window
+exceeds 30% of the cast span; that rule has not been re-derived, and the
+warning says only that (no mechanism, no advice to shorten the window).
 
 Reference: Code/trim_top_profiles.m (85 lines)
 """
@@ -69,6 +73,43 @@ def _bin_std(values: np.ndarray, depth: np.ndarray, bin_edges: np.ndarray) -> np
         var = np.maximum(var, 0.0)
         result = np.where(counts > 1, np.sqrt(var), np.nan)
     return result
+
+
+def edge_normalized_mean(x: npt.ArrayLike, k: int) -> np.ndarray:
+    """Centered moving mean over *k* samples whose window SHRINKS at the ends.
+
+    Each output is the mean of the samples that actually fall inside the
+    window, so a CONSTANT comes back as that constant everywhere, exactly.
+    ``np.convolve(x, ones(k)/k, mode="same")`` instead pads with zeros: within
+    k/2 samples of either end the "mean" falls toward half the value, and
+    ``x - mean`` grows a ramp there on a perfectly steady record (#284 M18).
+
+    Exact for a constant, NOT for a trend: within k/2 samples of an end the
+    window is one-sided, so the mean of a record with slope ``s`` per sample is
+    off by up to ``s * k / 4`` there and ``x - mean`` keeps an edge residual of
+    that size. That one belongs to the data's own trend and is small where the
+    record is steady; the zero-padded residual was half the record's LEVEL.
+
+    Chosen over reflect padding, which gives the same result on a steady cast
+    and on a decaying wash (trim depths identical on synthetics, 100 casts
+    each), because it uses each sample once: near an end the mean is the
+    honest one-sided mean rather than one with the nearest samples counted
+    twice.
+
+    A window longer than the record uses a kernel of the record's length, which
+    is NOT the record mean everywhere: each output is the mean of the samples
+    within about half a record of it (all of the record only at the center,
+    about half of it at either end; ``[2, 4, 6]`` gives ``[3, 4, 5]``). For an
+    even kernel the window reaches one sample further back than forward
+    (``np.convolve``'s centering).
+    """
+    x = np.asarray(x, dtype=np.float64)
+    k = int(k)
+    if k <= 1 or x.size == 0:
+        return x.copy()
+    ker = np.ones(min(k, x.size))
+    count = np.convolve(np.ones(x.size), ker, mode="same")
+    return np.asarray(np.convolve(x, ker, mode="same") / count, dtype=np.float64)
 
 
 def _surface_run_end(elevated: np.ndarray, max_gap: int) -> int | None:

@@ -10,12 +10,41 @@ import warnings
 import numpy as np
 import numpy.typing as npt
 
-# Both constants are ODAS v4.5.1's (get_diss_odas.m), not Lueck (2022)'s.
-# Published form: Lueck et al. (2024), https://doi.org/10.3389/fmars.2024.1334327,
-# eq. 19, e/e_10 = sqrt(1 + a e_10) + exp(-b e_10) - 1 with a = 1.25e-9 nu^-3
-# (1.0774e9 is that a at nu = 1.05e-6 m^2/s), and k_95 = 0.12 (e/nu^3)^(1/4).
-LUECK_A = 1.0774e9  # e/e_10 model constant
-X_95 = 0.1205  # non-dimensional wavenumber for 95% variance
+# The e/e_10 model: the ratio of the dissipation rate to the estimate from
+# integrating the Nasmyth spectrum to 10 cpm only.  Lueck et al. (2024),
+# Front. Mar. Sci. 11:1334327, https://doi.org/10.3389/fmars.2024.1334327,
+# eq. 19 and Fig. 6:
+#     e/e_10 = sqrt(1 + a e_10) + exp(-b e_10) - 1,
+#     a = 1.25e-9 nu^-3,  b = 5.5e-8 nu^-5/2      (nu in m^2/s)
+# (the typeset eq. 19 prints both constants as "a"; Fig. 6 labels them).
+E10_A = 1.25e-9
+E10_B = 5.5e-8
+# ODAS's form (get_diss_odas.m:433,549) is e/e_10 = sqrt(1 + LUECK_A e_10)
+# with one constant for every viscosity: eq. 19's ``a`` at nu = 1.05e-6
+# m^2/s, without the exp term.  Its e_1 over the true value goes roughly as
+# (nu/1e-6)^1.5: 0.8 at 28 degC, 2.4 at 0 degC.  Kept for reproducing ODAS
+# and products made before 2026-12 (``e10_model="odas"``).
+LUECK_A = 1.0774e9
+E10_MODELS = ("lueck2024", "odas")
+# Non-dimensional wavenumber resolving 95% of the shear variance (ODAS
+# get_diss_odas.m:437; "0.12" in Lueck et al. 2024, Sec. 3.4.1).
+X_95 = 0.1205
+
+
+def e10_to_e1(e_10: float, nu: float, model: str = "lueck2024") -> float:
+    """First estimate of epsilon, ``e_1``, from the 10 cpm integral ``e_10``.
+
+    ``model="lueck2024"`` is Lueck et al. (2024) eq. 19 with the window's own
+    viscosity; ``"odas"`` is the viscosity-independent ODAS form (see
+    :data:`LUECK_A`).
+    """
+    if model == "lueck2024":
+        a = E10_A * nu**-3
+        b = E10_B * nu**-2.5
+        return float(e_10 * (np.sqrt(1 + a * e_10) + np.exp(-b * e_10) - 1))
+    if model == "odas":
+        return float(e_10 * np.sqrt(1 + LUECK_A * e_10))
+    raise ValueError(f"e10_model must be one of {E10_MODELS}, got {model!r}")
 
 
 def nasmyth(epsilon: float, nu: float, k: npt.ArrayLike) -> np.ndarray:

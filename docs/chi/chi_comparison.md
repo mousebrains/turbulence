@@ -4,14 +4,17 @@ Comparison of chi (thermal variance dissipation rate) estimates from three
 methods across 29 VMP .p files (89572 window-probe observations).
 
 > **Historical numbers.** The table and histograms below were generated on
-> 2026-03-15 and have not been regenerated. Three things the estimators do
+> 2026-03-15 and have not been regenerated. Four things the estimators do
 > differently now, each of which moves these ratios by an amount not measured
 > here: Method 1 then fitted the chi amplitude by log-space least squares
 > (biased low by `exp(psi(d/2) - ln(d/2))`, 7.6% at 13 degrees of freedom) and
 > has since 2026-07-12 used the noise-subtracted band integral with a model
 > variance correction; the thermal diffusivity was a fixed 1.4e-7 m^2/s and is
-> now computed per window; and FFT bin 1 was in the band (it is dropped since
-> 2026-10-29, `chi.first_bin`). The method descriptions below are the current
+> now computed per window; FFT bin 1 was in the band (it is dropped since
+> 2026-10-29, `chi.first_bin`); and the noise was subtracted with negative
+> differences set to zero over the bins above twice the noise model (since
+> issue #284 it is subtracted with its sign over a band the model sets,
+> `chi.noise_subtraction`). The method descriptions below are the current
 > ones. Do not cite the medians as properties of the current code; rerun
 > `scripts/compare_chi_methods.py` for that.
 

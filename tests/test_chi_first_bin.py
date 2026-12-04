@@ -375,7 +375,9 @@ def _aggregates(res) -> dict[str, tuple[int, float]]:
 class TestFirstBinOneReproducesMain:
     def test_first_bin_1_is_main(self, name):
         l3, l4 = _synth_l3()
-        got = _aggregates(_run(name, l3, l4, first_bin=1))
+        # main bb459b7 predates chi.noise_subtraction too (issue #284): its
+        # estimator is "clipped".
+        got = _aggregates(_run(name, l3, l4, first_bin=1, noise_subtraction="clipped"))
         for f, (n, s) in _MAIN_BB459B7[name].items():
             assert got[f][0] == n, f
             assert got[f][1] == pytest.approx(s, rel=1e-12, abs=1e-12), f
@@ -383,7 +385,7 @@ class TestFirstBinOneReproducesMain:
     def test_first_bin_1_is_main_with_a_response_factor(self, name):
         l3, l4 = _synth_l3()
         l3.response_factor = [_flat_e, None]
-        got = _aggregates(_run(name, l3, l4, first_bin=1))
+        got = _aggregates(_run(name, l3, l4, first_bin=1, noise_subtraction="clipped"))
         for f, (n, s) in _MAIN_BB459B7_RESPONSE[name].items():
             assert got[f][0] == n, f
             assert got[f][1] == pytest.approx(s, rel=1e-12, abs=1e-12), f

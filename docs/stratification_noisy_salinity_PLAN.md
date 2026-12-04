@@ -274,7 +274,8 @@ stratification:
   config keeps its signature (the #211 `anchor` precedent). Since the default
   flip, an unset or null `sort` resolves to `temperature` and is **kept**, so
   density-sorted products from before the flip are recomputed, not reused
-  (section 10). Note the engine fingerprint changes with any source edit
+  (section 10). Since 2026-12 main's form also needs `sort_resolution: sample`
+  and `significance: 0` (section 11). Note the engine fingerprint changes with any source edit
   anyway; this keeps a pinned-fingerprint run stable.
 - Template comments and `docs/perturb/configuration.md` updated;
   `docs/mixing_efficiency.md` gets the gain-cancellation note.
@@ -469,6 +470,8 @@ Findings and dispositions:
 3. **Temperature sort inflates noise-dominated weak gradients** (major,
    opt-in): **fixed**: the measured order is kept where the fitted change across
    the window is under 2x the MAD scatter about the five-window fit. Test added.
+   (2026-12: this gate only decides the sort's direction. Where it passes, the
+   sort still ordered sensor noise; see section 11.)
 4. Ungated reference in the profile-product alive check: **fixed**.
 5. A bad `window` value escaped the try: **fixed** (back inside it).
 6. `sort_kappa` placement: on `N2` everywhere now (perturb and rsi-tpw, with the
@@ -504,8 +507,9 @@ observation." What changed with it:
 - **Canonical form**: products made before the flip are density-sorted, so
   the canonical form drops `sort` only when it is `density` (main's form), not
   when it is the default. A config that leaves `sort` unset or null resolves to
-  `temperature` and gets a new signature; `sort: density` keeps main's. Tests
-  pin both. This governs only runs with a pinned
+  `temperature` and gets a new signature; `sort: density` keeps main's (since
+  2026-12 only with `sort_resolution: sample` and `significance: 0`, section 11).
+  Tests pin both. This governs only runs with a pinned
   `ODAS_TPW_ENGINE_FINGERPRINT` and plot-time stage resolution: otherwise the
   engine fingerprint changes with this code, so every config is recomputed on
   the next run anyway (the review below verified main's and this branch's diss
@@ -584,8 +588,56 @@ across sorts end to end; no stale 3-tuple callers). Findings:
 7. "(none order)" in the run summary (nit): **fixed**.
 8. The bit-identity fixture was untracked (nit): added in the commit.
 9. Stale design text (nit): annotated in sections 3A and 9.
-10. **Pre-existing hazard, not changed here**: `perturb bin` bins every
+10. **Pre-existing hazard, not changed here**: `perturb bin` binned every
     `profiles_NN`/`diss_NN`/`chi_NN` directory into the one binned directory
     resolved from the current config, so after a rerun the old and new
-    versions are binned in turn (the last, highest-numbered, wins) and their
-    logs mix. **Follow-up** issue.
+    versions were binned in turn (the last, highest-numbered, won) and their
+    logs mixed. **Fixed since** (issue #284): `perturb bin` and
+    `perturb combo` read only the directories carrying the config's own
+    signature and refuse when there is none.
+
+## 11. Sensor noise in the temperature sort, and significance gates (2026-12, issue #284 H3)
+
+The temperature sort was chosen because salinity noise scrambles a density
+order. It had its own, smaller, version of the same defect: it sorted the raw
+samples of the reference temperature, and a sort turns white noise into a
+monotonic ramp. The section 9 gate (item 3) keeps the measured order only where
+the trend across the window is unresolved; where it passes, the noise was still
+ordered. That does not undo the default: the density sort orders the same
+temperature noise plus the salinity's.
+
+- **Sort key** (`stratification.sort_resolution`, default `noise`; `sample`
+  is the earlier behavior, bit-identical). The key is the temperature box-car
+  averaged over m samples, m = ceil((2 sigma / (|trend| dz))^(2/3)) made odd:
+  the smallest length at which the trend's change reaches twice the noise of the
+  mean. sigma is measured in the data (MAD of second differences over the
+  five-window span: 2.03-2.05 mK on JAC_T, 0.07-0.15 mK on the FP07s of 17
+  casts). The measured samples are placed in the key's order. Fewer than two
+  lengths in the window keep the measured order; m = 1 is the plain sort. A
+  fixed smoothing length was rejected: it must scale with noise and gradient.
+  Alternatives tried on synthetics (prototype at a multiple of 3, 300 windows
+  per cell): sorting blocks of m samples (leaves the inversions inside a block:
+  2-5% low with overturns), sorting block means (up to 6% low with no overturn
+  at all), sorting and fitting the smoothed values (1-4% low with overturns).
+  For the method kept, a multiple of 3 instead of 2 left 9 of 348 resolved
+  cells outside 3% (eight of them low) against 2 (both high, under 5%).
+- **What it cannot do**: an overturn shorter than m samples stays in measured
+  order, and sample-scale ocean structure counts as noise in sigma (for a
+  quiet, fast sensor that errs toward less sorting). On 17 ARCTERX-2025 Interior casts (2,395 chi windows of 2 s, JAC_T at
+  2.0 mK per sample; the FP07s read 0.07-0.15 mK in the same water), sorting the
+  raw samples put N² 1.50x the unsorted value where N² is 1e-5 to 3e-5 s⁻² (19% of
+  windows) and dT/dz 1.12-1.18x where it is 3e-3 to 1e-2 K/m (22%); the
+  noise-resolved sort gives 1.03 and 1.00-1.03, and 0.96-0.97 of the FP07's own
+  sorted gradient where the raw-sample sort gave 1.08-1.10. `K_rho` and `K_T` in
+  those classes were 0.72-0.81x and 0.70-0.79x of what they are now. Above
+  1e-4 s⁻² and 3e-2 K/m nothing moves (under 0.5%).
+- **sort_kappa is unchanged**: its two gradients still order the raw samples,
+  so the thresholds calibrated in section 9 stand.
+- **Standard errors and the gate** (`stratification.significance`, default 3;
+  0 = none): `N2_se` and `dTdz_se` beside `N2` and `dTdz` in every product,
+  and `K_T`/`Gamma`/`K_rho` only where the gradient is `significance` standard
+  errors from zero. The 1e-4 K/m and 1e-9 s⁻² floors stay as a lower bound; they
+  are below the noise of a 2-s window (2.9e-4 K/m, 6e-6 s⁻²).
+- **Canonical form**: `sort_resolution: sample` and `significance: 0` are
+  dropped (they are what the code did before), the defaults are kept, so
+  earlier products are recomputed, not reused.

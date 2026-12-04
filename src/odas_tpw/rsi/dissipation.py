@@ -39,9 +39,14 @@ from odas_tpw.rsi.bad_buffer import UNKNOWN_ATTR
 from odas_tpw.rsi.helpers import _build_l1data_from_channels, load_channels, prepare_profiles
 from odas_tpw.scor160.io import BAD_MAX_INTERP_FRACTION as MAX_INTERP_FRACTION
 from odas_tpw.scor160.l4 import (
+    DEFAULT_E10_MODEL,
+    DEFAULT_ISR_MARGIN,
+    DOF_NUTTALL,
     E_ISR_THRESHOLD,
     _estimate_epsilon,
+    estimator_attrs,
 )
+from odas_tpw.scor160.nasmyth import E10_MODELS
 from odas_tpw.scor160.ocean import visc, visc35
 
 # ---------------------------------------------------------------------------
@@ -51,12 +56,13 @@ from odas_tpw.scor160.ocean import visc, visc35
 # Minimum profiling speed to avoid wavenumber singularity [m/s]
 SPEED_MIN = 0.01
 
-# Nuttall (1971) DOF correction for cosine-windowed overlapped FFTs.
+# DOF_NUTTALL (imported from scor160.l4, where the ISR log-bias correction
+# uses the same number): Nuttall (1971) DOF correction for cosine-windowed
+# overlapped FFTs.
 # Note: dof_spec below subtracts the number of Goodman-removed vibration
 # signals (DOF loss per Lueck 2022b); ODAS get_diss_odas.m:445-447 uses
 # 1.9*num_of_ffts with no subtraction, so dof_spec here is slightly
 # lower than the ODAS attribute for the same data.
-DOF_NUTTALL = 1.9
 
 # Macoun & Lueck (2004), J. Atmos. Oceanic Technol., 21, 284-297,
 # wavenumber correction: 1 + (K/MACOUN_LUECK_DENOM)^2
@@ -116,6 +122,37 @@ def validate_epsilon_options(section: Any) -> None:
         validate_despike_half_width(section["despike_half_width"])
     if section.get("record_locked_shear") is not None:
         validate_record_locked_shear(section["record_locked_shear"])
+    validate_estimator_options(
+        section.get("hp_correction", True),
+        section.get("e10_model", DEFAULT_E10_MODEL),
+        section.get("isr_margin", DEFAULT_ISR_MARGIN),
+        section.get("isr_log_bias_correction", True),
+    )
+
+
+def validate_estimator_options(
+    hp_correction: Any, e10_model: Any, isr_margin: Any, isr_log_bias_correction: Any
+) -> None:
+    """Check the estimator-convention options, or raise ValueError.
+
+    Strict on the booleans, because a truthy string ("false") must not switch
+    a correction on, and on the margin, because NaN silently disables the
+    inertial-subrange method (``e_1 >= NaN`` is always False).
+    """
+    for name, value in (
+        ("hp_correction", hp_correction),
+        ("isr_log_bias_correction", isr_log_bias_correction),
+    ):
+        if not isinstance(value, (bool, np.bool_)):
+            raise ValueError(f"{name}: expected true or false, got {value!r}")
+    if e10_model not in E10_MODELS:
+        raise ValueError(f"e10_model: expected one of {list(E10_MODELS)}, got {e10_model!r}")
+    if (
+        isinstance(isr_margin, bool)
+        or not isinstance(isr_margin, (int, float, np.integer, np.floating))
+        or not 0.0 < float(isr_margin) < np.inf
+    ):
+        raise ValueError(f"isr_margin: expected a positive number, got {isr_margin!r}")
 
 
 # ---------------------------------------------------------------------------
@@ -150,9 +187,32 @@ def _compute_epsilon(
     conductivity: str = "auto",
     vehicle: str | None = None,
     mask_bad_buffers: bool = True,
+    hp_correction: bool = True,
+    e10_model: str = DEFAULT_E10_MODEL,
+    isr_margin: float = DEFAULT_ISR_MARGIN,
+    isr_log_bias_correction: bool = True,
     _pre_loaded: dict[str, Any] | None = None,
 ) -> list[xr.Dataset]:
     """Compute epsilon from any source (internal, no deprecation warning).
+
+    Four options set the estimator's conventions; each is recorded as a
+    product attribute of the same name.  The defaults follow Lueck et al.
+    (2024); ``hp_correction=False, e10_model="odas", isr_margin=1.6,
+    isr_log_bias_correction=False`` reproduces products from before 2026-12.
+
+    ``hp_correction`` divides the shear spectra by the power response of the
+    L2 high-pass (their Sec. 3.3.3), which otherwise leaves the first FFT bin
+    at 0.64 of its value.  ``e10_model`` is the model for the first estimate
+    ``e_1``: ``"lueck2024"`` (their eq. 19, with the window's viscosity) or
+    ``"odas"`` (one constant for every viscosity).  ``isr_margin`` multiplies
+    the 1.5e-5 W/kg threshold at which ``e_1`` switches the estimate from
+    spectral integration to the inertial-subrange fit.
+    ``isr_log_bias_correction`` removes the log bias of that fit, which reads
+    low by ``exp(1.5 (psi(d/2) - ln(d/2)))`` for the window's own spectral
+    degrees of freedom ``d`` (0.85 at 9.5; a ``bbl_diss_length`` window has
+    fewer than the ``dof_spec`` attribute, which is the regular window's);
+    it departs from ODAS and from the ATOMIX reference values, which
+    carry the bias (:func:`odas_tpw.scor160.l4.isr_log_bias`).
 
     ``speed_method`` selects the through-water speed model: ``None`` /
     ``"pressure"`` is the historical |dP/dt| path (with a bias warning on
@@ -207,7 +267,8 @@ def _compute_epsilon(
     from odas_tpw.rsi.helpers import _validate_speed_selection, resolve_measured_salinity
     from odas_tpw.scor160.io import L2Params, L3Params
     from odas_tpw.scor160.l2 import process_l2
-    from odas_tpw.scor160.l3 import process_l3
+    from odas_tpw.scor160.l3 import process_l3, window_groups
+    from odas_tpw.scor160.spectral import n_segments
 
     if diss_length is None:
         diss_length = 4 * fft_length
@@ -219,6 +280,7 @@ def _compute_epsilon(
     _validate_speed_selection(speed, speed_method)
     despike_half_width = validate_despike_half_width(despike_half_width)
     record_locked_shear = validate_record_locked_shear(record_locked_shear)
+    validate_estimator_options(hp_correction, e10_model, isr_margin, isr_log_bias_correction)
 
     # Validate the salinity form BEFORE any file access so a bad string fails
     # fast; "measured" itself is resolved after the channels are loaded.
@@ -314,6 +376,7 @@ def _compute_epsilon(
         bbl_diss_length=bbl_diss_length,
         bbl_overlap=bbl_overlap if bbl_overlap is not None else 0,
         bbl_extent=bbl_extent,
+        hp_correction=bool(hp_correction),
     )
 
     # Record-locked interference is subtracted from a COPY of each shear
@@ -386,9 +449,37 @@ def _compute_epsilon(
         n_freq = l3.n_wavenumber
         n_sh = l3.n_shear
 
-        num_ffts = 2 * (diss_length // fft_length) - 1
+        # Segment count and DOF are PER WINDOW (#284 M3). window_groups() is
+        # the layout process_l3 just used, in the order it emitted the
+        # spectra: with bbl_diss_length set, the near-bed group is shorter and
+        # averages fewer FFT segments (3 instead of 7 in the SUNRISE
+        # bottom-up layout). One num_ffts from the long window gave those
+        # windows an FM 1.870x too large (((7-2)/(3-2))**(7/18)) and the long
+        # window's dof and length. n_segments() is the estimator's own count.
+        win_len = np.concatenate(
+            [
+                np.full(len(starts), int(length), dtype=np.int64)
+                for _sec, starts, length in window_groups(l2.section_number, l3_params)
+                if len(starts) >= 1
+            ]
+            or [np.zeros(0, dtype=np.int64)]
+        )
+        if win_len.size != n_spec:
+            raise RuntimeError(
+                f"window layout mismatch: process_l3 returned {n_spec} spectra, "
+                f"window_groups lays out {win_len.size}"
+            )
+        num_ffts_win = np.array([n_segments(int(n), fft_length) for n in win_len], dtype=np.int64)
         n_v = n_accel if goodman else 0
-        dof_spec = DOF_NUTTALL * max(num_ffts - n_v, 1)
+        dof_win = _window_dof(num_ffts_win, n_v)
+        # The file attribute describes the REGULAR window (diss_length).
+        dof_spec = float(_window_dof(n_segments(diss_length, fft_length), n_v))
+        # Goodman fits n_v transfer functions per frequency bin from the
+        # window's FFT segments. With no more segments than vibration signals
+        # the fit is exact and the "cleaned" spectrum is identically zero (3
+        # segments, 3 accelerometers): no estimate exists for that window.
+        undetermined = (num_ffts_win - n_v <= 0) if n_v > 0 else np.zeros(n_spec, dtype=bool)
+        n_zero_spec = 0
 
         epsilon = np.full((n_sh, n_spec), np.nan)
         K_max_out = np.full((n_sh, n_spec), np.nan)
@@ -432,8 +523,19 @@ def _compute_epsilon(
             K_AA = f_AA_eff / max(l3.pspd_rel[j], SPEED_MIN)
             nu = nu_out[j]
 
+            if undetermined[j]:
+                continue  # every output stays NaN (method 0); reported below
+
             for ci in range(n_sh):
                 shear_spec = l3.sh_spec_clean[ci, :, j]
+                if np.all(shear_spec[1:] <= 0):
+                    # An identically zero (or non-positive) spectrum, however it
+                    # arose, is not a measurement of a small epsilon: it used to
+                    # come back as the 1e-15 W/kg floor. (A NaN spectrum is not
+                    # caught here; it yields NaN below, as before.)
+                    n_zero_spec += 1
+                    spec_shear[ci, :, j] = shear_spec
+                    continue
 
                 (
                     e_4,
@@ -454,8 +556,11 @@ def _compute_epsilon(
                     K_AA,
                     fit_order,
                     e_isr_threshold=E_ISR_THRESHOLD,
-                    num_ffts=num_ffts,
+                    num_ffts=int(num_ffts_win[j]),
                     n_v=n_v,
+                    isr_margin=float(isr_margin),
+                    e10_model=e10_model,
+                    isr_log_bias_correction=bool(isr_log_bias_correction),
                 )
                 epsilon[ci, j] = e_4
                 K_max_out[ci, j] = k_max
@@ -467,6 +572,28 @@ def _compute_epsilon(
                 method_out[ci, j] = meth
                 spec_shear[ci, :, j] = shear_spec
                 spec_nasmyth[ci, :, j] = nas_spec
+
+        if undetermined.any() or n_zero_spec:
+            src_name = Path(str(data["metadata"].get("source", ""))).name
+            parts = []
+            if undetermined.any():
+                short = sorted({int(n) for n in num_ffts_win[undetermined]})
+                parts.append(
+                    f"{int(undetermined.sum())} of {n_spec} window(s) average "
+                    f"{'/'.join(str(n) for n in short)} FFT segment(s), no more than the "
+                    f"{n_v} vibration signals Goodman removes, which leaves nothing "
+                    "(the cleaned spectrum is identically zero)"
+                )
+            if n_zero_spec:
+                parts.append(
+                    f"{n_zero_spec} cleaned spectrum/spectra with no positive value"
+                )
+            warnings.warn(
+                f"{src_name} profile {i_prof}: epsilon set to NaN: {'; '.join(parts)}. "
+                "Lengthen the window (bbl_diss_length), shorten fft_length, or turn "
+                "Goodman off for this layout.",
+                stacklevel=2,
+            )
 
         # RDL bad-buffer dropouts (TN-051 s3.2) on a channel THIS probe
         # depends on. Short gaps were already interpolated into the data at the
@@ -529,11 +656,19 @@ def _compute_epsilon(
             overlap=overlap,
             fs_fast=fs_fast,
             dof_spec=dof_spec,
+            win_len=win_len,
+            dof_win=dof_win,
             do_goodman=goodman,
             f_AA=f_AA_eff,
             fit_order=fit_order,
         )
         ds.attrs.update(data["metadata"])
+        # The estimator's conventions (issue #284).  A product without these
+        # attributes predates them: no high-pass correction, the ODAS e/e_10
+        # constant, a 1.6 margin and no ISR log-bias correction.
+        ds.attrs.update(
+            estimator_attrs(hp_cut, hp_correction, e10_model, isr_margin, isr_log_bias_correction)
+        )
         ds.attrs.update(record_locked_attrs)
         stamp_provenance(ds.attrs, "epsilon")
         start_time = data["metadata"].get("start_time", "")
@@ -559,8 +694,9 @@ def _compute_epsilon(
                 lueck_ln_sigma,
             )
 
+            # L is each window's own length: a BBL window is shorter.
             sigma_ln = lueck_ln_sigma(
-                epsilon, nu_out, l3.pspd_rel, diss_length, fs_fast, var_resolved_out
+                epsilon, nu_out, l3.pspd_rel, win_len, fs_fast, var_resolved_out
             )
             src_name = Path(str(data["metadata"].get("source", ""))).name
             annotate_probe_consistency(
@@ -668,6 +804,17 @@ def get_diss(
     )
 
 
+def _window_dof(num_ffts: Any, n_v: int) -> Any:
+    """Spectral degrees of freedom per bin for *num_ffts* averaged segments.
+
+    The Nuttall factor times the segments left after Goodman removed *n_v*
+    vibration signals (Lueck 2022b). Zero when nothing is left: a window with
+    no more segments than vibration signals has no estimate (see the
+    ``undetermined`` guard in :func:`_compute_epsilon`).
+    """
+    return DOF_NUTTALL * np.maximum(np.asarray(num_ffts) - n_v, 0)
+
+
 def _build_diss_dataset(
     *,
     epsilon: np.ndarray,
@@ -695,6 +842,8 @@ def _build_diss_dataset(
     overlap: int,
     fs_fast: float,
     dof_spec: float,
+    win_len: np.ndarray,
+    dof_win: np.ndarray,
     do_goodman: bool,
     f_AA: float,
     fit_order: int,
@@ -756,7 +905,10 @@ def _build_diss_dataset(
                     "(Lueck 2022, doi:10.1175/JTECH-D-21-0051.1). A good fit "
                     "sits near its expected value ~0.7-0.8, NOT 0 (spectral "
                     "scatter floors this MAD statistic); ATOMIX recommends "
-                    "rejecting FM > ~1.15."
+                    "rejecting FM > ~1.15. N_eff is THIS window's count of FFT "
+                    "segments minus the vibration signals Goodman removed "
+                    "(dof_spec_window / 1.9): a near-bed window laid out with "
+                    "bbl_diss_length averages fewer segments than a regular one."
                 ),
             },
         ),
@@ -827,6 +979,37 @@ def _build_diss_dataset(
                     "variance lost is about this fraction, well inside a single "
                     "estimate's own uncertainty. Epsilon is still set to NaN where "
                     "this exceeds 0.05, bounding the accumulated bias."
+                ),
+            },
+        ),
+        (
+            "diss_length_window",
+            ["time"],
+            np.asarray(win_len, dtype=np.int32),
+            {
+                "units": "1",
+                "long_name": "samples in this dissipation window",
+                "comment": (
+                    "The length of THIS window in fast samples. It equals the "
+                    "diss_length attribute except in the near-bed group laid out "
+                    "with bbl_diss_length, whose windows are shorter. sigma_ln "
+                    "(epsilonLnSigma) uses this length."
+                ),
+            },
+        ),
+        (
+            "dof_spec_window",
+            ["time"],
+            np.asarray(dof_win, dtype=np.float64),
+            {
+                "units": "1",
+                "long_name": "spectral degrees of freedom per bin in this window",
+                "comment": (
+                    "1.9 * (FFT segments averaged in this window - vibration "
+                    "signals removed by Goodman). The dof_spec attribute is the "
+                    "regular window's value. 0 means no more segments than "
+                    "vibration signals: the cleaned spectrum is identically zero "
+                    "and the window has no estimate (epsilon NaN)."
                 ),
             },
         ),
@@ -917,7 +1100,14 @@ def _build_diss_dataset(
             "diss_length": diss_length,
             "overlap": overlap,
             "fs_fast": fs_fast,
+            # diss_length and dof_spec describe the REGULAR window. Near-bed
+            # (bbl_diss_length) windows differ: see the per-window variables
+            # diss_length_window and dof_spec_window.
             "dof_spec": dof_spec,
+            "window_metadata": (
+                "diss_length and dof_spec are the regular window's values; "
+                "diss_length_window and dof_spec_window hold each window's own"
+            ),
             "goodman": int(do_goodman),
             "f_AA": f_AA,
             "fit_order": fit_order,

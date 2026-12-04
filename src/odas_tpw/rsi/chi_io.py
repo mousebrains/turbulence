@@ -27,7 +27,7 @@ import numpy.typing as npt
 import xarray as xr
 
 from odas_tpw._version_info import stamp_provenance
-from odas_tpw.chi.chi import FIRST_BIN
+from odas_tpw.chi.chi import FIRST_BIN, NOISE_SUBTRACTION
 from odas_tpw.rsi.bad_buffer import UNKNOWN_ATTR
 from odas_tpw.rsi.channels import _is_infinity, config_number
 from odas_tpw.rsi.dissipation import DOF_NUTTALL
@@ -197,6 +197,7 @@ def _compute_chi(
     fp07_response: Sequence[Any] | None = None,
     fp07_slow_response: Mapping[str, Any] | None = None,
     first_bin: int = FIRST_BIN,
+    noise_subtraction: str = NOISE_SUBTRACTION,
     _pre_loaded: dict[str, Any] | None = None,
 ) -> list[xr.Dataset]:
     """Compute chi from temperature gradient spectra (internal, no deprecation warning).
@@ -267,6 +268,13 @@ def _compute_chi(
     detrend biases bin 1). ``1`` reproduces a product from before bin 1 was
     dropped. A value other than 1 is recorded in the ``first_bin`` attr, so a
     product without it used bin 1.
+
+    ``noise_subtraction`` is how the noise model is subtracted in the chi
+    amplitude (:data:`odas_tpw.chi.chi.NOISE_SUBTRACTION`; issue #284):
+    ``"signed"`` over a model-chosen band, or ``"clipped"`` over the bins of
+    each window above 2x noise, which is biased high near the noise floor and
+    reproduces a product from before the change. ``"signed"`` is recorded in
+    the ``noise_subtraction`` attr, so a product without it was clipped.
 
     ``_pre_loaded`` is a private hook accepting the dict produced by
     :func:`_load_therm_channels` (i.e. channels + ``therm`` + ``diff_gains`` +
@@ -524,6 +532,7 @@ def _compute_chi(
                 f_AA=f_AA,
                 mask_bad_buffers=mask_bad_buffers,
                 first_bin=first_bin,
+                noise_subtraction=noise_subtraction,
             )
         else:
             l4_chi = process_l4_chi_fit(
@@ -533,6 +542,7 @@ def _compute_chi(
                 f_AA=f_AA,
                 mask_bad_buffers=mask_bad_buffers,
                 first_bin=first_bin,
+                noise_subtraction=noise_subtraction,
             )
 
         # Goodman DOF loss (#131 m9): each coherently-removed vibration signal
@@ -570,6 +580,11 @@ def _compute_chi(
         # is unchanged and the attr's absence means bin 1.
         if first_bin != 1:
             ds.attrs["first_bin"] = int(first_bin)
+        # How the noise was subtracted (issue #284). Only a value other than
+        # "clipped" is written, so a product from before the key, or one
+        # reproducing it, is unchanged and the attr's absence means clipped.
+        if noise_subtraction != "clipped":
+            ds.attrs["noise_subtraction"] = str(noise_subtraction)
         # Per-thermistor FP07 time-constant multipliers, recorded per channel so
         # a chi file is traceable to the tau that produced it without the
         # config. A different tau IS a different chi, and the values are
@@ -624,13 +639,15 @@ def _compute_chi(
             from odas_tpw.processing.probe_consistency import (
                 annotate_probe_consistency,
                 lueck_ln_sigma,
+                window_diss_length,
             )
 
+            # L is each window's own length: a BBL window is shorter (#284 M3).
             sigma_ln = lueck_ln_sigma(
                 l4_chi.epsilon_T,
                 l3_chi.nu,
                 l3_chi.pspd_rel,
-                diss_length,
+                window_diss_length(ds, default=float(diss_length)),
                 fs_fast,
                 l4_chi.var_resolved,
             )
@@ -939,7 +956,7 @@ def _build_chi_ds_from_pipeline(
     F_const = l3_chi.freq
     F_out = np.broadcast_to(F_const[:, np.newaxis], (n_freq, n_spec))
 
-    return _build_chi_dataset(
+    ds = _build_chi_dataset(
         chi_out=l4_chi.chi,
         eps_out=l4_chi.epsilon_T,
         kB_out=l4_chi.kB,
@@ -981,6 +998,28 @@ def _build_chi_ds_from_pipeline(
             else np.zeros_like(l4_chi.chi)
         ),
     )
+    # Each window's own length (#284 M3), the chi twin of the epsilon product's
+    # diss_length_window: with bbl_diss_length the near-bed group is shorter
+    # than diss_length, and sigma_ln's L is the window's length. getattr: an
+    # L3ChiData-like object from before the field still builds, without it.
+    win_len = np.asarray(getattr(l3_chi, "diss_length_window", ()), dtype=np.int64)
+    if win_len.shape == (n_spec,):
+        ds["diss_length_window"] = (
+            ["time"],
+            win_len.astype(np.int32),
+            {
+                "units": "1",
+                "long_name": "samples in this dissipation window",
+                "comment": (
+                    "The length of THIS window in fast samples. It equals the "
+                    "diss_length attribute except in the near-bed group laid out "
+                    "with bbl_diss_length, whose windows are shorter. sigma_ln "
+                    "(chiLnSigma, the probe-consistency test) uses this length. "
+                    "The dof_spec attribute is likewise the regular window's."
+                ),
+            },
+        )
+    return ds
 
 
 def _build_chi_dataset(

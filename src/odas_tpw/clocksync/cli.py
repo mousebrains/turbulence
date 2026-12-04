@@ -19,7 +19,7 @@ import numpy as np
 
 from odas_tpw._version_info import add_version_argument, history_line
 from odas_tpw.clocksync.config import load_config, resolve, write_template
-from odas_tpw.clocksync.extract import extract_tree, load_cached
+from odas_tpw.clocksync.extract import CACHE_VERSION, cache_version, extract_tree, load_cached
 from odas_tpw.clocksync.fit import fit_file
 from odas_tpw.clocksync.lag import band_power_fraction, bandpass
 from odas_tpw.clocksync.qc import check_continuity, summarize
@@ -115,6 +115,23 @@ def cmd_solve(args) -> int:
     an, gates, cont = cfg["analysis"], cfg["gates"], cfg["continuity"]
     cache = resolve(cfg, cfg["cache"])
     outdir = resolve(cfg, cfg["output"])
+    # Before anything is read or written: every entry must be on this code's
+    # cache layout.  `solve` takes whatever *.npz is there and only `extract`
+    # rebuilds one, so a version-1 cache (file start on the raw header stamp,
+    # one record later) would otherwise be solved on the old time base under a
+    # `time_base` column saying PFile.start_time (#284 M21).  All or nothing:
+    # a deployment solved on two time bases is worse than one not solved.
+    stale = _stale_entries(cache, [t["name"] for t in cfg["targets"]])
+    if stale:
+        print(
+            f"{len(stale)} cache file(s) are not cache version {CACHE_VERSION} and were not "
+            "solved; nothing was written. Rerun 'mr-clocksync extract' to rebuild them:",
+            file=sys.stderr,
+        )
+        for path, version in stale:
+            found = "unreadable" if version == -1 else f"version {version}"
+            print(f"  {path} ({found})", file=sys.stderr)
+        return 1
     ref = _reference(cfg)
     print(f"reference {ref.name}: {epoch_to_iso(ref.span[0])} -> {epoch_to_iso(ref.span[1])}")
 
@@ -171,6 +188,20 @@ def cmd_solve(args) -> int:
     print(f"\nwrote {csv_path}")
     print(f"wrote {outdir / 'clock_report.txt'}")
     return 0
+
+
+def _stale_entries(cache: Path, names: list[str]) -> list[tuple[Path, int | None]]:
+    """Cache entries `solve` must not read: (path, version); -1 = unreadable."""
+    stale: list[tuple[Path, int | None]] = []
+    for name in names:
+        for e in sorted((cache / name).glob("*.npz")):
+            try:
+                version = cache_version(e)
+            except Exception:
+                version = -1
+            if version != CACHE_VERSION:
+                stale.append((e, version))
+    return stale
 
 
 def _empty(s):

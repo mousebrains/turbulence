@@ -27,16 +27,22 @@ vertical and moored-horizontal profilers. This package re-processes the benchmar
 cleaned L3 spectra through its epsilon estimator and compares against the
 published L4 dissipation.
 
-Re-run at the v0.4.0 release commit, 1416 spectra pooled across probes:
+Re-run after [issue #284](https://github.com/mousebrains/turbulence/issues/284)
+(2026-12), 1416 spectra pooled across probes, in the reference's convention
+(inertial-subrange log-bias correction off, see below):
 
 | Dataset | Spectra | log10 bias | log10 RMSD | r | Within 0.5 decade |
 |---------|---------|-----------|-----------|-----|------------------|
-| Faroe Bank Channel (VMP2000) | 684 | +0.009 | 0.012 | 1.000 | 100% |
-| Haro Strait (VMP250) | 64 | +0.009 | 0.025 | 0.999 | 100% |
-| Haro Strait, constant speed | 64 | +0.007 | 0.023 | 0.999 | 100% |
-| Rockall Trough (Epsilometer) | 362 | +0.089 | 0.096 | 0.999 | 100% |
-| Baltic Sea (MSS90-L) | 122 | +0.006 | 0.008 | 1.000 | 100% |
-| Minas Passage (MR1000) | 120 | +0.031 | 0.031 | 1.000 | 100% |
+| Faroe Bank Channel (VMP2000) | 684 | +0.002 | 0.003 | 1.000 | 100% |
+| Haro Strait (VMP250) | 64 | +0.006 | 0.014 | 1.000 | 100% |
+| Haro Strait, constant speed | 64 | +0.006 | 0.021 | 0.999 | 100% |
+| Rockall Trough (Epsilometer) | 362 | +0.087 | 0.095 | 0.999 | 100% |
+| Baltic Sea (MSS90-L) | 122 | +0.002 | 0.003 | 1.000 | 100% |
+| Minas Passage (MR1000) | 120 | +0.029 | 0.029 | 1.000 | 100% |
+
+At the v0.4.0 release the same table read +0.009 / 0.012, +0.009 / 0.025,
++0.007 / 0.023, +0.089 / 0.096, +0.006 / 0.008 and +0.031 / 0.031 (bias /
+RMSD); products carrying `software_version` 0.4.0 are of that estimator.
 
 Full per-level detail, including the L1 -> L2 and L1 -> L4 comparisons that
 cover the rest of the chain, is in [atomix_benchmark.md](atomix_benchmark.md).
@@ -58,28 +64,62 @@ cover the rest of the chain, is in [atomix_benchmark.md](atomix_benchmark.md).
   them with
   `rsi-tpw sensors --cal-dir` and `--diff-gain` before believing a level, and
   resolve an outlier by measurement, not by the fleet's consensus.
+- **Production departs from the reference on purpose in one place.** The
+  inertial-subrange fit averages the log of the spectrum, which reads low by
+  `exp(1.5 (psi(d/2) - ln(d/2)))` for `d` degrees of freedom (0.85 at the
+  9.5 of a 4 s window of 1 s FFTs with two accelerometers); ODAS and the
+  reference have that bias, and production now removes it
+  (`isr_log_bias_correction`, on by default; the attribute of that name on a
+  dissipation file says). Run that way, the entries with inertial-subrange
+  spectra read higher than the reference by what the correction predicts:
+  Haro Strait +0.017 and +0.016 (RMSD 0.038), Minas Passage +0.038 (0.038).
+- **One constant was chosen on this benchmark.** `X_ISR = 0.01`, the upper
+  limit of the inertial-subrange fit, was picked because the reference
+  matches it (ODAS 4.5.1 uses 0.02). The margin on the method switch, 1.6
+  until 2026-12 and also fitted here, is gone: with the e/e_10 model of
+  Lueck et al. (2024, eq. 19) no margin is needed.
+- **The estimator reads low when few FFT bins lie below `K_95`**, a bias the
+  benchmark shares and cannot show. On a synthetic Nasmyth spectrum run
+  through the whole chain (1 s FFT, 4 s window; median over truth, n = 1194
+  per cell):
+
+  | speed | 1e-10 | 1e-9 | 1e-8 | 1e-7 | 1e-6 W/kg |
+  |---|---|---|---|---|---|
+  | 0.3 m/s | 0.48 | 0.76 | 0.87 | 0.93 | 0.97 |
+  | 0.7 m/s | 0.84 | 0.93 | 0.97 | 0.98 | 0.99 |
+  | 1.0 m/s | 0.92 | 0.97 | 0.98 | 0.99 | 0.99 |
+
+  Before the high-pass correction of 2026-12 the first row was 0.36, 0.58,
+  0.76, 0.87, 0.93; with a 0.5 s FFT it is 0.12, 0.32, 0.71, 0.87, 0.95
+  now. The 1e-10 column rests on 5 to 7 bins (1 to 3 at 0.3 m/s) of a
+  noise-free synthetic; treat it as the sign and rough size of the effect,
+  not a correction factor. Full table and what causes the remainder:
+  [epsilon_mathematics.md](epsilon_mathematics.md), Section 6.
 - **The two VMP250 entries rest on 64 spectra each.** Their third digit is
   not meaningful.
-- **Two estimator constants were chosen on these same datasets.** `X_ISR =
-  0.01` and `ISR_MARGIN = 1.6` (the switch between the variance and the
-  inertial-subrange method) were selected to maximize agreement with the
-  benchmark, as [atomix_benchmark.md](atomix_benchmark.md) says, so the table
-  above is not an out-of-sample test of them. Re-run at commit 27aeaa1
-  (2026-12-03, reference L3 -> computed L4, the same 1416 spectra): with
-  `ISR_MARGIN = 1.0` the log10 RMSD of the two Haro Strait rows becomes 0.057
-  and 0.045 (from 0.025 and 0.023) and Faroe Bank Channel 0.014 (from 0.012);
-  with `X_ISR = 0.02` Minas Passage becomes +0.055 / 0.076 (from +0.031 /
-  0.031) and the Haro Strait rows 0.049 and 0.043. The bias stays below 0.1 and
-  every estimate stays within half a decade either way: the headline does not
-  depend on the tuning; the RMSD of four rows (both Haro Strait rows, Faroe
-  Bank Channel and Minas Passage) and the bias of Minas Passage do.
+- **How much the v0.4.0 table owed to its two fitted constants.** That
+  estimator had two constants chosen on these same datasets, `X_ISR = 0.01`
+  and the method-switch margin of 1.6 (the item above), so its table was not
+  an out-of-sample test of them. Measured at commit 27aeaa1 (2026-12-03, the
+  v0.4.0 epsilon estimator: ODAS e/e_10 constant, no high-pass correction;
+  reference L3 -> computed L4, the same 1416 spectra): with the margin at 1.0
+  the log10 RMSD of the two Haro Strait rows became 0.057 and 0.045 (from
+  0.025 and 0.023) and Faroe Bank Channel 0.014 (from 0.012); with `X_ISR =
+  0.02` Minas Passage became +0.055 / 0.076 (from +0.031 / 0.031) and the Haro
+  Strait rows 0.049 and 0.043. The bias stayed below 0.1 and every estimate
+  within half a decade either way. In the current estimator `X_ISR = 0.01`
+  is the one constant still chosen on the benchmark; its sensitivity
+  rechecked there (Haro Strait RMSD 0.014 at 0.01 against 0.048 at 0.02) is
+  in [atomix_benchmark.md](atomix_benchmark.md#x_isr-constant).
 - **The table tests the estimator, on the benchmark's own spectra.** The
   steps before it (despiking, high-pass filtering, spectra, Goodman) are
-  compared end to end, L1 -> L4, for three of the six files only: both Haro
-  Strait files and Minas Passage, 248 of the 1416 spectra, all Rockland
-  instruments ([atomix_benchmark.md](atomix_benchmark.md) gives a median
-  ratio of 1.02-1.06 there). Faroe Bank Channel has no L1 -> L4 statistics,
-  and the Baltic Sea and Rockall Trough files are excluded from them.
+  compared end to end, L1 -> L4, for four of the six files only: Faroe Bank
+  Channel, both Haro Strait files and Minas Passage, all Rockland instruments
+  ([atomix_benchmark.md](atomix_benchmark.md): pooled log10 bias +0.006 to
+  +0.037 in the reference convention; its per-probe tables, of the v0.4.0
+  estimator, give a median ratio of 1.02-1.06 for the Haro Strait files and
+  Minas Passage and no per-probe statistics for Faroe Bank Channel). The
+  Baltic Sea and Rockall Trough files are excluded from L1 -> L4.
 - **Speed is an input, not a validated output.** Epsilon scales steeply with
   the profiling speed used for the frequency-to-wavenumber conversion. On a
   VMP falling freely that speed is well determined from pressure; on a glider
@@ -161,12 +201,12 @@ some are one-sided, and some apply to a subset of products only.
 
 | Component | Size, as a factor on chi | Applies to | Provenance |
 |---|---|---|---|
-| Kraichnan constant `q` | Method 1: 0.76-0.84x if the water's `q_K` is 3.4, 1.23-1.45x if it is 9.9. Method 2: chi within 3%, epsilon_T x `(5.26/q)^2` | every product | Simulation, [next section](#the-kraichnan-constant-q-is-a-second-systematic). Re-run 2026-12-03 at commit 27aeaa1 with truth chi of 1e-9, 1e-8 and 1e-7 K^2/s: 0.74-0.85x and 1.21-1.48x |
-| FP07 time-constant prefactor (the default's 10 ms) | If a bead's prefactor is 12 ms (the fleet's single-pole-equivalent median), the default's 10 ms under-corrects its rolloff and Method-1 chi reads 0.79-0.85x the true value. The opposite error, an analysis tau 1.2x the true one, reads 1.18-1.26x. `d ln(chi) / d ln(tau)` over that step is 0.9-1.3, largest at the highest epsilon | every product | Synthetic, this revision: scatter-free Kraichnan spectra through a single-pole response, plus the default noise model at 10 degrees C, 0.7 m/s (512 Hz, 256-point FFT), nu 1e-6, tau = prefactor x W^-0.5, 9 cells (epsilon and chi each 1e-9, 1e-8, 1e-7), Method 1 (`_chi_from_epsilon`); the same analysis with the true tau returns 0.998-0.999. The 12 ms and its x1.9 bead-to-bead spread: [fp07_tau_prefactor_PLAN.md](fp07_tau_prefactor_PLAN.md), single-pole family, 1-25 Hz; that plan could not identify the absolute level in situ |
+| Kraichnan constant `q` | Method 1: 0.76-0.84x if the water's `q_K` is 3.4, 1.23-1.45x if it is 9.9. Method 2: chi within 3%, epsilon_T x `(5.26/q)^2` | every product | Simulation, [next section](#the-kraichnan-constant-q-is-a-second-systematic). Re-run 2026-12-03 at commit 27aeaa1 (the clipped noise subtraction; not re-run with the signed default) with truth chi of 1e-9, 1e-8 and 1e-7 K^2/s: 0.74-0.85x and 1.21-1.48x |
+| FP07 time-constant prefactor (the default's 10 ms) | If a bead's prefactor is 12 ms (the fleet's single-pole-equivalent median), the default's 10 ms under-corrects its rolloff and Method-1 chi reads 0.79-0.85x the true value. The opposite error, an analysis tau 1.2x the true one, reads 1.18-1.26x. `d ln(chi) / d ln(tau)` over that step is 0.9-1.3, largest at the highest epsilon | every product | Synthetic, at commit 27aeaa1 (the clipped noise subtraction; not re-run with the signed default): scatter-free Kraichnan spectra through a single-pole response, plus the default noise model at 10 degrees C, 0.7 m/s (512 Hz, 256-point FFT), nu 1e-6, tau = prefactor x W^-0.5, 9 cells (epsilon and chi each 1e-9, 1e-8, 1e-7), Method 1 (`_chi_from_epsilon`); the same analysis with the true tau returns 0.998-0.999. The 12 ms and its x1.9 bead-to-bead spread: [fp07_tau_prefactor_PLAN.md](fp07_tau_prefactor_PLAN.md), single-pole family, 1-25 Hz; that plan could not identify the absolute level in situ |
 | Per-instrument tau treatment | Dropping ARCTERX-2022's per-bead tau scales moved SN 194's chi by about 1.4x | products that carry or carried `fp07_tau_scale` | [fp07-pair runbook](fp07pair/runbook.md), section 3; not re-measured here |
 | A bead's slow response path | Uncorrected: `(1-beta)^-2` low at the plateau, 1.30x at beta 0.124 (1.21-1.32x for beta 0.09-0.13) | T2005 (corrected by `fp07_slow_response`); untested on the bead it is corrected to | Above; arithmetic on the fitted beta |
 | Low-wavenumber variance the model does not describe | Dropping FFT bin 1 lowered Method-1 chi by a median ln 0.30 (1.35x) on SUNRISE 2022 Point Sur, 0.17 on SUNRISE 2019, 0.09 on CASPER-West, 0.02 on Taiwan 2017 and 0.01 on ARCTERX-2025 Interior. The excess that made bin 1 matter is still in the band above it, in the direction of chi too high | Method 1 mostly | [chi_mathematics.md](chi_mathematics.md#lowest-usable-bin-first_bin) (2 files per set; not re-measured here); [issue #191](https://github.com/mousebrains/turbulence/issues/191) |
-| Bias near the noise floor | chi too high: mean estimated/true over windows passing the default QC of 1.02-1.09 at a true chi of 1e-10 K^2/s, 1.12-1.40 at 3e-11 and 1.5-2.3 at 1e-11 | low-chi windows, every product | Synthetic, this revision: VMP geometry (0.7 m/s, 256-point FFTs, 7 segments), Method 1, epsilon 1e-9 and 1e-8, n = 1500 windows per cell. [Issue #284](https://github.com/mousebrains/turbulence/issues/284) (H1) reports larger factors for a glider under Method 2 (not re-run here) |
+| Bias near the noise floor | Clipped estimator (every product made before issue #284's change, or with `chi.noise_subtraction: clipped`): chi too high, mean estimated/true over windows passing the default QC of 1.02-1.09 at a true chi of 1e-10 K^2/s, 1.12-1.40 at 3e-11 and 1.5-2.3 at 1e-11. Signed estimator (the default now): unbiased per window where kB is known, but a mean over detected windows still reads high where few are detected, and Method 2's kB is not improved; sizes [below](#near-the-noise-floor-unbiased-per-window-censored-in-the-mean) | low-chi windows, every product | Clipped numbers: synthetic, at commit 27aeaa1: VMP geometry (0.7 m/s, 256-point FFTs, 7 segments), Method 1, epsilon 1e-9 and 1e-8, n = 1500 windows per cell. [Issue #284](https://github.com/mousebrains/turbulence/issues/284) (H1) reports larger factors for a glider under Method 2 (not re-run here) |
 | Noise-model level | Where an in-situ FP07 fit absorbs a gain error the model floor is too low: observed/model over 60-100 Hz in the quietest decile of windows is 2.25 (T1) and 4.16 (T2, which also reads 2.23 against the earlier model, so about half of it is something else) on Taiwan 2013 husker and 1.19-1.41 on the three Tanaka 2015 deployments, and Method-2 chi near the floor is biased high. At the change that introduced it (#245), husker's combined `chiMean` went x1.89, with 21% of its T2 windows failing the K_max_ratio gate (fitted kB up ~1.56x); Tanaka 2015 `chiMean` went x1.27-1.44 | those deployments | All numbers from [issue #273](https://github.com/mousebrains/turbulence/issues/273) (up to 400 chi files per deployment, the same spectra under both models); not re-measured here. The issue does not say which statistic of `chiMean` the factors are |
 
 What the table leaves out, because no size is established: the FP07 response
@@ -191,8 +231,10 @@ shape), [#256](https://github.com/mousebrains/turbulence/issues/256) and
 [#261](https://github.com/mousebrains/turbulence/issues/261) (Method 2),
 [#273](https://github.com/mousebrains/turbulence/issues/273) (noise-model
 level) and [#284](https://github.com/mousebrains/turbulence/issues/284) (the
-2026-12 review: noise-floor bias, and a default chi QC that conditions
-`K_T` and `Gamma` on resolution).
+2026-12 review: the noise-floor bias, which the signed estimator removes per
+window but not from Method 2's kB or from a mean over detected windows, and a
+default chi QC that conditions `K_T` and `Gamma` on resolution, which the
+products now record and which is unchanged).
 
 ### The Kraichnan constant q is a second systematic
 
@@ -275,6 +317,136 @@ commit 92938ae, `first_bin` 2, 2086 profile files, all read 2026-12-03) holds
 has median 1.000 (p10 0.984 / 0.978, p90 1.001) and `mad_shape` a median of
 0.257 / 0.256.
 
+Every number in this section is from products of the clipped estimator. With
+the signed default (next section) Method-1 `fom` is 1 by construction and
+`K_max` is the edge of the band the model sets, so neither the `fom` spread
+nor the `K_max_ratio > 1.2` selection carries over to a product made now;
+none has been re-measured on one.
+
+### Near the noise floor: unbiased per window, censored in the mean
+
+Until [issue #284](https://github.com/mousebrains/turbulence/issues/284) chi
+read high wherever noise mattered, because the estimator kept only the bins
+and the differences that fluctuated upward: by 1.2-2.2x at a true chi of 1e-10
+K^2/s and 1.8-5x at 3e-11 on a glider (Method 2, 0.3-0.4 m/s), 1.02-1.15x and
+1.06-1.5x on a VMP (Method 1, 0.7-1.05 m/s), on spectra drawn from the model
+itself. Products made before the change carry that bias, and so does any
+product with `chi.noise_subtraction: clipped`; one made after carries the
+attribute `noise_subtraction = "signed"`, in the per-profile chi files and in
+the binned and combined products made from them (`mixed` where signed and
+clipped inputs were aggregated). A chi product WITHOUT the attribute is
+clipped.
+
+The signed estimator
+([chi_mathematics.md](chi_mathematics.md#noise-subtraction-and-the-band-noise_subtraction))
+removes it where the Batchelor wavenumber is known: with kB from epsilon the
+mean of estimated over true chi is 0.99-1.01 at every chi with more than half
+the windows detected, and 0 for noise (independent bins, n = 2000 per cell);
+0.96-1.00 through the real spectral estimator with Goodman on (n = 1200). What
+remains:
+
+- **Method 2's kB fit is untouched**, and Method-2 chi is only as good as it.
+  The fitted kB still reads high near the floor (1.05-1.15x at chi 3e-11 to
+  1e-10) and low where kB reaches the anti-alias wavenumber K_AA. Mean of
+  estimated over true chi among detected windows, iterative fit, signed
+  (clipped), from an independent review's Monte Carlo on model-consistent
+  spectra (9.5 degrees of freedom, n = 4000 probe-windows per cell, standard
+  error 0.002-0.006):
+
+  | geometry | epsilon (kB / K_AA, cpm) | chi 3e-11 | 1e-10 | 3e-10 | 1e-9 | 1e-8 |
+  |---|---|---|---|---|---|---|
+  | glider 0.4 m/s | 1e-10 (41 / 220) | 1.03 (1.93) | 1.01 (1.18) | 1.01 (1.06) | 1.00 (1.02) | 1.00 (1.00) |
+  | | 1e-9 (72 / 220) | 1.06 (2.98) | 1.06 (1.40) | 1.04 (1.11) | 1.03 (1.04) | 1.01 (1.01) |
+  | | 1e-8 (129 / 220) | 0.94 (5.03) | 0.96 (1.55) | 1.02 (1.12) | 1.06 (1.04) | 1.04 (1.00) |
+  | | 1e-7 (229 / 220) | 0.67 (15.1) | 0.65 (1.84) | 0.72 (0.99) | 0.84 (0.87) | 1.03 (1.00) |
+  | VMP 0.7 m/s | 1e-10 (41 / 126) | 1.04 (1.27) | 1.03 (1.07) | 1.01 (1.03) | 1.01 (1.01) | 1.00 (1.00) |
+  | | 1e-9 (72 / 126) | 1.03 (1.43) | 1.05 (1.14) | 1.06 (1.08) | 1.04 (1.05) | 1.02 (1.02) |
+  | | 1e-8 (129 / 126) | 0.74 (1.46) | 0.83 (0.99) | 0.93 (0.97) | 1.01 (1.01) | 1.06 (1.02) |
+  | | 1e-7 (229 / 126) | 0.40 (2.14) | 0.46 (0.75) | 0.55 (0.63) | 0.68 (0.65) | 0.91 (0.86) |
+
+  So it is within 7% on a glider from chi 3e-11 to 1e-8 with kB well below
+  K_AA (epsilon 1e-10 to 1e-8) and 9.5 degrees of freedom, and nowhere else by
+  right: 0.74-0.93 on a VMP at epsilon 1e-8, where the clipped estimate was
+  closer at chi 1e-10 and 3e-10 (its high bias offset the low kB); 0.40-0.91
+  at epsilon 1e-7; and higher with fewer degrees of freedom (glider, epsilon
+  1e-9: 1.12 / 1.09 / 1.04 at chi 3e-11 / 1e-10 / 1e-9 with 5.7, and 1.22 /
+  1.13 / 1.07 with 3.8; n = 2000). Its rms error exceeds the clipped
+  estimator's in 12 of that Monte Carlo's 56 cells (the review's count), all
+  at chi 1e-9 and above or with kB at or beyond K_AA. At chi 1e-11 it is
+  1.05-1.25x. epsilon_T, which goes as kB^4, is not improved by this change.
+- **The `K_max_ratio >= 0.5` gate on `K_T` and `Gamma` is now a cut on chi at
+  a given epsilon.** K_max is where the model signal at the window's own
+  amplitude falls to a quarter of the noise, so K_max/kB no longer says that
+  some bin far out happened to be high: it says chi is large enough for its
+  epsilon. Under Method 1 the gate removes essentially all low-chi windows at
+  moderate-to-high epsilon from `K_T` / `Gamma` (they are still in `chiMean`,
+  marked `chiQCFallback`). Review Monte Carlo, glider 0.4 m/s, percent of
+  two-probe windows eligible, clipped -> signed (n = 2000): epsilon 1e-8, chi
+  1e-11 / 3e-11: 70 -> 0 / 86 -> 0.4; epsilon 1e-7, chi 3e-11 / 1e-10 / 3e-10:
+  68 -> 0 / 88 -> 0 / 96 -> 0; VMP 0.7 m/s, epsilon 1e-8, chi 3e-11 / 1e-10:
+  74 -> 0 / 86 -> 17. On real ARCTERX-2025 products recomputed both ways from
+  their stored spectra through the production combine and mixing steps, the
+  same cells empty but hold few windows, so the totals barely move: all 349
+  Interior VMP profiles (Method 1, 49,145 windows) 69.4% -> 68.8% eligible
+  (-0.6 points, 16-84% over files -0.7 to -0.4), with 95 -> 24% at chi < 1e-11
+  and epsilon 1e-10 to 1e-9 (n = 322), 90 -> 0% (82) and 93 -> 69% at chi
+  1e-11 to 1e-10 (916) for epsilon 1e-9 to 1e-8; `K_T` median x0.993, `Gamma`
+  median x0.997. Glider osu685 as processed (Method 2, every 10th chi file,
+  85,116 windows): 87.9% -> 95.1% eligible (+7.2 points, +6.9 to +7.5), because
+  3,899 windows are newly detected and fewer fail `fom`; its worst cell is 97
+  -> 91% (chi 1e-10 to 1e-9, epsilon 1e-8 to 1e-7, n = 817). That glider
+  product's shear epsilon includes a probe that is faulty in 420 of its 797
+  files, so its epsilon bins are unreliable; the eligibility total does not
+  use epsilon under Method 2.
+  Tables by decade, the method and what was not measured (no glider
+  deployment actually processed with Method 1, no other campaign) are in
+  [chi_mathematics.md](chi_mathematics.md#what-the-k_max_ratio-floor-selects).
+  A deployment with more low-chi water at high epsilon would lose more. The
+  gate and its 0.5 are unchanged in this release.
+- **Censoring.** Only detected windows are reported, and detection favors
+  windows whose noise came out high. A mean over detected windows is 1.00-1.02
+  where 85% or more are detected, 1.05-1.2 near 50%, 1.2-1.6 at 15-30%. The
+  `K_max_ratio >= 0.5` QC selects the same way: 1.1-1.3 where 15-65% of
+  detected windows pass. Report the detected (and QC-passing) fraction with
+  any mean near the floor, and read a bin where it is well below 1 as an upper
+  limit. The signed values of the non-detections, which an unbiased mean
+  needs, are not stored in the products.
+- **The noise model.** A noise model wrong by x% moves a signed chi by about
+  0.65 x% at 1e-11 and 0.2 x% at 1e-10 (true noise 20% above the model: 1.131
+  +- 0.005 and 1.033 +- 0.003; glider, 0.4 m/s, epsilon 1e-8, n = 2000, the
+  review's Monte Carlo; half that at epsilon 1e-9). On ten ARCTERX-2025 glider files the
+  spectra sit 1.2-1.3x the noise model above 2 kB; the clipped estimator
+  integrated that excess as chi over a band a median 5-6 kB wide, which is
+  most of why chi recomputed from those files' stored spectra falls to a
+  median 0.60 of its old value at 3e-11 to 1e-10 and 0.75 at 1e-10 to 3e-10
+  (17,617 probe-windows; 1.00 +- 0.05 above 1e-9). On ten ARCTERX-2025 VMP
+  profiles (2,794 probe-windows) the same ratio is 0.93 at 3e-11 to 1e-10,
+  0.98 at 1e-10 to 3e-10 and 1.00 above 1e-9.
+- **`fom` no longer marks a noise-dominated window.** Under Method 1 it is 1
+  by construction now; before, clipping pulled it below the QC band in such
+  windows.
+
+### `K_T` and `Gamma` exist only below an epsilon ceiling
+
+perturb's default chi QC (`chi.spectral_qc: true`, with
+`chi.mixing_use_qc_fallback: false`) gives a window a `K_T` and a `Gamma` only
+if at least one probe has `K_max/kB >= 0.5`. Under Method 1 `kB` is set by the
+shear epsilon and `K_max` by the FP07 band, so this is an upper limit on
+epsilon: no `K_T` above about 3e-8 W/kg at ~1 m/s. `K_rho` is not gated.
+Measured on two default products: ARCTERX-2025 Interior SN142, 39% of 896
+windows excluded, their median epsilon 45x that of the retained windows;
+SUNRISE 2022 SN194, 25% of 1340, 11x (one `.p` file each).
+
+Any `Gamma` or `K_T` statistic from a default product is therefore conditional
+on low epsilon: its mean omits the windows that carry most of the flux, its
+median shifts with the fraction of the deployment above the ceiling, and a
+bin's `K_T` and `K_rho` are averages over different windows. A paper using
+them must say so, or rebuild with `chi.mixing_use_qc_fallback: true` and report
+both. The products record the gate (`mixing_flag`, `K_T_n` / `K_rho_n` /
+`n_samples`, the `chi_spectral_qc_*` attributes); the mechanism, the full
+table and the implications are in
+[mixing_efficiency.md](mixing_efficiency.md#k_t-and-gamma-are-conditioned-on-low-epsilon).
+
 ### What chi is good for
 
 Relative structure -- vertical profiles, spatial patterns, time series,
@@ -308,9 +480,13 @@ about chi's systematic.
 > known contributions to its systematic uncertainty are the FP07 response
 > correction, the Kraichnan constant q (for chi computed from shear
 > epsilon, 0.76-1.45x over q = 3.4-9.9), temperature-gradient variance at
-> low wavenumber that the model spectrum does not describe, and a positive
-> bias near the noise floor; they have not been combined into a single
-> figure.
+> low wavenumber that the model spectrum does not describe, and, near the
+> noise floor, a mean over detected windows that reads high [for a product
+> of the clipped estimator: a positive bias near the noise floor]; they have
+> not been combined into a single figure.
+
+(The epsilon numbers in that paragraph are v0.4.0's. For a later version quote
+the table above: 0.003-0.095 in the reference's convention.)
 
 The chi sentence deliberately gives no single factor and does not attribute
 the systematic to the FP07 time constant alone: see
@@ -331,7 +507,12 @@ decision; the table is what it has to be consistent with.
   CASPER-West; [chi_mathematics.md](chi_mathematics.md#lowest-usable-bin-first_bin)),
   the noise model uses the FP07 coefficients the data were converted with
   (issue #245), and the fast FP07 channels of per-profile files are float64
-  (issue #279). The epsilon table above still reproduces at 27aeaa1.
+  (issue #279). The v0.4.0 epsilon table still reproduced at 27aeaa1. With
+  the changes of issue #284 after that commit, both differ further: the chi
+  noise subtraction is signed (`chi.noise_subtraction`), and epsilon has the
+  high-pass response correction, the e/e_10 model of Lueck et al. (2024,
+  eq. 19) with no method-switch margin and the inertial-subrange log-bias
+  correction, which is what the epsilon table above is of.
 - **Every product names its own code.** The global attribute
   `software_version` reads, for example,
   `microstructure-tpw 0.4.0 (git v0.4.0-66-g92938ae9b492)`: release 0.4.0,

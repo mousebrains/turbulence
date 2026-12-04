@@ -365,6 +365,15 @@ rsi-tpw pipeline VMP/*.p -o results/
 | `--salinity PSU\|measured` | Fixed salinity [PSU] fallback for viscosity (default: 35). **Ignored on conductivity-equipped instruments** — the pipeline resolves per-sample salinity from the measured JAC C/T, which takes precedence (see note below). `measured` maps to that automatic behavior (never treated as a number). |
 | `--temperature NAME\|degC` | Reference temperature for viscosity: a channel name, a fixed value [°C], or `auto` = first plausible of `T1`..`Tn`, `T`, `JAC_T` (default: auto; same semantics as `eps`). Recorded in the L4 products as `temperature_source`/`temperature_qc`. |
 | `--conductivity NAME` | Conductivity channel for the measured practical salinity (default: auto = `JAC_C` when present) |
+| `--sort-resolution {noise,sample}` | What the temperature sort of the background `N2`/`dTdz` orders (default: `noise`, a key averaged to the sensor's noise-limited vertical resolution, on the instrument's slow-rate samples). `sample` sorts the slow channels as interpolated onto the fast grid, as before 2026-12; that grid gives no standard errors. Also `stratification.sort_resolution` in the YAML config |
+| `--significance K` | `K_T`/`Gamma` need `\|dTdz\|` >= K x `dTdz_se`, `Gamma`/`K_rho` need `N2` >= K x `N2_se` (default: 3; `0` = no gate, as before 2026-12). Also `stratification.significance` |
+
+> **Reproducing a product from before 2026-12:** `--sort-resolution sample
+> --significance 0` gives `N2`, `dTdz`, `K_T`, `Gamma` and `K_rho` bit for bit
+> (checked on `tests/data/SN479_0006.p`, 49 chi windows). `sample` alone leaves
+> the gate on with no standard errors to test, so the three coefficients are
+> all NaN; a WARNING says so. See the
+> [stratification section](configuration.md#stratification--background-stratification-pipeline-only).
 
 > **Salinity precedence (`pipeline` only):** `run_pipeline` prefers measured
 > salinity (from the instrument's own JAC conductivity/temperature) over

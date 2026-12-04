@@ -334,14 +334,17 @@ class TestNoticeReachesTheRun:
             "profiles": {}, "epsilon": {}, "chi": {"enable": True},
             "ctd": {"enable": False}, "gps": {}, "parallel": {"jobs": 1}, "binning": {},
         }
+        # Not empty: a binned product that is asked for and not written is a
+        # stage error (#284 M17), and this test is about the notices.
+        binned = xr.Dataset({"x": (["bin"], [1.0])})
         with (
             patch.object(pl, "_setup_output_dirs", return_value=dirs),
             patch.object(pl, "_run_combo", return_value=[]),
             patch("odas_tpw.perturb.gps.create_gps", return_value=None),
-            patch("odas_tpw.perturb.binning.bin_by_depth", return_value=xr.Dataset()),
-            patch("odas_tpw.perturb.binning.bin_by_time", return_value=xr.Dataset()),
-            patch("odas_tpw.perturb.binning.bin_diss", return_value=xr.Dataset()),
-            patch("odas_tpw.perturb.binning.bin_chi", return_value=xr.Dataset()),
+            patch("odas_tpw.perturb.binning.bin_by_depth", return_value=binned),
+            patch("odas_tpw.perturb.binning.bin_by_time", return_value=binned),
+            patch("odas_tpw.perturb.binning.bin_diss", return_value=binned),
+            patch("odas_tpw.perturb.binning.bin_chi", return_value=binned),
             patch.object(pl, "process_file", side_effect=_fake_process_file),
             caplog.at_level(logging.WARNING, logger=pl.logger.name),
         ):

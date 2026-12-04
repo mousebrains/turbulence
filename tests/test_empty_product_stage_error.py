@@ -20,6 +20,15 @@ import xarray as xr
 from odas_tpw.perturb.pipeline import PipelineResult, _empty_product_stage_errors
 
 
+def _binned():
+    """A minimal non-empty binned product for a mocked bin_* call.
+
+    Not empty: a binning stage that writes no binned.nc is a stage error
+    (#284 M17), and these tests are about something else.
+    """
+    return xr.Dataset({"x": (["bin"], [1.0])})
+
+
 def _dirs(tmp_path: Path, *stages: str) -> dict[str, Path]:
     out = {}
     for s in stages:
@@ -197,13 +206,12 @@ class TestWiredIntoRunPipeline:
             patch.object(pl, "_setup_output_dirs", return_value=dirs),
             patch.object(pl, "_run_combo", return_value=[]),
             patch("odas_tpw.perturb.gps.create_gps", return_value=None),
-            # An empty Dataset, not None: the writer checks `ds.data_vars`
-            # and skips an empty one, which is what we want -- binning is not
-            # what this test is about.
-            patch("odas_tpw.perturb.binning.bin_by_depth", return_value=xr.Dataset()),
-            patch("odas_tpw.perturb.binning.bin_by_time", return_value=xr.Dataset()),
-            patch("odas_tpw.perturb.binning.bin_diss", return_value=xr.Dataset()),
-            patch("odas_tpw.perturb.binning.bin_chi", return_value=xr.Dataset()),
+            # Binning is not what this test is about: a one-variable product,
+            # because an EMPTY one is itself a stage error (#284 M17).
+            patch("odas_tpw.perturb.binning.bin_by_depth", return_value=_binned()),
+            patch("odas_tpw.perturb.binning.bin_by_time", return_value=_binned()),
+            patch("odas_tpw.perturb.binning.bin_diss", return_value=_binned()),
+            patch("odas_tpw.perturb.binning.bin_chi", return_value=_binned()),
             patch.object(pl, "process_file", side_effect=_fake_process_file),
         ):
             result = pl.run_pipeline(self._config(tmp_path), p_files=[p_file])
@@ -247,13 +255,12 @@ class TestWiredIntoRunPipeline:
             patch.object(pl, "_setup_output_dirs", return_value=dirs),
             patch.object(pl, "_run_combo", return_value=[]),
             patch("odas_tpw.perturb.gps.create_gps", return_value=None),
-            # An empty Dataset, not None: the writer checks `ds.data_vars`
-            # and skips an empty one, which is what we want -- binning is not
-            # what this test is about.
-            patch("odas_tpw.perturb.binning.bin_by_depth", return_value=xr.Dataset()),
-            patch("odas_tpw.perturb.binning.bin_by_time", return_value=xr.Dataset()),
-            patch("odas_tpw.perturb.binning.bin_diss", return_value=xr.Dataset()),
-            patch("odas_tpw.perturb.binning.bin_chi", return_value=xr.Dataset()),
+            # Binning is not what this test is about: a one-variable product,
+            # because an EMPTY one is itself a stage error (#284 M17).
+            patch("odas_tpw.perturb.binning.bin_by_depth", return_value=_binned()),
+            patch("odas_tpw.perturb.binning.bin_by_time", return_value=_binned()),
+            patch("odas_tpw.perturb.binning.bin_diss", return_value=_binned()),
+            patch("odas_tpw.perturb.binning.bin_chi", return_value=_binned()),
             patch.object(pl, "process_file", side_effect=_fake_process_file),
         ):
             result = pl.run_pipeline(self._config(tmp_path), p_files=[p_file])

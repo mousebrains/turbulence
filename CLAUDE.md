@@ -276,11 +276,18 @@ A **pre-pipeline** step. An MR clock jumps between `.p` files and runs at the
 wrong rate, so a single per-deployment offset is wrong by construction. When the
 MR is deployed alongside an instrument whose clock is trusted, a shared
 surface-wave signal in pressure recovers the offset and drift **per file** to a
-few tens of milliseconds. Its output feeds perturb's `hotel.time_offset`
-(sign convention in `perturb/config.py`). Runbook: `docs/clocksync/runbook.md`.
+few tens of milliseconds. Nothing in the package consumes `clock_offsets.csv`
+yet: perturb's `hotel.time_offset` is ONE scalar per run and cannot carry a
+per-file offset and rate (for a single file it is `-offset_s`).
+Runbook: `docs/clocksync/runbook.md`.
 
 Facts that are easy to get wrong:
 
+- **A target's time is `PFile.start_time + n/fs`** (the header stamp with its
+  timezone word, MINUS `recsize`): clocksync calls PFile, it does not read the
+  stamp itself (#284 M21; it did, and was `recsize` = 1.0000 s later than
+  perturb's time base). `offset_s` = seconds to ADD to PFile time; each CSV row
+  carries `time_base`. A CSV without that column is on the raw stamp.
 - **`max_lag` is the setting that wastes your afternoon.** Start at 900 s and
   narrow afterwards. On Bank Seaspider the MR clocks were **43 to 149 s** out; a
   60 s search solved 6 of 40 files, a 900 s search solved 40 of 40. A peak
@@ -299,8 +306,8 @@ Facts that are easy to get wrong:
   scatter of the windows. It is deliberately **not** inflated by reduced χ²:
   a clock that did something non-linear inside a file is reported and flagged
   (χ² > 10), not buried in a wider error bar.
-- **Header word 10 is integer milliseconds** (counting from 1, as TN-051 and
-  ODAS do: `HD(10)`; index 9 in `p_file._H`). ODAS MATLAB's `Milli` is
+- **Header word 10 is integer milliseconds** (TN-051's 1-based numbering, as
+  in `docs/rsi-tpw/odas_file_format.md`; index 9 in `p_file._H`). ODAS MATLAB's `Milli` is
   *fractional seconds* despite the name (`d.Milli = y(6) - d.Second`). Reading
   one as the other is a factor-of-1000 error in exactly the sub-second term this
   package measures.
@@ -403,11 +410,13 @@ Facts that are easy to get wrong:
   before `response_factor`). The noise is unattenuated electronics noise, so
   `S/e = B*H2 + N/e` is exact, and 1/e <= (1-beta)^-2 ~ 1.3 is nearly flat in
   band: fp07_pair's S/N weighting would under-correct the low-chi windows.
-  Each bin keeps its S/N, so under Method 1 the gates, band, K_max and
-  K_max_ratio are unchanged and chi rises by a weighted mean of 1/e over the
-  band; under Method 2 chi rises by the same factor and the fitted kB hardly
-  moves (synthetics: chi x1.29-1.32, kB ratio 1.000 on 0.5-s FFTs, 1.000-1.015
-  on 1-s ones), since 1/e is nearly flat in band.
+  Each bin keeps its S/N, so under Method 1 the detection gate is unchanged,
+  K_max is unchanged or one bin lower (the model sets the band's edge against
+  the divided noise, #284) and, where the band is the same, chi rises by a
+  weighted mean of 1/e over it; under Method 2 chi rises by about the same
+  factor and the fitted kB hardly moves (synthetics under the clipped
+  estimator: chi x1.29-1.32, kB ratio 1.000 on 0.5-s FFTs, 1.000-1.015 on 1-s
+  ones), since 1/e is nearly flat in band.
 - **A1: the partner is the norm.** T2005 is corrected to T1592, which reads
   like T1593 on the same port; every other pair checked is flat. Whether the
   norm has a slow path is untested (JAC_T cannot test it: its own response time
@@ -491,7 +500,21 @@ python -m pytest tests/test_p_file.py::test_header  # single test
   VMP-6000 at 0.67 m/s vs 8 ms·(U/1 m/s)^−½ on Slocum MicroRiders). They absorb
   q and the fitting method, are all faster than `lueck`, and are not the
   per-bead pair tau in the calibration sheet.
-- **K_max_ratio**: K_max/K_95 (epsilon) or K_max/kB (chi). At 0.5 the band up to K_max holds 77% of the model's variance (Nasmyth, Kraichnan; Batchelor 79%), not less than half: half is at ~0.30. Those are fractions of the unattenuated model; for chi the FP07 rolloff removes more of what is observed.
+- **K_max_ratio**: K_max/K_95 (epsilon) or K_max/kB (chi). At 0.5 the band holds 77% of the model variance (Nasmyth and Kraichnan alike); half at 0.30, so "most variance is extrapolated" is true only below ~0.30. perturb's default `chi.spectral_qc` keeps a probe only at K_max_ratio >= 0.5, which under Method 1 is an upper limit on EPSILON (~3e-8 W/kg at 1 m/s): K_T and Gamma exist only below it, K_rho is not gated (`mixing_flag`, `K_T_n`/`K_rho_n`; docs/mixing_efficiency.md).
+- **chi noise subtraction (`chi.noise_subtraction`, #284)**: `signed` (default) subtracts the noise model
+  with its sign over a band the MODEL sets (`chi.chi._signed_amplitude`: from bin `first_bin` to the last bin
+  where the model signal is >= 1/4 of the noise, the edge chosen from a matched-filter amplitude), so chi is
+  unbiased near the noise floor given kB and a result <= 0 is NaN. `clipped` is the estimator before the
+  change (bins of the window above 2x noise, negative differences zeroed): 1.2-2.2x high at chi 1e-10 on a
+  glider, 1.02-1.15x on a VMP. It reproduces an older product and is left out of the hash and the
+  `noise_subtraction` attr. The detection gate and the kB likelihood still use the bins above 2x noise, so
+  means over DETECTED windows stay censored (1.05-1.2 at 50% detected) and Method-2 kB still reads high
+  near the floor (and low where kB reaches K_AA: Method-2 chi 0.74-0.93 on a VMP at epsilon 1e-8, where
+  clipped was closer). Under Method 1 `fom` is now 1 by construction. **K_max is the model band's edge, so
+  the `K_max_ratio >= 0.5` gate on K_T/Gamma is now a cut on chi at a given epsilon**: under Method 1 it
+  drops low-chi windows at epsilon >~ 1e-8 (ARCTERX-2025 VMP: 93 -> 69% eligible at chi 1e-11..1e-10,
+  epsilon 1e-9..1e-8; total 69.4 -> 68.8%). The gate is unchanged. Binned/combo/L5/L6 products carry
+  `noise_subtraction` merged over inputs (`mixed` if they differ; no attr = clipped).
 - **Inclinometers**: on a VMP, `Incl_Y` is capped at 90° with **+90° = pointing
   straight down** (so a falling VMP reads Incl_Y ≈ +90). On an MR, `Incl_Y` is
   approximately pitch and `Incl_X` mostly roll.

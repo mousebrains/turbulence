@@ -23,6 +23,15 @@ from odas_tpw.perturb.config import _validate_instruments, load_config
 from odas_tpw.perturb.pipeline import _instrument_key_notices, _probe_exclusion_notices
 
 
+def _binned():
+    """A minimal non-empty binned product for a mocked bin_* call.
+
+    Not empty: a binning stage that writes no binned.nc is a stage error
+    (#284 M17), and these tests are about something else.
+    """
+    return xr.Dataset({"x": (["bin"], [1.0])})
+
+
 class TestNonStringKeyRefusedAtLoad:
     @pytest.mark.parametrize("key", [465, 194.5, datetime.date(2017, 10, 24), True])
     def test_validator_refuses(self, key):
@@ -119,9 +128,9 @@ def test_run_pipeline_reports_an_unmatched_key_once(tmp_path, caplog):
         patch.object(pl, "_setup_output_dirs", return_value=dirs),
         patch.object(pl, "_run_combo", return_value=[]),
         patch("odas_tpw.perturb.gps.create_gps", return_value=None),
-        patch("odas_tpw.perturb.binning.bin_by_depth", return_value=xr.Dataset()),
-        patch("odas_tpw.perturb.binning.bin_by_time", return_value=xr.Dataset()),
-        patch("odas_tpw.perturb.binning.bin_diss", return_value=xr.Dataset()),
+        patch("odas_tpw.perturb.binning.bin_by_depth", return_value=_binned()),
+        patch("odas_tpw.perturb.binning.bin_by_time", return_value=_binned()),
+        patch("odas_tpw.perturb.binning.bin_diss", return_value=_binned()),
         patch.object(pl, "process_file", side_effect=_fake_process_file),
         caplog.at_level(logging.WARNING, logger=pl.logger.name),
     ):

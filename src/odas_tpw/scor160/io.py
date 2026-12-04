@@ -54,6 +54,14 @@ class L1Data:
     roll: np.ndarray = field(default_factory=lambda: np.array([]))
     temp: np.ndarray = field(default_factory=lambda: np.array([]))
     fs_slow: float = 0.0
+    # The reference temperature and practical salinity as the instrument
+    # sampled them, on time_slow (empty when the source has no slow series).
+    # ``temp`` and ``salinity`` are these interpolated onto the fast grid, which
+    # suits a per-window mean (viscosity) but not the background stratification:
+    # an interpolated series carries no sample noise to measure and counts
+    # each slow sample several times (processing.mixing.sample_independence).
+    temp_slow: np.ndarray = field(default_factory=lambda: np.array([]))
+    salinity_slow: np.ndarray = field(default_factory=lambda: np.array([]))
 
     # Optional fast-rate FP07 temperature (for chi computation)
     temp_fast: np.ndarray = field(default_factory=lambda: np.zeros((0, 0)))
@@ -165,6 +173,11 @@ class L3Params:
     bbl_diss_length: int | None = None  # shorter window near the seabed [samples]
     bbl_overlap: int = 0  # overlap between those [samples]
     bbl_extent: int | None = None  # how far above the seabed they apply [samples]
+    # Divide the shear spectra by the power response of the L2 high-pass at
+    # ``HP_cut`` (Lueck et al. 2024, Sec. 3.3.3).  ``HP_cut`` must therefore be
+    # the cutoff L2 really applied.  False reproduces products from before the
+    # correction existed (and ODAS, which does not apply it).
+    hp_correction: bool = True
 
 
 @dataclass
@@ -621,7 +634,12 @@ def _read_l3_params(ds: netCDF4.Dataset) -> L3Params:
         fft_length=fft_length,
         diss_length=diss_length,
         overlap=overlap,
-        HP_cut=float(attrs.get("HP_cut", 0.25)),
+        # The L3 spectra are corrected for the high-pass at this cutoff, so
+        # it must be the dataset's own: the group's, else the file's global
+        # attribute (0.15 for the MSS record; 0 for the Epsilometer one, whose
+        # reference spectra carry no correction), else the 0.25 Hz the L2
+        # reader also assumes.
+        HP_cut=float(attrs.get("HP_cut", _resolve_attr(ds, "HP_cut", 0.25))),
         fs_fast=fs_fast,
         goodman=bool(attrs.get("goodman", True)),
     )

@@ -314,6 +314,15 @@ def compute_chi_window(
         ``T_mean`` (at the S=35/P=0 reference) via
         :func:`odas_tpw.scor160.ocean.kappa_T`; pass an explicit value when
         the caller has the window salinity/pressure.
+
+    Notes
+    -----
+    The viewers that call this recompute chi from the ``.p`` file; they do not
+    read a product. The amplitude is always the package default
+    (:data:`odas_tpw.chi.chi.NOISE_SUBTRACTION`, signed), whatever
+    ``chi.noise_subtraction`` a product on disk was made with, so a viewer's
+    chi, K_max and fom differ from a ``clipped`` product's near the noise
+    floor. The viewers' chi panels name the mode in their titles.
     """
     from odas_tpw.chi.chi import _chi_from_epsilon, _iterative_fit
     from odas_tpw.chi.fp07 import default_tau_model

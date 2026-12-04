@@ -494,6 +494,32 @@ def input_versions(input_attrs: Iterable[Mapping[str, Any]]) -> str:
     return "\n".join(sorted(seen))
 
 
+MIXED = "mixed"
+"""Value of a merged global attribute whose inputs do not agree."""
+
+
+def merged_input_attr(input_attrs: Iterable[Mapping[str, Any]], name: str) -> str | None:
+    """One global attribute of an aggregate, from its inputs' global attributes.
+
+    The inputs' common value when every input carries *name* with the same
+    value; ``"mixed"`` when they disagree, or when some carry it and others do
+    not; ``None`` (write nothing) when no input carries it. An input's own
+    ``"mixed"`` stays mixed.
+
+    For an attribute that is written only when it departs from what the code
+    did before the attribute existed (``noise_subtraction``, absent = clipped),
+    so absence is a value: an aggregate of products that all lack it lacks it
+    too, and reads the same way.
+    """
+    values = [attrs.get(name) for attrs in input_attrs]
+    present = {str(v) for v in values if v is not None}
+    if not present:
+        return None
+    if len(present) > 1 or any(v is None for v in values):
+        return MIXED
+    return present.pop()
+
+
 class _VersionAction(argparse.Action):
     """``--version`` that is computed only when asked for and printed verbatim.
 

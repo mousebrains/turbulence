@@ -80,17 +80,21 @@ Phi_nasmyth(k) = epsilon^(3/4) * nu^(-1/4) * G2(k / k_s)
 - At high wavenumbers (viscous subrange, `20.6 x >> 1`, i.e. from `x ~ 0.05` up): a power-law rolloff, `x^(1/3) / x^3.715 = x^-3.38` (not an exponential)
 - The spectrum contains 95% of total variance below `x = X_95 = 0.1205`, i.e., at wavenumber `K_95 = 0.1205 * k_s`
 
-### LUECK_A constant (ODAS; [Lueck et al. 2024](https://doi.org/10.3389/fmars.2024.1334327), eq. 19)
+### The e/e_10 model ([Lueck et al. 2024](https://doi.org/10.3389/fmars.2024.1334327), eq. 19)
 
-The relationship between dissipation integrated to 10 cpm (`e_10`) and total dissipation is:
+The relationship between dissipation integrated to 10 cpm (`e_10`) and total dissipation is, for the Nasmyth spectrum:
 
 ```
-e_total = e_10 * sqrt(1 + LUECK_A * e_10)
+e_total = e_10 * (sqrt(1 + a * e_10) + exp(-b * e_10) - 1)
+a = 1.25e-9 * nu^-3
+b = 5.5e-8 * nu^-5/2          (nu in m^2/s)
 ```
 
-where `LUECK_A = 1.0774e9` is the constant of ODAS v4.5.1 (`get_diss_odas.m`: "From Lueck's model for e/e_10"). It is not in Lueck (2022). The published form is [Lueck et al. (2024)](https://doi.org/10.3389/fmars.2024.1334327), eq. 19: `e/e_10 = sqrt(1 + a e_10) + exp(-b e_10) - 1` with `a = 1.25e-9 nu^-3`. The code's fixed value is that `a` at `nu = 1.05e-6 m^2/s`, with no viscosity dependence and without the exponential term ([issue #284](https://github.com/mousebrains/turbulence/issues/284), M2, gives the size of the difference).
+(The typeset eq. 19 prints both constants as "a"; the paper's Fig. 6 labels them.) Against the exact integral of the spectrum above, `e_1/epsilon` runs from 0.92 to 1.06 for `nu` from 0.85e-6 to 1.83e-6 m^2/s and epsilon from 1e-9 to 1e-4 W/kg (101 x 50 grid, numerical quadrature: lowest 0.921 at 5.6e-7 W/kg and `nu` = 1.83e-6, highest 1.058 at 1e-4 W/kg and `nu` = 0.85e-6). At the method switch, 1.5e-5 W/kg, it is 1.01 to 1.04 across those viscosities, so a noise-free spectrum switches at 0.96 to 0.99 of the nominal threshold.
 
-([`nasmyth.py`](../src/odas_tpw/scor160/nasmyth.py), [`l4.py: _estimate_epsilon`](../src/odas_tpw/scor160/l4.py))
+ODAS (`get_diss_odas.m`) uses `e_10 * sqrt(1 + 1.0774e9 * e_10)` at every viscosity. That constant is `a` at `nu = 1.05e-6` m^2/s, so the ODAS estimate over the true value goes roughly as `(nu/1e-6)^1.5`: 0.8 at 28 °C, 1.6 at 10 °C, 2.4 at 0 °C. This package used it until 2026-12 (`e10_model: odas` reproduces it; it is `LUECK_A` in the code).
+
+([`nasmyth.py: e10_to_e1`](../src/odas_tpw/scor160/nasmyth.py), [`l4.py: _estimate_epsilon`](../src/odas_tpw/scor160/l4.py))
 
 
 ## 3. Spectral Estimation
@@ -289,10 +293,67 @@ k = f / W
 
 where `W` is the profiling speed [m/s]. The factor `W` accounts for the Jacobian of the `f → k` transformation.
 
+### High-pass filter correction
+
+L2 high-passes the shear with a first-order Butterworth filter run forwards and backwards, at `HP_cut = 0.5 * fs / fft_length`: half the lowest frequency the spectrum resolves, as [Lueck et al. (2024)](https://doi.org/10.3389/fmars.2024.1334327) recommend (their eq. 13). Run twice, the filter's power response is
+
+```
+|H_HP(f)|^2 = [1 + (HP_cut / f)^2]^-2
+```
+
+which is 0.64 at the first non-zero bin, 0.886 at the second and 0.947 at the third, for every `fft_length`. The spectra are divided by it. The paper states this correction in its Sec. 3.3.3, with the response in a displayed equation that carries no number (their eq. 15 is the Goodman coherent-noise formula, not this):
+
+```
+Phi_corrected(f) = Phi_observed(f) / |H_HP(f)|^2        f > 0
+```
+
+The response is evaluated from the coefficients L2 filtered with ([`l2.py: hp_power_response`](../src/odas_tpw/scor160/l2.py)), so the two cannot drift apart. The zero-frequency bin is left alone. The factor is 1.5625 at the first non-zero bin when `HP_cut` is the recommended half of that bin's frequency, which is what `rsi-tpw eps` and perturb always use. An `HP_cut` passed through the API, or read from a benchmark file, can be larger: at `HP_cut` equal to the first bin's frequency the factor there is 4, on a bin the per-segment detrend has already depleted (next subsection). The numbers are not capped; L3 logs one WARNING per call when the first bin's factor exceeds 2, with the factor ([`l3.py: HP_CORRECTION_WARN`](../src/odas_tpw/scor160/l3.py)). The same factor goes onto the raw and the Goodman-cleaned spectra: shear and vibration pass through one filter, so every term of the cleaned spectrum carries `|H_HP|^2` once and the coherent-noise removal is unchanged ([`l3.py: hp_spectral_correction`](../src/odas_tpw/scor160/l3.py)).
+
+ODAS does not apply this correction; the ATOMIX reference spectra do (their low bins over ours were 0.640, 0.886, 0.947, 0.970, 0.981 before it, see [atomix_benchmark.md](atomix_benchmark.md)). Products made before 2026-12 lack it; `hp_correction: false` reproduces them, and the `hp_correction` attribute of a dissipation file says which it is.
+
+### What the correction does not restore
+
+Each FFT segment is detrended before it is windowed, which removes part of the variance of the lowest bin, and at low epsilon the variance sits in a handful of bins. Neither is corrected. Measured on synthetic shear with an exact Nasmyth spectrum run through the L2 → L4 chain (two white accelerometers, 10 °C; median estimate over truth, n = 1194 probe-windows per cell at the 1 s FFT, 2394 at the 0.5 s FFT, three seeds; the median absolute deviation of a single estimate is 0.06 to 0.24):
+
+| FFT / window | speed | | 1e-10 | 1e-9 | 1e-8 | 1e-7 | 1e-6 W/kg |
+|---|---|---|---|---|---|---|---|
+| 1 s / 4 s (perturb default) | 0.3 m/s | before | 0.36 | 0.58 | 0.76 | 0.87 | 0.93 |
+| | | after | 0.48 | 0.76 | 0.87 | 0.93 | 0.97 |
+| | 0.7 m/s | before | 0.72 | 0.86 | 0.93 | 0.96 | 0.98 |
+| | | after | 0.84 | 0.93 | 0.97 | 0.98 | 0.99 |
+| | 1.0 m/s | before | 0.82 | 0.91 | 0.96 | 0.98 | 0.98 |
+| | | after | 0.92 | 0.97 | 0.98 | 0.99 | 0.99 |
+| 0.5 s / 2 s | 0.3 m/s | before | 0.08 | 0.22 | 0.55 | 0.78 | 0.89 |
+| | | after | 0.12 | 0.32 | 0.71 | 0.87 | 0.95 |
+| | 0.7 m/s | before | 0.43 | 0.66 | 0.82 | 0.91 | 0.95 |
+| | | after | 0.57 | 0.81 | 0.91 | 0.95 | 0.97 |
+| | 1.0 m/s | before | 0.63 | 0.78 | 0.89 | 0.94 | 0.96 |
+| | | after | 0.77 | 0.89 | 0.95 | 0.97 | 0.98 |
+
+"Before" is the estimator without the high-pass correction; "after" is the default. The bias that remains is set by how many FFT bins lie below `K_95`, which is `0.12 (epsilon/nu^3)^(1/4) * W * fft_length / fs`: about 0.97 with 20 bins, 0.93 with 12, 0.84 with 7, and 0.5 or less under 3. After the correction the first five bins of the synthetic spectra sit at 0.84, 0.95, 0.99, 0.97, 0.98 of the truth at 1 s and 0.7 m/s (0.54, 0.84, 0.94, 0.94, 0.96 before): what is left is in the first bin.
+
+Read the table as the estimator's bias under its own model, not as a product bias. **The 1e-10 column rests on 5 to 7 bins (1 to 3 at 0.3 m/s) of a noise-free synthetic** whose `k^(1/3)` range reaches wavelengths that no flow at that dissipation rate has, and a real spectrum at that level is mostly instrument noise. The 1e-9 and 1e-8 columns are fair in sign. A longer FFT segment is the remedy the method offers ([perturb/dissipation_length.md](perturb/dissipation_length.md)); this package does not model the loss.
+
 
 ## 7. Epsilon Estimation: Variance Method
 
-The variance method integrates the shear spectrum directly. It is used when dissipation is moderate — specifically, when the preliminary estimate `e_1 < e_isr_threshold * isr_margin = 1.5e-5 * 1.6 = 2.4e-5 W/kg` — where the spectrum is well-resolved. ODAS switches at `e_isr_threshold` with no margin; the margin `DEFAULT_ISR_MARGIN = 1.6` ([`l4.py`](../src/odas_tpw/scor160/l4.py)) is an empirical adjustment that maximizes method agreement with the ATOMIX benchmark references (this pipeline's preliminary `e_1` runs high enough near the threshold that a margin of 1.0 overshoots the benchmark ISR fraction). Both estimates are always computed; the margin only affects which one is reported.
+The variance method integrates the shear spectrum directly. It is used when dissipation is moderate — specifically, when the preliminary estimate `e_1 < e_isr_threshold * isr_margin = 1.5e-5 W/kg` — where the spectrum is well-resolved. `isr_margin` is 1.0, no margin, as in Lueck et al. (2024) and ODAS ([`l4.py`](../src/odas_tpw/scor160/l4.py)). Until 2026-12 it was 1.6, a value fitted to the ATOMIX benchmark while `e_1` came from the viscosity-independent ODAS constant (Section 2), which reads 1.2 to 1.9 times high at the benchmark's viscosities; the margin absorbed that. With eq. 19 the method agrees with the reference in every spectrum of the five ODAS-processed benchmark records at a margin of 1.0 ([atomix_benchmark.md](atomix_benchmark.md)). Both estimates are always computed; the margin only affects which one is reported.
+
+### Measured behavior at the switch
+
+Synthetic shear with an exact Nasmyth spectrum through the L2 → L4 chain (0.7 m/s, 10 °C, 1 s FFT, 4 s windows without overlap, two white accelerometers; n = 600 probe-windows per cell, two independent sets of seeds; estimate over truth):
+
+| epsilon [W/kg] | 5e-6 | 1e-5 | 1.5e-5 | 1.9e-5 | 2.4e-5 | 3e-5 | 5e-5 | 1e-4 |
+|---|---|---|---|---|---|---|---|---|
+| before 2026-12, geometric mean | 0.97–0.98 | 0.98 | 0.98 | 0.97–0.98 | 0.94–0.95 | 0.89–0.90 | 0.81–0.82 | 0.78–0.79 |
+| default, geometric mean | 0.98 | 0.99 | 1.02 | 1.03–1.04 | 1.03 | 1.00 | 0.96 | 0.94 |
+| default, median | 0.98 | 0.98 | 0.99 | 0.99–1.00 | 1.00 | 0.98–0.99 | 0.96–0.97 | 0.94–0.95 |
+| default, share reported by the ISR fit | 0.00 | 0.02 | 0.15–0.16 | 0.32–0.36 | 0.57 | 0.75–0.76 | 0.97 | 1.00 |
+| sd of ln, before / default | 0.08 / 0.08 | 0.07–0.08 / 0.10–0.11 | 0.09–0.10 / 0.15–0.16 | 0.11–0.12 / 0.16–0.17 | 0.14–0.16 / 0.18–0.19 | 0.18–0.20 / 0.21–0.22 | 0.25–0.26 / 0.26 | 0.26 / 0.26 |
+
+The step that was there, 0.97 below the switch to about 0.80 above it, is gone. In its place the geometric mean rises to 1.02–1.04 between 1.5e-5 and 2.4e-5 W/kg while the median stays at 0.99–1.00, and the scatter of a single estimate through the switch is larger than before (sd of ln 0.16–0.17 against 0.11–0.12 at 1.9e-5 W/kg). The other layouts run once (2 s FFT at 0.7 m/s, n = 300; no accelerometers, n = 600; 4 s FFT at 0.3 m/s, n = 150) give geometric means of 0.98–1.04 and medians of 0.98–1.01 over the same range. An independent run of the first layout (other seeds, n = 600 per cell) gave geometric means of 1.01–1.04, medians of 0.98–1.00 and an sd of ln of 0.16 against 0.11.
+
+Attributed, and not tested: selection by a hard switch on a noisy `e_1`. Just above the threshold a window is reported by the ISR fit only when its own `e_1` came out high, and the ISR fit, on the lowest bins of the same spectrum, is the noisier estimator (the scatter rows above), so the windows that switch are disproportionately those that read high. A blend of the two estimates across the threshold would test that; none is implemented. The 4 to 6% deficit that remains at 5e-5 to 1e-4 W/kg in this layout is the few-bins residual of the ISR fit described in Section 8.
 
 ### Step 1: Initial estimate from low wavenumbers
 
@@ -302,13 +363,13 @@ Integrate the shear spectrum from the lowest resolved wavenumber to 10 cpm:
 e_10 = 7.5 * nu * integral_{K_min}^{10} Phi_shear(k) dk
 ```
 
-This initial estimate uses only the well-resolved, low-wavenumber portion of the spectrum. The total dissipation is then estimated using the LUECK_A correction:
+This initial estimate uses only the well-resolved, low-wavenumber portion of the spectrum. The total dissipation is then estimated with the e/e_10 model of Section 2 (Lueck et al. 2024, eq. 19), at this window's viscosity:
 
 ```
-e_1 = e_10 * sqrt(1 + LUECK_A * e_10)
+e_1 = e_10 * (sqrt(1 + a * e_10) + exp(-b * e_10) - 1)       a = 1.25e-9 nu^-3,  b = 5.5e-8 nu^-5/2
 ```
 
-where `LUECK_A = 1.0774e9` accounts for the variance beyond 10 cpm.
+which accounts for the variance beyond 10 cpm.
 
 ### Step 2: Inertial subrange refinement (optional)
 
@@ -398,7 +459,7 @@ If this correction exceeds 10% (`e_corrected / e_4 > 1.1`), apply the variance c
 
 ## 8. Epsilon Estimation: Inertial Subrange Method
 
-The inertial subrange (ISR) method fits the observed spectrum to the Nasmyth shape in the inertial subrange. It is used when dissipation is high — when the preliminary estimate `e_1 >= e_isr_threshold * isr_margin = 1.5e-5 * 1.6 = 2.4e-5 W/kg` (see Section 7) — where the spectral rolloff may not be resolved.
+The inertial subrange (ISR) method fits the observed spectrum to the Nasmyth shape in the inertial subrange. It is used when dissipation is high — when the preliminary estimate `e_1 >= e_isr_threshold * isr_margin = 1.5e-5 W/kg` (see Section 7) — where the spectral rolloff may not be resolved.
 
 ### Fitting range
 
@@ -409,7 +470,7 @@ k_isr = min(X_ISR * (epsilon / nu^3)^(1/4), K_limit)       X_ISR = 0.01
 fit_range = {k : k <= k_isr}
 ```
 
-The constant `X_ISR = 0.01` (a fraction of the Kolmogorov wavenumber `k_s = (epsilon/nu^3)^(1/4)`) ensures the fit stays well below the viscous rolloff (`x << 1`). ODAS used 0.01 for years; v4.5.1 experimentally doubles it to 0.02 ("test pushing this upward", `get_diss_odas.m`). The ATOMIX benchmark reference values match 0.01 distinctly better (per-probe mean log10 errors grow when rerun with 0.02), so the code keeps `X_ISR = 0.01` ([`l4.py`](../src/odas_tpw/scor160/l4.py)).
+The constant `X_ISR = 0.01` (a fraction of the Kolmogorov wavenumber `k_s = (epsilon/nu^3)^(1/4)`) ensures the fit stays well below the viscous rolloff (`x << 1`). ODAS used 0.01 for years; v4.5.1 experimentally doubles it to 0.02 ("test pushing this upward", `get_diss_odas.m`). The ATOMIX benchmark reference values match 0.01 distinctly better: with the eq. 19 model the Haro Strait log10 RMSD is 0.042, 0.014, 0.034 and 0.048 at `X_ISR` = 0.0075, 0.01, 0.015 and 0.02. So the code keeps `X_ISR = 0.01` ([`l4.py`](../src/odas_tpw/scor160/l4.py)). That says which value the reference was made with; it is a constant chosen on the benchmark, not an independent finding that 0.01 is the better estimator.
 
 ### Three-pass iterative fitting
 
@@ -419,9 +480,11 @@ Starting from the initial epsilon estimate:
 For pass = 1, 2, 3:
   Phi_nasmyth = nasmyth(epsilon, nu, K[fit_range])
   ratio = Phi_observed / Phi_nasmyth       (excluding DC)
-  fit_error = mean(log_10(ratio))
+  fit_error = mean(log_10(ratio)) - bias
   epsilon = epsilon * 10^(3/2 * fit_error)
 ```
+
+`bias` is the log-bias correction described below; it is zero in ODAS.
 
 The correction factor `10^(3/2 * fit_error)` arises because in the inertial subrange the spectrum is proportional to `epsilon^(2/3)`: although the dimensional Nasmyth form is `epsilon^(3/4) * nu^(-1/4) * G2(k/k_s)`, the Kolmogorov wavenumber `k_s` itself depends on epsilon, and for `k << k_s` the expression reduces to `Phi = 8.05 * epsilon^(2/3) * k^(1/3)` (independent of `nu`). Inverting `Phi ∝ epsilon^(2/3)` gives `epsilon ∝ Phi^(3/2)`, so a mean log-spectral offset of `fit_error` corresponds to a factor `10^(3/2 * fit_error)` in epsilon.
 
@@ -435,6 +498,38 @@ flyers = {i : |fit_error_vec[i]| > 0.5}
 ```
 
 The number of points removed is at most 20% of the fit range (`max(1, ceil(0.2 * N))` of its `N` points; when more are flagged, those with the largest signed `log10(observed/Nasmyth)` go first), not 20% of the flagged points. Two additional fitting passes are performed on the cleaned spectrum.
+
+### Log bias of the fit
+
+The fit sets the mean of the LOG of observed over model to zero (Lueck et al. 2024, eq. 20). A spectral estimate with `d` degrees of freedom is the true value times `chi2_d / d`, whose mean is 1 but whose mean log is negative:
+
+```
+E[ln(chi2_d / d)] = psi(d/2) - ln(d/2)          (about -1/d; psi is the digamma function)
+```
+
+so the fitted level sits below the true one and epsilon, which goes as the level to the 3/2, is low by `exp(1.5 * (psi(d/2) - ln(d/2)))`: 0.76 at `d` = 5.7, 0.85 at 9.5, 0.89 at 13.3, 0.92 at 19. ODAS has the same fit, so the ATOMIX reference values carry the bias and the benchmark cannot show it.
+
+By default the expectation is subtracted inside the fit (`bias` above), with `d = 1.9 * (num_ffts - n_v)`: the `num_ffts` half-overlapped segments of THAT window, less one per vibration signal removed by Goodman cleaning (never less than one segment). For a regular window this is the `dof_spec` attribute of the product. A near-bed window laid out with `bbl_diss_length` is shorter and uses its own count (3 segments where the regular window has 7 in the SUNRISE bottom-up layout), so its `d` is smaller than the attribute, which describes the regular window only. The flyer rule then keeps only bins within 0.5 decade of the fitted model, which truncates the same distribution, so in the two refit passes a bin inside that band has the expectation of the truncated distribution subtracted instead. Both numbers come from the chi-squared distribution alone ([`l4.py: isr_log_bias`](../src/odas_tpw/scor160/l4.py)); nothing is fitted to data. `isr_log_bias_correction: false` gives the ODAS fit, and the attribute of the same name on a dissipation file says which it is.
+
+A flyer that the 20% cap leaves in the fit keeps the untruncated expectation. For `d` of 5.7 or more, noise puts fewer than 2% of bins outside the band, so a spectrum with more than 20% there does not fit the model, and the correction is held to what noise explains. (Giving such a bin the expectation of the tail it sits in is the right statistics at `d` below 4, but on three real VMP files it multiplied the poorly fitting windows by up to 2.3; as implemented the largest factor there is 1.5.)
+
+Measured, ISR estimate over truth, on an exact Nasmyth spectrum times chi-squared noise (geometric mean, n = 1000 per case, 16 to 63 bins in the fit, epsilon 1e-5 to 1e-3 W/kg):
+
+| | `d` = 5.7 | 9.5 | 13.3 | 19 |
+|---|---|---|---|---|
+| uncorrected | 0.81–0.83 | 0.86–0.88 | 0.89–0.90 | 0.92–0.93 |
+| digamma term only, flyer rule not accounted for | 1.15–1.17 | 1.04–1.05 | 1.02 | 1.00 |
+| corrected | 0.97–0.99 | 0.97–1.00 | 0.99–1.00 | 0.99–1.00 |
+
+The medians of the corrected fit are 0.98 to 1.00 and its arithmetic means 1.00 to 1.01. The uncorrected fit sits above the bare theory (0.76, 0.85, 0.89, 0.92) because the flyer rule drops the long low tail; correcting with the digamma term alone therefore over-corrects, by 15% at `d` = 5.7.
+
+What remains:
+
+- **Few bins in the fit.** With 4 to 10 bins (a 0.5 s FFT, or a slow platform) the geometric mean of the corrected fit is 0.87 to 0.99 for `d` of 5.7 to 13.3 (0.72 to 0.89 uncorrected), while its arithmetic mean is 0.99 to 1.03. The fit range is chosen from the same noisy spectrum and the flyer band sits on a noisy level; the uncorrected fit has both effects too.
+- **Through the whole chain** (synthetic shear, L2 → L4, 0.7 m/s, 1 s or 2 s FFT, epsilon 3e-5 to 1e-3 W/kg, `d` = 5.7 to 32, n = 474 to 1590 per case) the corrected fit reads 0.94 to 0.99 (median) against 0.73 to 0.88 before, and the ISR estimate over the variance estimate of the same spectra, the step at the method switch, is 0.95 to 0.99 against 0.75 to 0.89. About 2% of what is left is the detrend loss in the first bin (Section 6), which the fit averages in. With a 0.5 s FFT, or at 0.3 m/s, the fit has few bins and reads 0.83 to 0.95 against 0.57 to 0.78 before (step 0.86 to 0.94 against 0.60 to 0.79).
+- **`d` below about 4** (a 3-segment near-bed window with two accelerometers has `d` = 1.9): at 3.8 the corrected fit reads 0.93 to 0.99 against 0.70 to 0.74; at 1.9 the 20% flyer cap binds and it reads about 0.58 against 0.27. Neither is a measurement to lean on. With the noise taken from time series through the spectral estimator and Goodman cleaning instead (0.7 m/s, 1 s FFT, 2 s windows, two white accelerometers, 1e-3 W/kg, n = 1200 probe-windows, three seeds), the 3-segment, two-accelerometer window reads 0.61 to 0.63 (geometric mean; medians 0.64 to 0.66) against 0.30 uncorrected: the correction is conservative there by design (previous paragraph) and still leaves the ISR estimate of such a window 35 to 40% low. An independent emulation gave 0.61 to 0.67. Without accelerometers the same 3-segment window (`d` = 5.7) reads 0.95 to 0.96 against 0.79 to 0.80.
+- **The assumed `d` against the estimator's.** In the same time-series runs the effective degrees of freedom of the ISR bins, from `E[ln X] - ln E[X]`, are 9.7 to 10.0 where `1.9 * (7 - 2)` = 9.5 is assumed, 13.4 to 13.7 against 13.3 (7 segments, no accelerometers), 5.8 to 5.9 against 5.7 (3, none) and 1.98 to 2.00 against 1.9 (3, two): within about 5%, the assumed value on the low side, which over-corrects by under 1% for `d` of 5.7 or more (about 5% at 1.9, where the residual above is several times larger).
+- **Quality metrics.** The model now passes through the mean of the spectrum instead of its log-mean. On three VMP-250 files (127 ISR probe-windows, `d` = 9.5) the median `fom` of the ISR windows went from 1.14 to 1.05, `mad` from 0.207 to 0.210, `FM` from 0.816 to 0.828, and the share with `FM > 1.15` from 15% to 19% (n = 127, so 5 windows). Variance-method windows are untouched by this correction.
 
 ### Output
 
@@ -530,6 +625,10 @@ The expected log-spectral uncertainty for `N_f` FFT segments with 50% overlap an
 sigma^2_ln = (5/4) * (N_f - N_v)^(-7/9)
 ```
 
+`N_f` is the count for **the window being judged**, not one number per file. With `bbl_diss_length` set, the near-bed windows are shorter and average fewer segments (3 instead of 7 with a 0.5 s FFT, 2 s regular and 1 s near-bed windows), so with two vibration signals their `sigma_ln` is `((7-2)/(3-2))^(7/18) = 1.870` times the regular windows' and their FM that much smaller than the long window's count would give. The epsilon product records each window's own length and degrees of freedom as `diss_length_window` and `dof_spec_window = 1.9 (N_f - N_v)`; the `diss_length` and `dof_spec` attributes are the regular window's values. `epsilonLnSigma` likewise takes `L` from the window's own length. The chi product carries `diss_length_window` too, and `chiLnSigma` and the chi probe-pair tests take `L` from it (their near-bed `sigma_ln` was about 1.3x too small in that layout as well; chi itself, and every regular window, unchanged). (Until 2026-12, issue #284, every window was given the regular window's count: FM of a near-bed window was 1.870x too large in that layout and its `epsilonLnSigma` about 1.3x too small; epsilon itself was not affected.)
+
+When `N_f - N_v <= 0` there is nothing to judge: Goodman fits `N_v` transfer functions per frequency bin from `N_f` segments, so with no more segments than vibration signals the fit is exact and the cleaned spectrum is identically zero (3 segments with 3 accelerometers). Such a window is set to NaN with a warning (`dof_spec_window` 0); it used to return the 1e-15 W/kg floor. With `N_f - N_v = 1` (3 segments, 2 accelerometers) an estimate exists and is unbiased in the mean, but each spectral bin has about two degrees of freedom.
+
 The 97.5th-percentile threshold for the MAD of `N_s` samples from a half-normal distribution with standard deviation `sigma_ln`:
 
 ```
@@ -555,7 +654,7 @@ The spectral resolution ratio indicates what fraction of the theoretical spectru
 K_max_ratio = K_max / K_95
 ```
 
-where `K_95 = X_95 * (epsilon / nu^3)^(1/4)` is the wavenumber containing 95% of the Nasmyth variance. At a ratio of 1 the band holds 95% of the Nasmyth variance by definition. At 0.5 it still holds 77%, and half the variance is resolved at a ratio of about 0.30 (integrating this package's `nasmyth` from zero; the Lueck resolved-variance fit of Section 9 gives 77% and 0.30 as well). A ratio below 0.5 therefore means that more than 23% of the variance, not most of it, comes from the variance correction.
+where `K_95 = X_95 * (epsilon / nu^3)^(1/4)` is the wavenumber containing 95% of the Nasmyth variance. Values near 1.0 mean nearly all the variance is resolved (95% at 1.0). At 0.5 the band still holds 77% of the Nasmyth variance; half is resolved at a ratio of 0.30, so "most of the variance is extrapolated via the variance correction" holds only below about 0.30.
 
 ([`l4.py: _estimate_epsilon`](../src/odas_tpw/scor160/l4.py))
 
@@ -619,8 +718,9 @@ The polynomial is ODAS's fit for 0 <= T <= 20 degrees C. Against this package's 
 
 | Constant | Value | Description | Source |
 |----------|-------|-------------|--------|
-| `LUECK_A` | `1.0774e9` | e/e_10 model constant | ODAS v4.5.1 `get_diss_odas.m`; [Lueck et al. 2024](https://doi.org/10.3389/fmars.2024.1334327) eq. 19 has `1.25e-9 nu^-3` |
-| `X_95` | `0.1205` | Non-dimensional wavenumber for 95% variance | ODAS v4.5.1 `get_diss_odas.m`; [Lueck et al. 2024](https://doi.org/10.3389/fmars.2024.1334327) give 0.12 |
+| `E10_A`, `E10_B` | `1.25e-9`, `5.5e-8` | e/e_10 model: `a = E10_A nu^-3`, `b = E10_B nu^-5/2` | [Lueck et al. 2024](https://doi.org/10.3389/fmars.2024.1334327), eq. 19 |
+| `LUECK_A` | `1.0774e9` | ODAS's viscosity-independent `a` (`e10_model: odas`) | ODAS `get_diss_odas.m`; eq. 19's `a` at `nu` = 1.05e-6 m^2/s |
+| `X_95` | `0.1205` | Non-dimensional wavenumber for 95% variance | ODAS `get_diss_odas.m`; 0.12 in [Lueck et al. 2024](https://doi.org/10.3389/fmars.2024.1334327), Sec. 3.4.1 |
 | Isotropy factor | `7.5` | `15/2 * nu` relates shear variance to epsilon | [Oakey 1982](https://doi.org/10.1175/1520-0485(1982)012%3C0256:DOTROD%3E2.0.CO;2) |
 
 ### Default processing parameters
@@ -637,7 +737,10 @@ The polynomial is ODAS's fit for 0 <= T <= 20 degrees C. Against this package's 
 | `despike_smooth` | 0.5 | Despike envelope smoothing frequency [Hz] |
 | `despike_half_width` | 0.04 | Despike removal half-width [s]: `N = round(0.04 fs)`; `N//2` samples are replaced before each spike and `2(N//2)` after |
 | `e_isr_threshold` | `1.5e-5` | Epsilon threshold for ISR method [W/kg] |
-| `isr_margin` | 1.6 | Empirical margin on the method-switch threshold (Section 7) |
+| `isr_margin` | 1.0 | Margin on the method-switch threshold; 1.0 is none (Section 7) |
+| `e10_model` | `lueck2024` | Model for the first estimate `e_1` (Section 2); `odas` is the constant form |
+| `hp_correction` | true | Divide the shear spectra by the high-pass response (Section 6) |
+| `isr_log_bias_correction` | true | Remove the log bias of the inertial-subrange fit (Section 8) |
 | `X_ISR` | 0.01 | ISR fit upper limit as fraction of `k_s` (Section 8) |
 
 These are the `rsi-tpw` defaults ([`rsi/dissipation.py`](../src/odas_tpw/rsi/dissipation.py), [`rsi/config.py`](../src/odas_tpw/rsi/config.py)). The `perturb` campaign pipeline uses different, duration-based defaults — `fft_sec = 1.0` for both epsilon and chi, resolved to samples at each instrument's sampling rate (512 samples on a 512-Hz VMP-250), see [`perturb/config.py`](../src/odas_tpw/perturb/config.py) and [perturb/dissipation_length.md](perturb/dissipation_length.md).

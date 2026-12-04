@@ -64,6 +64,8 @@ class _SectionResult:
     # Per-window spectral DOF. A list, not a scalar, because a BBL group's
     # shorter window averages fewer FFT segments than the regular group's.
     dof: list = field(default_factory=list)
+    # Per-window length [samples], for the same reason (#284 M3).
+    length: list = field(default_factory=list)
 
 
 @dataclass
@@ -104,6 +106,11 @@ class L3ChiData:
     # keeps the pre-#180 fixed floor; a scalar is broadcast on read for callers
     # that still construct one.
     dof_spec: np.ndarray = field(default_factory=lambda: np.zeros(0))
+    # Per-window length [samples], (N_SPECTRA,): the group's diss_length, so a
+    # near-bed window laid out with bbl_diss_length carries its own (#284 M3).
+    # The sigma_ln model's L is this length. Empty on an object built without
+    # it; readers then fall back to the file's one diss_length.
+    diss_length_window: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int64))
     # Per-window fractions of RDL bad-buffer samples, from L2ChiData.bad_mask:
     # bad_fraction counts BAD_DROPPED (rejects the window), interp_fraction
     # counts BAD_INTERPOLATED (rejects it only above MAX_INTERP_FRACTION).
@@ -318,6 +325,7 @@ def _process_section_chi(
         acc.speed.append(speed_means[w])
         acc.section.append(sec_id)
         acc.dof.append(dof_win)
+        acc.length.append(diss_length)
         acc.nu.append(nu_all[w])
         acc.kappa_T.append(kappa_T_all[w])
         acc.kcyc.append(K_all[:, w])
@@ -523,4 +531,5 @@ def process_l3_chi(
             np.column_stack(acc.interp_frac) if acc.interp_frac else np.zeros((0, 0))
         ),
         dof_spec=dof_out,
+        diss_length_window=np.array(acc.length, dtype=np.int64),
     )

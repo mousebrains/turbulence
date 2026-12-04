@@ -427,7 +427,15 @@ class QuickLookViewer(ProfileViewer):
             # chi_method=2 runs compute_chi_window(method=2) -> _iterative_fit,
             # i.e. M2-Iter (NOT the MLE variant).
             selected = {1: "M1", 2: "M2-Iter"}.get(self.chi_method, "M1")
-            ax.set_title(f"\u03c7 profile ({selected}, {self.spectrum_model})", fontsize=9)
+            # Recomputed here with the default amplitude, not read from a
+            # product: say which, since a clipped product differs near the floor.
+            from odas_tpw.chi.chi import NOISE_SUBTRACTION
+
+            ax.set_title(
+                f"\u03c7 profile ({selected}, {self.spectrum_model}, "
+                f"{NOISE_SUBTRACTION} noise subtraction)",
+                fontsize=9,
+            )
             ax.grid(True, alpha=0.3, which="both")
         else:
             ax.text(0.5, 0.5, "No valid \u03c7", transform=ax.transAxes, ha="center", va="center")

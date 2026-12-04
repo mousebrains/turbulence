@@ -216,11 +216,11 @@ def test_template_names_every_default_key(tmp_path):
 def test_a_template_key_in_prose_only_is_caught(tmp_path):
     """A key that survives only inside a comment, or with another value, fails."""
     text = generate_template(tmp_path / "config.yaml").read_text(encoding="utf-8")
-    line = "  spectral_qc: true       # soft QC on chiMean"
+    line = "  spectral_qc: true       # Soft spectral QC on chiMean"
     assert text.count(line) == 1
     prose = text.replace(line, "  # spectral_qc: true is the default soft QC on chiMean")
     assert _template_problems(prose) == ["chi.spectral_qc: absent"]
-    changed = text.replace(line, "  spectral_qc: false      # soft QC on chiMean")
+    changed = text.replace(line, "  spectral_qc: false      # Soft spectral QC on chiMean")
     assert _template_problems(changed) == ["chi.spectral_qc: False, default True"]
 
 

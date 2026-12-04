@@ -7,6 +7,111 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **Standard errors of the background stratification, and what they gate
+  (`N2_se`, `dTdz_se`; `stratification.sort_resolution`,
+  `stratification.significance`; issue #284).** Every stratification window
+  now reports one-sigma standard errors beside `N2` and `dTdz`, in the
+  profile, diss, chi, binned and combo products of perturb and in
+  `L4_chi_epsilon.nc` and the binned products of `rsi-tpw pipeline`:
+  `dTdz_se = s / sqrt(Sxx)` of the fitted line and `N2_se` the same for the
+  two half-means of the buoyancy variable, with `s` the residual scatter, not
+  less than the sensor noise measured in the data from second differences. In
+  binned and combo products each is the bin mean of the per-window errors, not
+  the error of the bin mean. Two new keys, in perturb's `stratification:`
+  block and, for `rsi-tpw pipeline`, in a new `stratification:` section of the
+  rsi-tpw config and as `--sort-resolution` / `--significance`
+  (`run_pipeline(sort_resolution=, significance=)`):
+  `sort_resolution` (`noise`, the default, or `sample`) and `significance`
+  (default 3; 0 = no gate). `sort_resolution: sample` with `significance: 0`
+  is what the code did before, and reproduces earlier `N2`, `dTdz`, `K_T`,
+  `Gamma` and `K_rho` bit for bit on both paths (the library functions perturb
+  calls: 7,560 arrays, 186,078 values, of a 540-case fuzz against main; `rsi-tpw pipeline`: 49 chi windows of
+  `tests/data/SN479_0006.p`). In perturb those two values also leave the
+  config part of the stage signature as it was; the defaults do not, so
+  earlier products are recomputed. New attributes: `sort_resolution` on `N2`,
+  `dTdz` and their errors where the gradient was temperature-sorted (not under
+  `sort: density` or `none`), `significance` on `K_T`, `Gamma` and `K_rho`,
+  and `se_void` where a standard error is NaN throughout (below). Scope of the
+  errors, from a Monte Carlo (400 windows per configuration): honest for white
+  sensor noise on a linear profile (z-score standard deviation 0.89-1.06 over
+  100 configurations), honest to too large on a staircase or on overturns
+  smaller than the window (0.24-1.08), too SMALL by 4.2-8.5x for AR(1) red
+  noise with phi = 0.9, and too small (z sd 3.6-26) for a window lying inside
+  one overturn. An FP07 `dTdz_se` is the mean of the per-probe errors, not
+  their quadrature sum over n: the probes share the water's misfit to a line.
+- **`processing.mixing.sample_independence`: no standard error from a series
+  that has no sample noise (issue #284).** The noise-resolved sort and the
+  standard errors read the sensor noise from sample-to-sample differences and
+  count each sample once. A slow channel interpolated onto a faster grid, a
+  low-passed, held or coarsely quantized one has neither property: 8x linear
+  interpolation of a 2 mK JAC_T reads 1e-15 K of noise and claims 8 times the
+  data. The stratification functions now return NaN standard errors for such
+  an input (temperature: both; a per-sample salinity: `N2_se`), which fail the
+  significance gate; the products carry the reason in `se_void`, each file
+  logs one WARNING, and perturb's run summary lists the files. This is what a
+  glider configuration meets: `ct.T_name: sci_water_temp` is a hotel CTD
+  record interpolated onto the MicroRider's 64 Hz grid, so with the default
+  `significance: 3` its `K_T`, `Gamma` and `K_rho` are NaN until
+  `significance: 0` is set (the ungated coefficients of earlier products) or,
+  for `K_T`, `dTdz_source: fp07`. On 465 VMP-250 casts the test refuses the
+  JAC_T in none, a slow FP07 channel in 8 of 930 and a fast one averaged to
+  64 Hz in 24 of 930, and every interpolated, pchip, held or 0.25-Nyquist
+  low-passed copy of the JAC_T in 29 of 29 files. It does not catch a
+  low-pass at 0.5 Nyquist or above (0.25 for ideal white noise), nor red
+  noise.
+- **The chi spectral-QC gate on `K_T` and `Gamma` is now visible in the perturb
+  products (issue #284, H2 and M29).** By default (`chi.spectral_qc: true`,
+  `chi.mixing_use_qc_fallback: false`) a chi window in which no probe has `fom`
+  in [1/1.15, 1.15] and `K_max_ratio >= 0.5` keeps its `chiMean` but gets no
+  `K_T` or `Gamma`, while `K_rho` is not gated. Under Method 1 `kB` comes from
+  the shear epsilon and `K_max` is capped by the FP07 band, so the limit is an
+  upper limit on epsilon (~3e-8 W/kg at 1 m/s) and every `K_T` / `Gamma`
+  statistic is conditioned on low epsilon. **The gate is unchanged and no
+  existing variable changes value**; what is new says what it did:
+  - Per chi window: `chiQCFallbackReason` (uint8 bitfield, nonzero exactly
+    where `chiQCFallback` is 1: 1 = no probe inside the `fom` band, 2 = no
+    probe reached the `K_max_ratio` minimum, both may be set; 4 = each limit
+    was met by some probe but by no single probe), `mixing_flag` (uint8
+    bitfield, why `K_T`, `Gamma` or `K_rho` is absent; 0 = all three present),
+    and `epsilon_paired_K_T` (`epsilon_paired` in the windows that carry a
+    `K_T`).
+  - `mixing_flag` bits: 1, 2, 4 = `chiQCFallbackReason`'s, set only where the
+    gate withheld `chiMean` from the coefficients (no `K_T`, no `Gamma`);
+    8 = `chiMean` is not a positive number; 16 = |dT/dz| below its floor;
+    32 = N2 below its floor (no `Gamma`, no `K_rho`); 64 = no epsilon paired;
+    128 = a coefficient exceeded its sanity ceiling. A window the gate withheld
+    with no recorded reason (a chi dataset from before `chiQCFallbackReason`)
+    gets bit 4 alone: no single probe passed both limits, which limit not
+    recorded. The binners OR-pool both bitfields: a bit is set in a bin when
+    any of its windows has it.
+  - Per bin, in the depth- and altitude-binned chi products and their combos,
+    with or without `binning.diagnostics`: `K_T_n`, `Gamma_n`, `K_rho_n` (the
+    windows contributing to each coefficient) and `n_samples` (the chi windows
+    in the bin). Products without these coefficients are as they were, with
+    diagnostics on or off. (`binning.method: time` writes no chi binned product
+    until the time-binning fix of issue #284, M17.)
+  - Global attributes `chi_spectral_qc` ("true"/"false"),
+    `chi_spectral_qc_fom_limit`, `chi_spectral_qc_K_max_ratio_min` and
+    `chi_mixing_use_qc_fallback`, on the per-profile chi files and merged onto
+    the binned and combo products: the inputs' common value, or "mixed" when
+    they disagree. An input without the attribute counts as disagreeing, unless
+    it has nothing to state (no limits when its `chi_spectral_qc` is "false";
+    no `chi_mixing_use_qc_fallback` when it has no `K_T` or `Gamma`).
+  - The `comment` of `K_T` and `Gamma` names the gate and its limits, and
+    `K_rho`'s says it is not gated.
+  - A run-summary `notice:` when more than 10% of the run's chi windows (finite
+    `chiMean` and epsilon) have no `K_T` because no probe reached the
+    `K_max_ratio` minimum. Under Method 1 it gives the largest epsilon still
+    carrying a `Gamma`; under Method 2 (`chi.use_epsilon: false`, `kB` fitted
+    to the temperature spectrum) it says the selection is on the fitted `kB`,
+    not on the shear epsilon. Only files processed in the run are counted.
+  - Docs: `chi.spectral_qc` and `chi.mixing_use_qc_fallback` in the perturb
+    configuration reference and the `perturb init` template; the probe
+    selection in `docs/chi_mathematics.md`; the conditioning, with its measured
+    size on two products, in `docs/mixing_efficiency.md` and
+    `docs/validation_and_limitations.md`. "`K_max_ratio` < 0.5 means most of the
+    variance is extrapolated" is corrected: the band holds 77% of the model
+    variance at 0.5 and half at 0.30.
 - **`speed.em_scale`: a gain factor on the EM flowmeter speed (perturb,
   `speed.method: em`).** Speed = `em_scale * |U_EM|`, applied before the
   coverage and gap checks, interpolation, smoothing and the `speed_cutout`
@@ -366,6 +471,135 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   "Record framing".
 
 ### Changed
+- **Every epsilon changes: high-pass correction of the shear spectra, the
+  e/e_10 model of Lueck et al. (2024) eq. 19 with no margin on the method
+  switch, and the log bias of the inertial-subrange fit removed (issue #284
+  M1, M2, H5).** (1) L3 divides the shear spectra by the power response of the
+  L2 high-pass, `[1 + (HP_cut/f)^2]^-2` (their Sec. 3.3.3; the equation there
+  carries no number), which had left the first FFT bins at 0.640, 0.886,
+  0.947, 0.970 and 0.981 of the ATOMIX reference; raw and Goodman-cleaned
+  spectra take the same factor. (2) The first estimate `e_1` uses eq. 19 with
+  the window's viscosity instead of the ODAS constant 1.0774e9, which is
+  eq. 19's `a` at `nu` = 1.05e-6 m^2/s only, and the method switches at
+  1.5e-5 W/kg with no margin (it was 1.6, fitted to the benchmark while it
+  absorbed that error). (3) The inertial-subrange fit averages the log of
+  chi-squared spectral estimates and read low by
+  `exp(1.5 (psi(d/2) - ln(d/2)))`, 15% at `d` = 9.5; the expectation is now
+  subtracted inside the fit with `d = 1.9 * (num_ffts - n_v)` of the window
+  itself. On three VMP-250 files (SN479, 30 profiles, 5988 probe-windows,
+  median speed 1.02 m/s, 1 s FFT and 4 s windows) the new epsilon over the
+  old, by decade of the old value (median; 5-95%): 1e-10 to 1e-9 W/kg 1.068
+  (1.034-1.114, n = 117); 1e-9 to 1e-8 1.047 (1.022-1.101, n = 1795); 1e-8 to
+  1e-7 1.018 (1.007-1.044, n = 2227); 1e-7 to 1e-6 1.008 (1.004-1.019,
+  n = 1402); 1e-6 to 1e-5 1.005 (1.003-1.010, n = 282); 1e-5 to 1e-4 1.060
+  (0.860-1.683, n = 72); above 1e-4 1.165 (1.018-1.304, n = 86). The 127
+  windows on the inertial-subrange fit both ways rose by a median 1.159; 27
+  moved from the variance method to the fit. New keys in perturb's `epsilon:`
+  block and rsi-tpw's `[epsilon]`, all in the stage hash, with the values
+  that reproduce earlier products: `hp_correction` (`true`; before, `false`),
+  `e10_model` (`lueck2024`; `odas`), `isr_margin` (`1.0`; `1.6`),
+  `isr_log_bias_correction` (`true`; `false`). With all four at the old
+  values the estimator gives origin/main 27aeaa1's numbers (a stored
+  reference of that commit's output, synthetic spectra and one `.p` file
+  through the whole chain, is a test). Dissipation products record
+  `hp_correction`, `e10_model`, `isr_margin`, `isr_log_bias_correction` and
+  `HP_cut` as attributes; a product without them predates the change.
+  `rsi-tpw pipeline` runs on the new defaults, refuses a config that sets any
+  of the four keys to another value (exit 2, naming them; use `rsi-tpw eps`
+  or perturb), and writes the same attributes to its `L4_epsilon.nc` and
+  `L4_chi_epsilon.nc` (`L5_binned.nc` and `L6_combined.nc` carry no upstream
+  processing attributes, and still do not). A near-bed (`bbl_diss_length`)
+  window is corrected with its own segment count, not the long window's; the
+  `dof_spec` attribute still describes the regular window. L3 logs one
+  WARNING per call when the high-pass factor at the first non-zero bin
+  exceeds 2 (1.5625 at the recommended `HP_cut`, which `rsi-tpw eps` and
+  perturb always use; 4 for an API or benchmark-file `HP_cut` at that bin);
+  nothing is capped. The `scor160-tpw` benchmark CLI compares in the
+  reference's convention (log-bias correction off, which ODAS and the ATOMIX
+  reference values share) unless `--isr-log-bias-correction`. The CI ATOMIX
+  gate reads a log10 RMSD of 0.0144 (was 0.0246) and its bound goes from 0.04
+  to 0.02. Known residuals, measured and documented in
+  `docs/epsilon_mathematics.md`, not corrected: the per-segment detrend and
+  resolution loss at low epsilon; a bump of 1.02-1.04 in the geometric mean
+  (medians 0.99-1.00) between 1.5e-5 and 2.4e-5 W/kg where the 0.97 -> 0.80
+  step used to be (synthetic, n = 600 per cell); and a 3-segment near-bed
+  window with two accelerometers (`d` = 1.9), whose inertial-subrange estimate
+  is still 35-40% low (0.30 of the truth uncorrected).
+- **The temperature sort no longer orders sensor noise, and `K_T`, `Gamma`
+  and `K_rho` need a gradient distinguishable from zero (issue #284).** A sort
+  turns white noise into a monotonic ramp: sorting the raw 64 Hz samples of a
+  2 mK JAC_T over a 2-s window inflated dT/dz, and N2 with it, by 1.11x at
+  1e-2 K/m and 1.73x at 3e-3 K/m at a fall speed of 0.67 m/s, and by 1.05x and
+  1.45x at 1.0 m/s (linear synthetic profile, 600 windows each). The sort now
+  orders a key box-car averaged over the smallest number of samples m at which
+  the trend's change reaches twice the noise of their mean,
+  m = ceil((2 sigma / (|trend| dz))^(2/3)), with sigma measured in the data,
+  and places the measured samples in that key's order. On 17 ARCTERX-2025
+  Interior casts (2,395 chi windows of 2 s) the raw-sample sort had put N2
+  1.50x the unsorted value where N2 is 1e-5 to 3e-5 s-2 (19% of windows) and
+  dT/dz 1.12-1.18x where it is 3e-3 to 1e-2 K/m (22%); the new sort gives
+  1.03 and 1.00-1.03, and `K_rho` and `K_T` in those classes were 0.72-0.81x
+  and 0.70-0.79x of what they are now. Above 1e-4 s-2 and 3e-2 K/m nothing
+  moves (under 0.5%). What is left is low, never high: where the box-car
+  approaches the Thorpe scale an overturn is only partly sorted out (0.88 of
+  the noise-free sorted gradient at 0.6 m/s, 2 s, 1e-2 K/m, 5 mK, with a
+  0.21-m box-car against a 0.33-m Thorpe scale; within 3% in 108 of 116
+  overturn configurations of a Monte Carlo, high in none). The 1e-4 K/m and
+  1e-9 s-2 floors are below the noise of a 2-s window's slope (2.9e-4 K/m) and
+  N2 (6e-6 s-2), so mixed layers had been given diffusivities made of noise;
+  the coefficients are now NaN where `|dTdz| < significance x dTdz_se`
+  (`K_T`, `Gamma`) or `N2 < significance x N2_se` (`Gamma`, `K_rho`). On the
+  same casts that removes 4% of the `K_T` windows (82% of the summed `K_T`),
+  27% of the `K_rho` windows (99% of the summed `K_rho`) and 18% of the
+  `Gamma` windows. The gate selects on a noisy denominator, so the values that
+  survive it are biased LOW near the threshold: at a true gradient of 3
+  standard errors 51% of `K_T` windows pass with a mean 0.69 of the truth
+  (`K_rho`: 48% and 0.82), under 10% low from about 4 standard errors up,
+  while the ungated mean is heavy-tailed and 1.3-2.2x HIGH there (2,000
+  windows per row; table in `docs/mixing_efficiency.md`). A bin mean in weakly
+  stratified water is a mean over the windows that passed: compare `K_T_n`
+  with `n_samples` (`binning.diagnostics: true`).
+- **`rsi-tpw pipeline` computes its background stratification from the
+  instrument's slow-rate samples (issue #284).** It used the slow temperature,
+  salinity and pressure as interpolated onto the 512 Hz grid, on which the new
+  sort is inert and a fitted line counts each slow sample 8 times. `N2`,
+  `dTdz` and the three coefficients now come from the slow samples themselves
+  (on `tests/data/SN479_0006.p`, a strongly stratified cast: `N2` 0.982-1.009
+  and `dTdz` 0.996-1.004 of the earlier values over 49 windows, every window
+  changed). `--sort-resolution sample` keeps the interpolated grid, to
+  reproduce an earlier product; that grid gives no standard errors, so it
+  needs `--significance 0`.
+- **Standalone `perturb bin` and `perturb combo` read only the given
+  configuration's own directories, and exit 1 when there are none (issue #284
+  H7).** Both used to glob every `{stage}_NN` directory under the output root
+  into the one directory the current configuration resolves to, the highest NN
+  winning, and printed "complete" with exit status 0 on an empty root.
+  - **Now:** each upstream directory is found by the signature `perturb run`
+    gives it, without creating anything. The configuration is read as given
+    (what `perturb run` writes) and with `files.trim`/`files.merge` false (what
+    `perturb profiles|diss|chi|ctd` write). A reading is used only when every
+    stage the configuration runs resolves under it, one reading serves all
+    stages, and of two usable readings the one with the better worst match
+    wins: the exact signature, then the one directory of the same
+    configuration and code under another output root text (INFO), then the one
+    written by another code version (WARNING, once per directory).
+  - **Refusal:** when no reading is complete the command lists what each
+    reading found for each stage, once, on stderr, exits 1, and writes
+    nothing: not `logs/`, not a missing output root.
+  - **Same options as the run:** `bin` and `combo` take `--p-file-root` and
+    `--hotel-file`, applied by the function `perturb run` uses. Both rewrite
+    hashed configuration, so without them the directories of a run that was
+    given either could not be found.
+  - **A stage disabled in the YAML:** `perturb chi` and `perturb ctd` force
+    their stage on. With `chi.enable` (or `ctd.enable`) false, the directory is
+    looked up with the same forcing; an exact match is binned/combined with an
+    INFO line saying so, and no match is skipped silently. A chi directory of
+    another configuration is no longer binned because it is there.
+  - **Not done:** the output root text is still hashed verbatim. Normalizing
+    it (`results/` to `results`) would change the signature of every directory
+    already on disk, so `-o root/` against `-o root` is recognized and named
+    in the log instead of being called another code version.
+  - Docs: `docs/perturb/cli.md`.
 - **`speed.method: pressure` on a glider is an error (perturb).** On a glider,
   \|dP/dt\| is the vertical rate, not the flow past the sensors, and it used
   to be accepted with a warning that only the worker logs showed. The RIOT 2026
@@ -388,6 +622,187 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   warns).
 
 ### Fixed
+- **Near-bed (BBL) windows carry their own segment count, degrees of freedom
+  and length (issue #284).** With `bbl_diss_length` set, the near-bed windows
+  are shorter than `diss_length` and average fewer FFT segments (3 instead of
+  7 with a 0.5 s FFT, 2 s regular and 1 s near-bed windows), but every window
+  was given the regular window's count and length.
+  - **FM in BBL windows changes.** It was `((7-2)/(3-2))^(7/18)` = 1.870x too
+    large in that layout (two vibration signals removed); on
+    `tests/data/SN479_0006.p` it is x0.5348 in the 5 BBL windows of each
+    probe. An FM-based QC cut therefore keeps more near-bed windows.
+  - **`epsilonLnSigma` and `chiLnSigma` in BBL windows change**, about x1.30
+    in that layout: the `sigma_ln` model's `L` is now the window's own length,
+    for the epsilon and chi products, `mk_epsilon_mean`/`mk_chi_mean` and
+    every probe-pair consistency test (`probe_ratio_*`, `chi_probe_ratio_*`).
+    The CI-based probe removal uses those sigmas, so `epsilonMean`/`chiMean`
+    can change in a BBL window where it now decides differently; on the sample
+    file neither did.
+  - **A window with no estimate is NaN, not the 1e-15 W/kg floor.** When a
+    window has no more FFT segments than the vibration signals Goodman removes
+    (3 segments, 3 accelerometers) the cleaned spectrum is identically zero.
+    That window, and any spectrum with no positive value, now gives NaN
+    epsilon (and FM, fom, K_max, mad, K_max_ratio, var_resolved) with a
+    warning that names the remedy.
+  - **New variables:** `diss_length_window` and `dof_spec_window` (per
+    window) in the epsilon product, `diss_length_window` in the chi product.
+    The `diss_length` and `dof_spec` attributes remain the regular window's
+    values and the epsilon product says so (`window_metadata`). They are
+    per-window metadata and are in no binned or combo product.
+  - Epsilon and chi themselves, and every regular window, are bit-identical
+    (compared on the sample file before and after, with and without a
+    near-bed group). A product without the new variables is read as before.
+- **`binning.method: time` writes the diss and chi products (perturb; issue
+  #284).** It wrote neither, with exit status 0 and no message:
+  `bin_by_time` looked for a time variable named `t_slow`, `t_fast` or
+  `time`, and perturb's per-profile diss and chi files carry their window time
+  as the coordinate `t` on the dimension `time`. The time axis is now taken
+  from `t_slow`, `t_fast`, `time`, `t`, or a 1-D CF-time variable, preferring
+  one that some data variable shares. A file that cannot be placed (no time
+  coordinate, no finite time, or no variable on the axis) is logged at ERROR
+  and named in a run-summary `notice:` line; the binned product records the
+  names in its `time_bin_skipped_inputs` attribute, so a rerun that finds it
+  up to date repeats the notice. A binning stage (any method) that had
+  per-profile files and wrote no `binned.nc` is now a stage failure: the run
+  exits non-zero instead of reporting success without the product.
+- **The top-trim fall-rate-residual voter's moving mean is no longer
+  zero-padded (perturb; issue #284). Trim depths change.** The residual is
+  `w - movmean(w, window)`, and the zero padding pulled the baseline toward
+  half the fall rate within half a window of both ends of a cast: a ramp of
+  bin standard deviation `w*dz/(window*sqrt(12))`, 3x the background at the
+  6 m default and 9x at 2 m. A steady synthetic cast with no wash was trimmed
+  at 4.0 dbar; it is now left at `min_depth`. The mean is now taken over the
+  samples inside the window (`top_trim.edge_normalized_mean`; exact for a
+  constant, not for a trend). On 1,074 real casts (SUNRISE 2019/2021/2022,
+  ARCTERX 2025) the residual voter's trim depth at the 6 m default changes in
+  26% (median 0.00 dbar, 5-95% -1.0 to +1.5; both signs); the combined effect
+  with a recipe's floor and attitude voter has not been measured. The
+  documented window sensitivity ("6.1x at a 2 m window, 2.3x at 6 m", "~10% of
+  the cast span") carried the artifact's 1/window signature and is withdrawn
+  (`docs/top_trim_and_validation.md` section 2). The warning for a window
+  above 30% of the cast span no longer says the window "absorbs the wash" or
+  advises shortening it; it states the ratio and that the sensitivity there
+  has not been re-measured. The 27 SUNRISE example configs keep their
+  `residual_smooth_m` values, with the comment corrected.
+- **`mr-clocksync` times a file from `PFile.start_time` (issue #284).
+  Offsets against a non-`.p` reference change by one record.** It read the
+  raw header stamp, which is `recsize` (1.0000 s on every file checked) later
+  than `PFile.start_time` and ignores the header's timezone word, so
+  `offset_s` was not "seconds to add to PFile time". Against a `.p` reference
+  with the same `recsize` the difference cancels.
+  - `clock_offsets.csv` has a new `time_base` column (`PFile.start_time`); a
+    CSV without it was written on the old base. `clock_report.txt` opens with
+    what `offset_s` is relative to, its sign, and `hotel.time_offset =
+    -offset_s`.
+  - Cache version 2. `extract` rebuilds older entries, and `solve` refuses a
+    cache that holds any entry of another version (or an unreadable one):
+    it names the files, says to rerun `mr-clocksync extract`, and writes
+    nothing, so one solution never mixes time bases.
+  - Cache reuse compares the requested rate and channel; it compared the
+    stored decimated rate (15.998 Hz) with 16.0, so every entry was rewritten
+    on every run.
+  - Unknown sections and keys in the config are refused, as perturb's are: a
+    mistyped setting used to keep its default silently.
+- **chi read high near the noise floor (`chi.noise_subtraction`, default
+  `signed`; issue #284 H1).** Method 1 and both Method-2 fits integrated
+  `max(Phi_obs - Phi_noise, 0)` over the span of the bins of the same window
+  that exceeded 2x noise. Both select on the window's own upward fluctuations.
+  On spectra drawn from the model itself (9.5 degrees of freedom) the mean of
+  estimated/true chi was 1.19-2.2 at chi = 1e-10 K^2/s and 1.8-5.0 at 3e-11 on
+  a glider (Method 2, 0.3-0.4 m/s), 1.02-1.15 and 1.06-1.51 on a VMP (Method
+  1, 0.7-1.05 m/s). The amplitude is now the noise-subtracted integral WITH
+  ITS SIGN over a band the model sets: bin `first_bin` up to the last bin
+  where the model signal is at least 1/4 of the noise model, that edge chosen
+  from a matched-filter amplitude so the choice does not bias the integral
+  (`chi.chi._signed_amplitude`). Given kB the estimate has mean 0.991-1.008 of
+  the truth wherever more than half the windows are detected (118 cells, n =
+  2000) and mean 0 on noise; through the real spectral estimator with Goodman
+  on, 0.96-1.00 (n = 1200). Its rms error is never above the old one's and
+  equal to it from chi = 1e-9 up. A signed result <= 0 in a detected window
+  is NaN with its own warning, never a clipped positive number. `K_max`,
+  `K_max_ratio`, `var_resolved`, the variance correction, `fom` and
+  `mad_shape` are that band's. NOT changed: the detection gate and the
+  Method-2 kB likelihood, which still use the bins above 2x noise. So a mean
+  over DETECTED windows is still censored high (1.05-1.2 at 50% detected),
+  and Method-2 chi keeps its kB fit's bias: 0.94-1.07 from 3e-11 to 1e-8 on a
+  glider at 0.4 m/s with 9.5 degrees of freedom and kB well below K_AA
+  (epsilon 1e-10 to 1e-8), 1.05-1.25 at 1e-11, but 0.74 / 0.83 / 0.93 at chi
+  3e-11 / 1e-10 / 3e-10 on a VMP at 0.7 m/s and epsilon 1e-8 (kB 129 against
+  K_AA 126 cpm; clipped read 1.46 / 0.99 / 0.97, closer at the last two),
+  0.40-0.91 at epsilon 1e-7, and 1.12 / 1.22 at 3e-11 with 5.7 / 3.8 degrees
+  of freedom (an independent review's Monte Carlo, n = 2000-4000 per cell,
+  s.e. 0.002-0.006; table in docs/chi_mathematics.md). Its rms error exceeds
+  the clipped estimator's in 12 of that Monte Carlo's 56 cells, all at chi >=
+  1e-9 or with kB at or beyond K_AA. Under Method 1 `fom` is now 1 by
+  construction (the clip was all that moved it), so it no longer flags
+  noise-dominated windows.
+  **The `K_max_ratio >= 0.5` gate on `K_T` / `Gamma` is unchanged in value but
+  now cuts on chi at a given epsilon**, because K_max is the model band's
+  edge: under Method 1 it removes low-chi windows at moderate-to-high epsilon
+  from `K_T` / `Gamma` (not from `chiMean`, where they are marked
+  `chiQCFallback`). Review Monte Carlo, glider 0.4 m/s, eligible clipped ->
+  signed: epsilon 1e-8, chi 1e-11 / 3e-11: 70 -> 0% / 86 -> 0.4%; epsilon
+  1e-7, chi 3e-11 to 3e-10: 68-96 -> 0% (n = 2000). Measured on ARCTERX-2025
+  products recomputed both ways from their stored spectra through the
+  production combine and mixing steps (the clipped pass reproduces the stored
+  chi, flags, K_T and Gamma): all 349 Interior VMP profiles (Method 1, 49,145
+  windows) 69.4 -> 68.8% eligible (-0.6 points; 16-84% over files -0.7 to
+  -0.4), e.g. 95 -> 24% at chi < 1e-11 and epsilon 1e-10 to 1e-9 (n = 322) and
+  93 -> 69% at chi 1e-11 to 1e-10 and epsilon 1e-9 to 1e-8 (n = 916), K_T and
+  Gamma medians x0.993 and x0.997; every 10th chi file of glider osu685
+  (Method 2 as processed, 85,116 windows) 87.9 -> 95.1% (+7.2 points; 3,899
+  windows newly detected), median chiMean x0.57, K_T x0.55, Gamma x0.63 among
+  eligible windows (x0.75 for chiMean over the 74,800 eligible in both). That
+  glider product's shear epsilon includes a probe that is faulty in 420 of its
+  797 files, so its Gamma factor is not established; its chiMean and K_T are
+  Method 2 and do not use epsilon. The cells that empty hold few windows in
+  these two sets; a deployment with more low-chi water at high epsilon would
+  lose more. No glider deployment processed with Method 1 was measured. The
+  gate itself is left for a separate change.
+  Recomputed from the stored spectra of 10 ARCTERX-2025 VMP profiles (2,794
+  probe-windows), new/old chi is 0.75 at 1e-11 to 3e-11, 0.93 at 3e-11 to
+  1e-10, 0.98 at 1e-10 to 3e-10 and 1.00 above 1e-9; on 10 osu685 glider files
+  (17,617) 0.60 at 3e-11 to 1e-10, 0.75 at 1e-10 to 3e-10, 0.90 at 3e-10 to
+  1e-9 and 0.99-1.02 above. The glider's change is larger than the
+  statistical bias because its spectra sit 1.2-1.3x the noise model above 2
+  kB, which the old band integrated as chi. `noise_subtraction: clipped`
+  (perturb `chi.`, rsi-tpw `[chi]`, `chi_noise_subtraction` in `run_pipeline`)
+  reproduces a product made before the change bit for bit and is left out of
+  the configuration hash, as before the key existed; `signed` is hashed and
+  recorded in the `noise_subtraction` attribute of the chi files and of the
+  products aggregated from them: perturb `chi_binned` / `chi_combo` and the
+  `rsi-tpw pipeline` L5 / L6 files carry the inputs' common value, `mixed`
+  where signed and clipped inputs were aggregated, and nothing where all are
+  clipped. A chi product with no such attribute is clipped. A noise model
+  wrong by x% moves a signed chi by about 0.65 x% at chi 1e-11 and 0.2 x% at
+  1e-10 (glider, epsilon 1e-8). Under `signed` the iterative fit's
+  `var_resolved` is over the bins its amplitude and correction use (it used
+  the unrounded `k_l`; clipped is as it was). The viewers (`rsi-tpw ql`,
+  `dl`) recompute chi with the default whatever a product was made with, and
+  now say so in the chi panel's title.
+- **Altitude-binned heights were high by ~0.7% of the water depth (perturb,
+  `binning.method: altitude`; issue #284 H4).** The per-profile `bottom_depth`
+  is a pressure in dbar and the bin coordinate a depth in meters; the height
+  was formed as `bottom_depth[dbar] - depth[m]`. On the SUNRISE
+  height-above-bottom combos the difference is a median 0.167 m (5-95%
+  0.127-0.326 m, n = 46,369 profiles), against 0.25 m bins.
+  - **Now:** the datum is converted where it is used, with the same
+    `gsw.z_from_p` and latitude as the depth axis: height = z(bottom_depth) -
+    z(P). A datum whose `units` say meters is used as is; any other unit is
+    refused. Altitude-binned and altitude combo products change by that
+    amount when rebuilt.
+  - **Existing per-profile files bin correctly without a rebuild** (the stored
+    value was always dbar), but keep the old `bottom_depth` metadata until
+    they are rebuilt. New files no longer give it the CF name
+    `sea_floor_depth_below_sea_surface` over units of dbar; the `long_name` and
+    `comment` say it is a pressure and give the height formula, and the
+    altitude `bin` coordinate's `comment` states the datum and conversion.
+- **Standalone `perturb bin` sent `binning.method: altitude` profiles down the
+  time branch (issue #284 H7).** It tested `bin_method == "depth"`; it now
+  routes on `VERTICAL_BIN_METHODS`, as the pipeline does.
+- **`perturb bin -c A` and `perturb combo -c A` after runs of A and B filed
+  B's numbers under A (issue #284 H7).** See "Changed" above: only A's own
+  directories are read.
 - **chi's FP07 noise model on generic defaults is no longer silent (issue
   #282).** The noise model takes `e_b`, `b`, `g`, `adc_fs`, `adc_bits`,
   `beta_1` and `t_0` from the thermistor's configuration section and replaced
@@ -1263,15 +1678,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Documentation
 - **Statements the 2026-12-03 review found false, corrected (issue #284).**
   Docs, docstrings, comments, example-config comments and the `perturb init`
-  template's comments; `chi.spectral_qc` gains its reference row and template
-  key, and a test now compares every documented perturb default and every
-  template value with the code. No computed number, default or behavior
-  changed: with `$ODAS_TPW_ENGINE_FINGERPRINT` pinned, all 11 stage hashes of
-  the default config equal those of 27aeaa1. **Unpinned, they all differ.**
-  perturb's engine fingerprint hashes the bytes of every non-plot `.py` under
-  `odas_tpw`, docstrings and comments included, so the next `perturb run`
-  after this change writes new `_NN` directories for every stage and
-  recomputes, with identical numbers.
+  template's comments; a test now compares every documented perturb default
+  and every template value with the code. This entry's own changes alter no
+  computed number, default or behavior: before the issue #284 code fixes
+  listed under "Changed" and "Fixed" above were merged under it, with
+  `$ODAS_TPW_ENGINE_FINGERPRINT` pinned, all 11 stage hashes of the default
+  config equaled those of 27aeaa1. Those fixes do change numbers and
+  defaults, and the text now describes the code with them. **Unpinned, the
+  hashes all differ.** perturb's engine fingerprint hashes the bytes of every
+  non-plot `.py` under `odas_tpw`, docstrings and comments included, so the
+  next `perturb run` after this change writes new `_NN` directories for every
+  stage and recomputes.
 - **The Kraichnan constant and published FP07 responses, from the
   literature.** `q_K = 5.26` is a forced, unstratified DNS value; stratified
   estimates run 7.3-9.9, and q is now documented as a second unpriced chi

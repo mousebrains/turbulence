@@ -437,6 +437,142 @@ def _valid_wavenumber_mask(
     return mask
 
 
+# How the chi amplitude is taken from a window's spectrum (issue #284 H1).
+#
+# "clipped" is the estimator before the key existed: the band is the span of
+# the bins of THIS window that exceed 2x the noise model, and the noise is
+# subtracted bin by bin with negative differences set to zero. Both choices
+# select on the window's own upward fluctuations, so the estimate is biased
+# high wherever noise matters: on model-consistent spectra with 9.5 degrees of
+# freedom the mean of chi_hat/chi is 1.15-1.5 at chi = 1e-10 K^2/s and 1.8-2.7
+# at 3e-11 on a glider (Method 2, 0.4 m/s), 1.05-1.12 at 1e-10 on a VMP
+# (Method 1, 0.7 m/s). The clip is about half of it and the band the rest.
+#
+# "signed" subtracts the noise with its sign and integrates over a band set by
+# the MODEL (:func:`_signed_amplitude`), so no bin enters or leaves the
+# estimate because it fluctuated. ``chi.noise_subtraction: clipped`` reproduces
+# a product made before the change.
+NOISE_SUBTRACTION = "signed"
+NOISE_SUBTRACTIONS = ("signed", "clipped")
+
+
+def validate_noise_subtraction(value: object, where: str = "chi.noise_subtraction") -> str:
+    """*value* as a chi noise-subtraction convention, or ValueError."""
+    if not isinstance(value, str) or value not in NOISE_SUBTRACTIONS:
+        raise ValueError(
+            f"{where}: must be one of {', '.join(NOISE_SUBTRACTIONS)}, got {value!r}"
+        )
+    return value
+
+
+# The signed band ends at the last bin where the model signal is at least this
+# fraction of the noise model. Bias does not depend on it (0.1 to 1 all read
+# 1.00 on model-consistent spectra); it sets the variance and how much of the
+# spectrum is measured instead of modeled. 0.25 is within 2% of the smallest rms
+# error of any edge tried at every chi and epsilon (VMP and glider geometry), and
+# a noise model wrong by x% moves chi by about 0.65x% at chi = 1e-11 K^2/s and
+# 0.2x% at 1e-10 (glider, epsilon 1e-8; half that at 1e-9). An edge at 1 (the
+# clipped estimator's "observed > 2x noise", in expectation) stops lower, at
+# K_max/kB below 0.5 for many weak windows, with no gain in accuracy. Even at
+# 0.25 the band's K_max/kB is a function of chi relative to epsilon, so the
+# K_max_ratio >= 0.5 gate on K_T/Gamma cuts on chi (docs/chi_mathematics.md,
+# "What the K_max_ratio floor selects"). tests/test_chi_noise_floor.py pins it.
+_BAND_SIGNAL_TO_NOISE = 0.25
+
+
+class _Amplitude(NamedTuple):
+    """Result of :func:`_signed_amplitude`."""
+
+    chi: float  # signed chi estimate [K^2/s]; <= 0 is possible, NaN if not computable
+    hi: int  # index of the band's last bin (the band is K[lo] .. K[hi]); -1 if none
+    correction: float  # V_total / V_resolved over that band (NaN if not integrable)
+
+
+def _signed_amplitude(
+    spec_obs: np.ndarray,
+    noise_K: np.ndarray,
+    K: np.ndarray,
+    H2: np.ndarray,
+    kB: float,
+    lo: int,
+    top: int,
+    speed: float,
+    tau0: float,
+    _h2,
+    grad_func,
+    kappa_T: float,
+    min_bins: int = 3,
+) -> _Amplitude:
+    """Signed chi amplitude at a given kB, over a band the MODEL chooses (#284 H1).
+
+    ``chi = 6 kappa_T * integral_{K[lo]}^{K[hi]} (Phi_obs - Phi_noise) dk * V_total/V_resolved``
+
+    with the noise subtracted WITH ITS SIGN (a bin below the noise model
+    contributes a negative area), so the integral is unbiased for the in-band
+    signal variance whatever the signal-to-noise ratio, and its mean is 0 for a
+    window of noise. The result can therefore be zero or negative.
+
+    The band starts at bin *lo* and ends at the last bin, no higher than *top*,
+    where the MODEL signal ``chi_0 * B(k) * |H|^2`` is at least
+    :data:`_BAND_SIGNAL_TO_NOISE` (0.25) of the noise model, instead of the
+    last bin of this window that happened to fluctuate above 2x noise. It never
+    has fewer than *min_bins* bins.
+
+    ``chi_0`` is the minimum-variance linear (matched-filter) amplitude over
+    all of ``lo..top``: weights ``B_i / (chi_0 B_i + N_i)^2``, started from the
+    noise-only weights ``B_i / N_i^2`` and re-weighted twice (negative values
+    count as 0 in the weights). Choosing the band from THAT statistic is what
+    keeps the selection from biasing the result: an efficient estimator is
+    uncorrelated with the difference between itself and any other unbiased
+    estimator, so to first order the band integral's error does not depend on
+    which band chi_0 picked. Near the noise floor the weights do not depend on
+    the data at all. (A band iterated to a fixed point on its own integral read
+    5-10% low in the weakest cells of a 300-draw trial, 2-3 standard errors.)
+
+    ``chi_0`` only sets the band edge. The reported amplitude is the variance
+    integral, which needs the model for nothing but the unresolved part.
+
+    Returns ``chi = NaN, hi = -1`` when fewer than *min_bins* bins lie in
+    ``lo..top`` or the model is not usable there.
+    """
+    lo = int(lo)
+    top = int(top)
+    if top - lo + 1 < min_bins or not (0 < kB < np.inf):
+        return _Amplitude(np.nan, -1, np.nan)
+    sl = slice(lo, top + 1)
+    B = grad_func(K[sl], kB, 1.0) * H2[sl]
+    N = noise_K[sl]
+    x = spec_obs[sl] - N
+    ok = np.isfinite(x) & np.isfinite(B) & (B > 0) & np.isfinite(N) & (N > 0)
+    if not np.any(ok):
+        return _Amplitude(np.nan, -1, np.nan)
+    Bk, Nk, xk = B[ok], N[ok], x[ok]
+    chi0 = 0.0
+    for _ in range(3):
+        w = Bk / (chi0 * Bk + Nk) ** 2
+        den = float(np.sum(w * Bk))
+        if not (den > 0 and np.isfinite(den)):
+            return _Amplitude(np.nan, -1, np.nan)
+        chi0 = max(float(np.sum(w * xk) / den), 0.0)
+    signal_bins = np.flatnonzero(ok & (chi0 * B >= _BAND_SIGNAL_TO_NOISE * N))
+    last = int(signal_bins[-1]) if signal_bins.size else 0
+    hi = lo + max(last, min_bins - 1)
+    band = slice(lo, hi + 1)
+    K_band = K[band]
+    correction = _variance_correction(
+        kB, float(K_band[-1]), speed, tau0, _h2, grad_func, K_min=float(K_band[0])
+    )
+    var = float(np.trapezoid(spec_obs[band] - noise_K[band], K_band))
+    chi = 6.0 * kappa_T * var * (correction if np.isfinite(correction) else 1.0)
+    return _Amplitude(chi, hi, correction)
+
+
+_SIGNED_NONPOSITIVE = (
+    "Noise-subtracted variance <= 0 in a window that passed the detection gate; "
+    "chi is NaN (signed estimate, not a clipped positive number)"
+)
+
+
 # Window-level detection floor. A FIXED "3 bins above 2x noise" ignores how many
 # bins were searched and how tight each one is: with 7 overlapping FFTs the
 # per-bin chi^2 scatter alone puts several hundred bins over 2x the mean, so
@@ -519,6 +655,7 @@ def _chi_from_epsilon(
     kappa_T: float = KAPPA_T,
     dof: float = 0.0,
     first_bin: int = FIRST_BIN,
+    noise_subtraction: str = NOISE_SUBTRACTION,
 ) -> ChiEpsilonResult:
     """Compute chi for one probe in one window, given epsilon (Method 1).
 
@@ -558,6 +695,12 @@ def _chi_from_epsilon(
         one-sided FFT grid, so ``K[i]`` is bin ``i``. The detection gate, the
         band, the variance correction's ``K_min``, ``fom``, ``mad_shape`` and
         ``var_resolved`` all start there.
+    noise_subtraction : str
+        ``"signed"`` (:data:`NOISE_SUBTRACTION`): signed noise subtraction over
+        a model-chosen band (:func:`_signed_amplitude`); a result <= 0 in a
+        window that passed the detection gate is NaN. ``"clipped"``: the
+        estimator before issue #284 (bins above 2x noise, negative differences
+        set to zero), which is biased high near the noise floor.
 
     Returns
     -------
@@ -565,6 +708,7 @@ def _chi_from_epsilon(
         Named tuple: (chi, kB, K_max, spec_batch, fom, K_max_ratio, var_resolved,
         mad_shape).
     """
+    signed = validate_noise_subtraction(noise_subtraction, "noise_subtraction") == "signed"
     grad_func, _q = _spectrum_func(spectrum_model)
     # Bind kappa_T into the spectrum shape so every grad_func(...) call here and
     # in _variance_correction uses the per-window value (its amplitude carries
@@ -576,7 +720,9 @@ def _chi_from_epsilon(
         warnings.warn(f"kB={kB:.1f} < 1 cpm; epsilon too low for chi estimation", stacklevel=2)
         return ChiEpsilonResult(np.nan, kB, np.nan, np.zeros_like(K), np.nan, np.nan)
 
-    # Find integration limit: where observed meets noise
+    # Upper limit of the usable band. The integration limit below it is set
+    # further down: clipped, the last bin of this window above 2x noise;
+    # signed, the last bin where the MODEL signal is a quarter of the noise.
     K_AA = f_AA / speed
 
     # Signal-presence gate.  A window whose gradient spectrum never rises above
@@ -609,6 +755,19 @@ def _chi_from_epsilon(
     # never the subset grid, which bridges every excluded interval (see
     # _band_slice, issue #180 F03).
     band = _band_slice(valid)
+    amp: _Amplitude | None = None
+    if signed:
+        # The band the MODEL sets, from bin first_bin (issue #284 H1): which
+        # bins of this window exceeded 2x noise decides only the gate above.
+        in_band = np.flatnonzero(_usable_bins(K, first_bin) & (K <= K_AA))
+        amp = _signed_amplitude(
+            spec_obs, noise_K, K, H2, kB, int(in_band[0]), int(in_band[-1]),
+            speed, tau0, _h2, grad_func, kappa_T,
+        )
+        if amp.hi < 0:
+            warnings.warn("Too few valid wavenumber points for chi integration", stacklevel=2)
+            return ChiEpsilonResult(np.nan, kB, np.nan, np.zeros_like(K), np.nan, np.nan)
+        band = slice(int(in_band[0]), amp.hi + 1)
     K_band = K[band]
     K_max = float(K_band[-1])
 
@@ -625,9 +784,13 @@ def _chi_from_epsilon(
     # ln(d/2)) < ln E[obs] (Jensen).  The variance integral is unbiased in linear
     # space, and it is the SAME estimator Method 2 already uses (_mle_fit_kB /
     # _iterative_fit), so the two methods now share one amplitude form.  A
-    # Monte-Carlo bias test (test_chi) pins the ~1% high/moderate-SNR bias; the
-    # residual near-detection-floor overshoot is a pre-existing property of the
-    # above-2x-noise band selection, not of this estimator.  (issue #104 U3-C1.)
+    # Monte-Carlo bias test (test_chi) pins the ~1% high/moderate-SNR bias.
+    # (issue #104 U3-C1.)  Near the detection floor the CLIPPED form of it
+    # overshoots (1.5x at chi = 1e-11 on a VMP): that is the estimator's own
+    # doing, half from setting negative differences to zero and half from
+    # taking the band from this window's bins above 2x noise (issue #284 H1).
+    # The SIGNED form (the default) does neither and is unbiased there given
+    # kB (tests/test_chi_noise_floor.py).
     s = spec_obs[band]
     nv = noise_K[band]
 
@@ -644,9 +807,16 @@ def _chi_from_epsilon(
     # correction is not double-counted. K_min is bin first_bin or above, so the
     # correction models all of [0, K_min], bin 1 included.
     K_min = float(K_band[0])
-    correction = _variance_correction(kB, K_max, speed, tau0, _h2, grad_func, K_min=K_min)
-    chi_var = np.trapezoid(np.maximum(s - nv, 0.0), K_band)
-    chi = 6.0 * kappa_T * chi_var * (correction if np.isfinite(correction) else 1.0)
+    if amp is not None:
+        # Signed subtraction over [K_min, K_max], the band its correction used.
+        if not (amp.chi > 0):
+            warnings.warn(_SIGNED_NONPOSITIVE, stacklevel=2)
+            return ChiEpsilonResult(np.nan, kB, K_max, np.zeros_like(K), np.nan, np.nan)
+        chi = amp.chi
+    else:
+        correction = _variance_correction(kB, K_max, speed, tau0, _h2, grad_func, K_min=K_min)
+        chi_var = np.trapezoid(np.maximum(s - nv, 0.0), K_band)
+        chi = 6.0 * kappa_T * chi_var * (correction if np.isfinite(correction) else 1.0)
 
     # Compute fitted Batchelor spectrum for output
     spec_batch = grad_func(K, kB, chi)
@@ -756,6 +926,7 @@ def _mle_fit_kB(
     kappa_T: float = KAPPA_T,
     dof: float = 0.0,
     first_bin: int = FIRST_BIN,
+    noise_subtraction: str = NOISE_SUBTRACTION,
 ) -> ChiFitResult:
     """Maximum-likelihood fit for Batchelor wavenumber kB (Ruddick et al. 2000).
 
@@ -777,6 +948,10 @@ def _mle_fit_kB(
         Kinematic viscosity [m²/s].
     noise_K, H2, tau0, _h2, f_AA, speed, spectrum_model, kappa_T, dof, first_bin
         Same as :func:`_chi_from_epsilon`.
+    noise_subtraction : str
+        Same as :func:`_chi_from_epsilon`; it sets the chi amplitude at the
+        fitted kB and its band, never the kB likelihood, whose bins are still
+        the ones above 2x noise.
 
     Returns
     -------
@@ -784,6 +959,7 @@ def _mle_fit_kB(
         Named tuple: (kB, chi, epsilon, K_max, spec_batch, fom, K_max_ratio,
         var_resolved, mad_shape).
     """
+    signed = validate_noise_subtraction(noise_subtraction, "noise_subtraction") == "signed"
     grad_func, _q = _spectrum_func(spectrum_model)
     grad_func = functools.partial(grad_func, kappa_T=kappa_T)
 
@@ -833,30 +1009,53 @@ def _mle_fit_kB(
     # low-epsilon windows (audit finding) — matching the _iterative_fit path.
     # K_fit_low is bin first_bin or above.
     K_fit_low = float(K[fit_mask][0])
-    correction = _variance_correction(
-        kB_best,
-        K_max_fit,
-        speed,
-        tau0,
-        _h2,
-        grad_func,
-        K_min=K_fit_low,
-    )
-    # The kB LIKELIHOOD above is a sum over selected bins and is unaffected by
-    # mask gaps, but every INTEGRAL below runs on the contiguous band on the
-    # original grid: trapezoid over the subset grid bridges each excluded
-    # interval (see _band_slice, issue #180 F03). The band's endpoints are the
-    # same K_fit_low / K_max_fit the correction already assumes.
-    band = _band_slice(fit_mask)
-    K_band = K[band]
-    if np.isfinite(correction):
-        obs_var = np.trapezoid(np.maximum(spec_obs[band] - noise_K[band], 0), K_band)
-        chi = 6 * kappa_T * obs_var * correction
+    if signed:
+        # The amplitude at the fitted kB: signed subtraction over a band the
+        # MODEL sets, from bin first_bin (issue #284 H1). K_fit_low / K_max_fit
+        # become that band's edges for everything below.
+        in_band = np.flatnonzero(_usable_bins(K, first_bin) & (f_AA / speed >= K))
+        amp = _signed_amplitude(
+            spec_obs, noise_K, K, H2, kB_best, int(in_band[0]), int(in_band[-1]),
+            speed, tau0, _h2, grad_func, kappa_T,
+        )
+        if amp.hi < 0:
+            warnings.warn("Too few valid points for MLE fit", stacklevel=2)
+            return ChiFitResult(np.nan, np.nan, np.nan, np.nan, np.zeros_like(K), np.nan, np.nan)
+        band = slice(int(in_band[0]), amp.hi + 1)
+        K_band = K[band]
+        K_fit_low = float(K_band[0])
+        K_max_fit = float(K_band[-1])
+        if amp.chi > 0:
+            chi = amp.chi
+        else:
+            warnings.warn(_SIGNED_NONPOSITIVE, stacklevel=2)
+            chi = np.nan
     else:
-        chi = chi_obs
+        correction = _variance_correction(
+            kB_best,
+            K_max_fit,
+            speed,
+            tau0,
+            _h2,
+            grad_func,
+            K_min=K_fit_low,
+        )
+        # The kB LIKELIHOOD above is a sum over selected bins and is unaffected by
+        # mask gaps, but every INTEGRAL below runs on the contiguous band on the
+        # original grid: trapezoid over the subset grid bridges each excluded
+        # interval (see _band_slice, issue #180 F03). The band's endpoints are the
+        # same K_fit_low / K_max_fit the correction already assumes.
+        band = _band_slice(fit_mask)
+        K_band = K[band]
+        if np.isfinite(correction):
+            obs_var = np.trapezoid(np.maximum(spec_obs[band] - noise_K[band], 0), K_band)
+            chi = 6 * kappa_T * obs_var * correction
+        else:
+            chi = chi_obs
 
     # Fitted spectrum for output
-    spec_batch = grad_func(K, kB_best, chi)
+    no_chi = signed and not np.isfinite(chi)
+    spec_batch = np.zeros_like(K) if no_chi else grad_func(K, kB_best, chi)
 
     # Figure of merit: observed vs attenuated model (Batchelor * H2 + noise);
     # mad_shape compares the same two spectra bin by bin (see _shape_mad).
@@ -903,6 +1102,7 @@ def _iterative_fit(
     kappa_T: float = KAPPA_T,
     dof: float = 0.0,
     first_bin: int = FIRST_BIN,
+    noise_subtraction: str = NOISE_SUBTRACTION,
 ) -> ChiFitResult:
     """Iterative MLE fitting (Method 2), after Peterson & Fer (2014).
 
@@ -916,17 +1116,25 @@ def _iterative_fit(
 
     What is this package's: the iteration (up to three passes, stopping at a
     1% change in ``kB``), the lower limit ``k_l`` and the correction for the
-    variance below it, the ``2x`` threshold against the electronics noise
-    MODEL (:func:`_valid_wavenumber_mask`), and the minimum of 6 points.
+    variance below it, limits set against the electronics noise MODEL rather
+    than a measured noise spectrum (the ``2x`` threshold of
+    :func:`_valid_wavenumber_mask` for the detection gate and the kB
+    likelihood; ``k_u`` as described below), and the minimum of 6 points.
 
     Three iterations refining the LOWER integration limit
     ``k_l = max(K[first_bin], 3*k_star)`` (with ``k_star = 0.04*kB*sqrt(kappa/nu)``,
     the inertial-convective to viscous-convective transition; source below)
     and applying a model-based correction for the variance
     outside [``k_l``, ``k_u``] and for in-band FP07 attenuation (see
-    :func:`_variance_correction`).  The UPPER limit ``k_u`` is fixed at
-    the last valid wavenumber (noise/anti-aliasing criterion) and is not
-    refined between iterations.
+    :func:`_variance_correction`).  Under ``noise_subtraction="signed"`` the
+    UPPER limit ``k_u`` is set by the model at each iteration's kB
+    (:func:`_signed_amplitude`: the last bin where the model signal is at
+    least a quarter of the noise model) and the noise is subtracted with its sign; under
+    ``"clipped"`` (before issue #284) ``k_u`` is fixed at the last bin of this
+    window above 2x noise and negative differences are set to zero, which is
+    biased high near the noise floor.  The kB likelihood is the same in both
+    and still sums over the bins above 2x noise; the chi that seeds the first
+    kB fit is the clipped integral in both.
 
     Note: ``k_l`` is only the lower edge of the *integration* band, not a hard
     clip — :func:`_variance_correction` adds back the modeled variance below
@@ -960,6 +1168,8 @@ def _iterative_fit(
         Kinematic viscosity [m²/s].
     noise_K, H2, tau0, _h2, f_AA, speed, spectrum_model, kappa_T, dof, first_bin
         Same as :func:`_chi_from_epsilon`.
+    noise_subtraction : str
+        Same as :func:`_chi_from_epsilon`.
 
     Returns
     -------
@@ -967,6 +1177,7 @@ def _iterative_fit(
         Named tuple: (kB, chi, epsilon, K_max, spec_batch, fom, K_max_ratio,
         var_resolved, mad_shape).
     """
+    signed = validate_noise_subtraction(noise_subtraction, "noise_subtraction") == "signed"
     grad_func, _q = _spectrum_func(spectrum_model)
     grad_func = functools.partial(grad_func, kappa_T=kappa_T)
 
@@ -999,6 +1210,16 @@ def _iterative_fit(
         return ChiFitResult(np.nan, np.nan, np.nan, np.nan, np.zeros_like(K), np.nan, np.nan)
 
     k_u = K[valid_idx[-1]]
+    # Signed amplitude (issue #284 H1): the band runs from k_l up to an edge the
+    # model sets, no higher than the last usable bin below K_AA.
+    top = int(np.flatnonzero(usable & (K <= K_AA))[-1])
+
+    def _amplitude(kB: float, k_l: float) -> _Amplitude:
+        return _signed_amplitude(
+            spec_obs, noise_K, K, H2, kB, int(np.searchsorted(K, k_l, side="left")), top,
+            speed, tau0, _h2, grad_func, kappa_T,
+        )
+
     # The refined band's floor: bin first_bin's wavenumber (K[1] before
     # FIRST_BIN). `valid` is a subset of `usable`, so it is non-empty here.
     k_first = K[usable][0]
@@ -1059,6 +1280,14 @@ def _iterative_fit(
         k_l_new = max(k_first, 3 * k_star)
         k_u_new = k_u
 
+        if signed:
+            amp = _amplitude(kB_best, k_l_new)
+            if amp.hi < 0:
+                break
+            # <= 0: the 1e-14 sentinel shapes the next kB fit, as below.
+            chi_obs = amp.chi if amp.chi > 0 else 1e-14
+            continue
+
         # Recompute chi_obs with refined limits
         mask_refined = (k_l_new <= K) & (k_u_new >= K)
         if np.sum(mask_refined) < 3:
@@ -1098,12 +1327,31 @@ def _iterative_fit(
     if np.isfinite(kB_best) and kB_best >= 1:
         k_star = 0.04 * kB_best * np.sqrt(kappa_T / nu)
         k_l_final = max(k_first, 3 * k_star)
-        # Batchelor V_f over the final [k_l_final, k_u] band (eq (18); U4-F1).
+        # Lower edge of V_f. Clipped: k_l itself, which generally falls between
+        # two bins, while its integral and correction use the bins at or above
+        # it and K_min = k_l (left as it was: clipped reproduces main).
+        k_min_vf = k_l_final
+        if signed:
+            # The final band and amplitude at the final kB. Its sign decides:
+            # a result <= 0 is NaN, never an earlier iteration's value.
+            amp = _amplitude(kB_best, k_l_final)
+            if amp.hi >= 0:
+                k_u = float(K[amp.hi])
+                # Signed: the first BIN at or above k_l, where the amplitude's
+                # integral and its correction start (_signed_amplitude's lo),
+                # so chi, the correction and V_f share one band.
+                k_min_vf = float(K[int(np.searchsorted(K, k_l_final, side="left"))])
+                band_has_signal = bool(amp.chi > 0)
+                if band_has_signal:
+                    chi_obs = amp.chi
+                else:
+                    warnings.warn(_SIGNED_NONPOSITIVE, stacklevel=2)
+        # Batchelor V_f over the final [k_min_vf, k_u] band (eq (18); U4-F1).
         var_resolved_val = _batchelor_resolved_fraction(
-            kB_best, k_u, grad_func, K_min=k_l_final
+            kB_best, k_u, grad_func, K_min=k_min_vf
         )
         mask_final = (k_l_final <= K) & (k_u >= K)
-        if np.sum(mask_final) >= 3:
+        if not signed and np.sum(mask_final) >= 3:
             chi_band = (
                 6
                 * kappa_T
@@ -1146,6 +1394,11 @@ def _iterative_fit(
     mad_shape = np.nan
     if np.isfinite(kB_best) and np.isfinite(chi):
         valid_fom = (spec_obs > 2 * noise_K) & usable & (k_u >= K)
+        if signed:
+            # Every usable bin up to k_u: no bin is chosen by its own value.
+            # Wider than the integral's [k_l, k_u] by the bins below k_l, as
+            # the clipped band is.
+            valid_fom = usable & (k_u >= K)
         band_fom = _band_slice(valid_fom)
         K_fom = K[band_fom]
         if K_fom.size >= 3:
