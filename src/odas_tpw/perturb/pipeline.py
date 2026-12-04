@@ -102,7 +102,7 @@ class _StratNotices(list):
     se_basis_logged = False
 
 
-def _log_chi_qc_fallback(chi_ds: xr.Dataset, label: str) -> None:
+def _log_chi_qc_fallback(chi_ds: "xr.Dataset", label: str) -> None:
     """One WARNING for the chiQCFallback windows of a chi product, stating the
     gate ``mk_chi_mean`` applied to it (read back from the product's own
     attributes) and the count the product holds."""
