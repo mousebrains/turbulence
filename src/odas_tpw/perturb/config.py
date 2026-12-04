@@ -296,6 +296,11 @@ DEFAULTS: dict[str, dict] = {
         # (chi.chi.FIRST_BIN, issue #191). At 1,
         # the band before the key existed, it is
         # dropped from the canonical view.
+        "noise_subtraction": "signed",  # How the noise model is subtracted
+        # in the chi amplitude (chi.chi.NOISE_SUBTRACTION,
+        # issue #284). At "clipped", the estimator before
+        # the key existed, it is dropped from the
+        # canonical view.
         "salinity": None,
         "mixing": True,  # Derived mixing quantities (N2, dTdz,
         # K_T, Gamma, K_rho) on the chi grid.
@@ -700,6 +705,10 @@ class _PerturbConfigManager(ConfigManager):
         out = super()._canonicalize_section(section, params)
         if section == "chi" and out.get("first_bin") == 1:
             out = {k: v for k, v in out.items() if k != "first_bin"}
+        # chi.noise_subtraction = "clipped" is the estimator from before the
+        # key existed (issue #284): out of the hash, kept in config.yaml, the same.
+        if section == "chi" and out.get("noise_subtraction") == "clipped":
+            out = {k: v for k, v in out.items() if k != "noise_subtraction"}
         return out
 
     def validate_config(self, config: dict) -> None:
@@ -799,6 +808,11 @@ class _PerturbConfigManager(ConfigManager):
             fft = chi.get("fft_length")
             if isinstance(fft, int) and not isinstance(fft, bool) and fft > 0:
                 check_first_bin_fits(first_bin, fft // 2 + 1, where="chi.first_bin")
+        noise_subtraction = chi.get("noise_subtraction")
+        if noise_subtraction is not None:
+            from odas_tpw.chi.chi import validate_noise_subtraction
+
+            validate_noise_subtraction(noise_subtraction, where="chi.noise_subtraction")
         # stratification.sort / dTdz_source pick a code path by membership, so a
         # typo would otherwise fall through to a default silently.
         strat = config.get("stratification") or {}
@@ -1717,10 +1731,29 @@ chi:
                           # linear detrend leaves bin 1 ~30% low on a red
                           # spectrum (issue #191); 1 reproduces a product
                           # made before bin 1 was dropped
+  noise_subtraction: "signed"  # chi amplitude: signed = noise subtracted
+                          # with its sign over a band the model sets;
+                          # clipped = negative differences zeroed over the
+                          # bins above 2x noise, which reads high near the
+                          # noise floor (issue #284) and reproduces a
+                          # product made before the change
   salinity: null          # viscosity salinity [PSU]: null = fixed 35; a
                           # number = that fixed S; "measured" = per-profile
                           # from JAC_C/JAC_T/P (TEOS-10); "hotel" (or
                           # "hotel:<var>") = a hotel-injected salinity channel
+  spectral_qc: true       # Soft spectral QC on chiMean: a probe enters only
+                          # with fom within a factor 1.15 of 1 AND K_max_ratio
+                          # (K_max/kB) >= 0.5; where NO probe passes, all are
+                          # kept and the window is marked chiQCFallback = 1
+                          # (chiQCFallbackReason says which limit). The limits
+                          # are fixed in code and written to the products'
+                          # chi_spectral_qc_* attributes. Under Method 1 kB
+                          # comes from the shear epsilon and K_max is capped by
+                          # the FP07 band, so the K_max_ratio limit is an UPPER
+                          # LIMIT ON EPSILON (~3e-8 W/kg at 1 m/s): with
+                          # mixing_use_qc_fallback: false, K_T and Gamma exist
+                          # only below it, and K_rho is not gated. See
+                          # docs/mixing_efficiency.md. false = unfiltered chiMean
   mixing_use_qc_fallback: false
                           # May a window kept ONLY by chi's soft spectral-QC
                           # fallback (chiQCFallback == 1 -- NO probe inside the
@@ -1749,7 +1782,7 @@ ctd:
   C_name: "JAC_C"         # conductivity channel
   variables: null         # channels to bin (null = auto-detect)
   method: "mean"          # aggregation method
-  diagnostics: false      # write n_samples, *_std per bin
+  diagnostics: false      # write n_samples, *_std, *_n per bin
 
 speed:
   # Through-water speed source. Computed AFTER the hotel merge, so
@@ -1814,7 +1847,10 @@ binning:
   diss_aggregation: null  # override aggregation for diss
   chi_width: null         # override bin width for chi
   chi_aggregation: null   # override aggregation for chi
-  diagnostics: false      # write n_samples, *_std per bin
+  diagnostics: false      # depth/altitude binning: add n_samples and, per
+                          # variable, *_std and *_n per bin. Chi binned
+                          # products with K_T / Gamma / K_rho carry n_samples,
+                          # K_T_n, Gamma_n and K_rho_n whatever this is
 
 netcdf:
   title: null

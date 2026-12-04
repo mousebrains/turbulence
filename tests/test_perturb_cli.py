@@ -10,6 +10,28 @@ import pytest
 from odas_tpw.perturb.cli import _load_and_merge, build_parser, main
 
 
+def _stage_dirs_for(output_root, config_path=None, stages=()):
+    """The directories `perturb run -c config_path -o output_root` resolves.
+
+    Standalone `perturb bin` / `perturb combo` read only the directories whose
+    signature is the config's own (issue #284 H7), so a test can no longer
+    hand-make an unsigned ``profiles_00``: the pipeline's resolver makes the
+    per-file stage directories here, and *stages* adds binned ones.
+    """
+    from odas_tpw.perturb import config as C
+    from odas_tpw.perturb.pipeline import _setup_output_dirs
+
+    config = _load_and_merge(None if config_path is None else str(config_path))
+    config.setdefault("files", {})["output_root"] = str(output_root)
+    dirs = _setup_output_dirs(config)
+    for stage in stages:
+        section, params, upstream = C.stage_signature(stage, config)
+        dirs[stage] = C.resolve_output_dir(
+            output_root, stage, section, params, upstream=upstream
+        )
+    return dirs
+
+
 class TestBuildParser:
     def test_all_subcommands_exist(self):
         parser = build_parser()
@@ -165,10 +187,22 @@ class TestCmdMerge:
 
 class TestCmdBin:
     def test_empty_dirs(self, tmp_path, capsys):
-        """With no matching dirs, bin should print completion message and not crash."""
+        """With the config's stage dirs present but empty, bin should print
+        the completion message and not crash."""
+        _stage_dirs_for(tmp_path)
         main(["bin", "-o", str(tmp_path)])
         captured = capsys.readouterr()
         assert "Binning complete." in captured.out
+
+    def test_no_upstream_dirs_is_refused(self, tmp_path, capsys):
+        """No per-profile directory for this config: name the missing stages
+        and exit 1 (issue #284 H7; it printed "Binning complete." before)."""
+        with pytest.raises(SystemExit) as exc:
+            main(["bin", "-o", str(tmp_path)])
+        assert exc.value.code == 1
+        err = capsys.readouterr().err
+        assert "profiles: no profiles_NN directory at all" in err
+        assert "diss: no diss_NN directory at all" in err
 
     def test_bin_writes_signatures_with_full_upstream_chain(self, tmp_path):
         """`perturb bin` with populated upstream dirs writes binned dirs whose
@@ -180,9 +214,13 @@ class TestCmdBin:
         import numpy as np
         import xarray as xr
 
+        # chi is off by default, and bin only reads the stages the config runs.
+        cfg = tmp_path / "cfg.yaml"
+        cfg.write_text("chi:\n  enable: true\n", encoding="utf-8")
+        dirs = _stage_dirs_for(tmp_path, cfg)
+
         # Build a minimal profile NetCDF the binner will accept.
-        prof = tmp_path / "profiles_00"
-        prof.mkdir()
+        prof = dirs["profiles"]
         depth = np.linspace(1.0, 5.0, 5)
         prof_ds = xr.Dataset(
             {
@@ -197,8 +235,7 @@ class TestCmdBin:
         prof_ds.to_netcdf(prof / "p001.nc")
 
         # Diss profile: bin_diss expects 1-D epsilonMean(depth) per profile NC.
-        diss = tmp_path / "diss_00"
-        diss.mkdir()
+        diss = dirs["diss"]
         diss_ds = xr.Dataset(
             {
                 "depth": (["time"], depth),
@@ -212,8 +249,7 @@ class TestCmdBin:
         diss_ds.to_netcdf(diss / "p001.nc")
 
         # Chi profile: bin_chi expects 1-D chi/kB per depth.
-        chi = tmp_path / "chi_00"
-        chi.mkdir()
+        chi = dirs["chi"]
         chi_ds = xr.Dataset(
             {
                 "depth": (["time"], depth),
@@ -227,7 +263,7 @@ class TestCmdBin:
         )
         chi_ds.to_netcdf(chi / "p001.nc")
 
-        main(["bin", "-o", str(tmp_path)])
+        main(["bin", "-c", str(cfg), "-o", str(tmp_path)])
 
         for sub, must_contain in (
             ("profiles_binned_00", {"binning", "profiles"}),
@@ -244,10 +280,22 @@ class TestCmdBin:
 
 class TestCmdCombo:
     def test_empty_dirs(self, tmp_path, capsys):
-        """With no matching dirs, combo should print completion message and not crash."""
+        """With the config's stage dirs present but empty (nothing to bin, so
+        no binned dirs), combo should print the completion message and not crash."""
+        _stage_dirs_for(tmp_path)
         main(["combo", "-o", str(tmp_path)])
         captured = capsys.readouterr()
         assert "Combo assembly complete." in captured.out
+
+    def test_no_upstream_dirs_is_refused(self, tmp_path, capsys):
+        """No binned/ctd directory for this config: name them and exit 1
+        (issue #284 H7; it printed "Combo assembly complete." before)."""
+        with pytest.raises(SystemExit) as exc:
+            main(["combo", "-o", str(tmp_path)])
+        assert exc.value.code == 1
+        err = capsys.readouterr().err
+        assert "diss_binned: no diss_binned_NN directory at all" in err
+        assert "ctd: no ctd_NN directory at all" in err
 
     def test_combo_writes_signature_for_each_combo_dir(self, tmp_path):
         """`perturb combo` writes a `.params_sha256_*` file in each combo dir
@@ -259,24 +307,27 @@ class TestCmdCombo:
         # Create one populated upstream binned dir for each of the four
         # combo flavors; the schema is loose enough that combo will accept
         # any 2-D var with bin/profile dims.
-        for sub in ("profiles_binned_00", "diss_binned_00", "chi_binned_00"):
-            d = tmp_path / sub
-            d.mkdir()
+        cfg = tmp_path / "cfg.yaml"
+        cfg.write_text("chi:\n  enable: true\n", encoding="utf-8")
+        dirs = _stage_dirs_for(
+            tmp_path, cfg, ("profiles_binned", "diss_binned", "chi_binned")
+        )
+        for sub in ("profiles_binned", "diss_binned", "chi_binned"):
+            d = dirs[sub]
             ds = xr.Dataset(
                 {"depth": (["bin", "profile"], np.ones((3, 1)))},
                 coords={"bin": np.arange(3.0), "profile": np.arange(1)},
             )
             ds.to_netcdf(d / "binned.nc")
 
-        ctd = tmp_path / "ctd_00"
-        ctd.mkdir()
+        ctd = dirs["ctd"]
         ds = xr.Dataset(
             {"JAC_T": (["time"], np.arange(5.0))},
             coords={"time": np.arange(5.0)},
         )
         ds.to_netcdf(ctd / "file.nc")
 
-        main(["combo", "-o", str(tmp_path)])
+        main(["combo", "-c", str(cfg), "-o", str(tmp_path)])
 
         for combo_name in ("combo", "diss_combo", "chi_combo", "ctd_combo"):
             dirs = sorted(tmp_path.glob(f"{combo_name}_[0-9][0-9]"))
@@ -293,8 +344,9 @@ class TestCmdCombo:
         import numpy as np
         import xarray as xr
 
-        prof_dir = tmp_path / "profiles_binned_00"
-        prof_dir.mkdir()
+        cfg = tmp_path / "cfg.yaml"
+        cfg.write_text("binning:\n  method: time\n", encoding="utf-8")
+        prof_dir = _stage_dirs_for(tmp_path, cfg, ("profiles_binned",))["profiles_binned"]
         for i, t0 in enumerate([0.0, 10.0]):
             ds = xr.Dataset(
                 {"T": (["time"], np.arange(5.0))},
@@ -305,9 +357,6 @@ class TestCmdCombo:
         # The CI environment doesn't carry PyYAML — and ``perturb`` parses
         # configs with ruamel.yaml — so write the config as a plain text
         # YAML literal instead of pulling in a serializer.
-        cfg = tmp_path / "cfg.yaml"
-        cfg.write_text("binning:\n  method: time\n")
-
         main(["combo", "-c", str(cfg), "-o", str(tmp_path)])
 
         combo_dir = sorted(tmp_path.glob("combo_[0-9][0-9]"))[-1]

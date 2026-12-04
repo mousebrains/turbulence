@@ -773,19 +773,14 @@ def _scalars_to_dataarrays(scalars: dict[str, float]) -> dict:
             arr = xr.DataArray(np.float64(scalars[name]), attrs=_LATLON_SCALAR_ATTRS[name])
             out[name] = arr
     if "bottom_depth" in scalars:
+        from odas_tpw.rsi.profile import BOTTOM_DEPTH_ATTRS
+
         # Rides the same per-profile scalar path as lat/lon so `altitude`
         # binning can reach the seabed datum from a diss/chi file, which
         # otherwise carries no record of where the seabed was.
         out["bottom_depth"] = xr.DataArray(
             np.float64(scalars["bottom_depth"]),
-            attrs={
-                "units": "dbar",
-                "long_name": "detected seabed depth for this profile",
-                "comment": (
-                    "BEFORE the bottom.height back-off. "
-                    "Height above bottom = bottom_depth - depth."
-                ),
-            },
+            attrs=dict(BOTTOM_DEPTH_ATTRS),
         )
     return out
 
@@ -2860,8 +2855,11 @@ def _add_mixing_quantities(
         # it, and before issue #180 F04 nothing downstream could tell.
         # `chi.mixing_use_qc_fallback: true` restores the old behaviour.
         chi_for_mix = np.asarray(chi_ds["chiMean"].values, dtype=np.float64).copy()
+        chi_reported = chi_for_mix.copy()
+        fb_excluded = np.zeros(chi_for_mix.shape, dtype=bool)
         if "chiQCFallback" in chi_ds and not use_chi_qc_fallback:
             fb = np.asarray(chi_ds["chiQCFallback"].values).astype(bool)
+            fb_excluded = fb
             n_fb = int(fb.sum())
             if n_fb:
                 chi_for_mix[fb] = np.nan
@@ -2879,8 +2877,39 @@ def _add_mixing_quantities(
             dTdz_se=diag.get("dTdz_se"),
             significance=significance,
         )
+        gate_note = _chi_gate_note(
+            chi_ds.attrs, use_chi_qc_fallback, has_fallback="chiQCFallback" in chi_ds
+        )
+        chi_ds.attrs["chi_mixing_use_qc_fallback"] = "true" if use_chi_qc_fallback else "false"
         var_specs.update(
             {
+                "mixing_flag": _mixing_flag(
+                    chi_ds,
+                    chi_reported,
+                    fb_excluded,
+                    eps_on_chi,
+                    N2,
+                    dTdz,
+                    mix,
+                    N2_se=diag.get("N2_se"),
+                    dTdz_se=diag.get("dTdz_se"),
+                    significance=significance,
+                ),
+                # epsilon over K_T's own sample. Binned next to epsilon_paired it
+                # shows how far the chi QC conditions K_T on epsilon (#284 H2).
+                "epsilon_paired_K_T": (
+                    np.where(np.isfinite(mix.K_T), eps_on_chi, np.nan),
+                    {
+                        "units": "W/kg",
+                        "long_name": "epsilon_paired in the windows that carry a K_T",
+                        "comment": (
+                            "epsilon_paired where K_T is finite, NaN elsewhere. "
+                            "Compare its bin average with epsilon_paired's: the "
+                            "difference is the epsilon of the windows K_T leaves "
+                            "out." + gate_note
+                        ),
+                    },
+                ),
                 # The exact epsilon that entered Gamma/K_rho, stored for
                 # traceability: consumers (e.g. perturb-plot gamma-scaling)
                 # can recompute ratio quantities from the same pairing the
@@ -2907,7 +2936,7 @@ def _add_mixing_quantities(
                         "comment": (
                             "K_T = chi / (2*(dT/dz)^2), Osborn & Cox (1972), "
                             "doi:10.1080/03091927208236085. NaN where "
-                            f"|dT/dz| < 1e-4 K/m{sig_T} (well-mixed)."
+                            f"|dT/dz| < 1e-4 K/m{sig_T} (well-mixed)." + gate_note
                         ),
                         **sig_attr,
                     },
@@ -2922,7 +2951,7 @@ def _add_mixing_quantities(
                             "doi:10.1175/1520-0485(1982)012<0256:DOTROD>2.0.CO;2. "
                             "epsilonMean paired from the nearest dissipation window. "
                             f"NaN where N2 < 1e-9 s-2{sig_N} or |dT/dz| < 1e-4 K/m"
-                            f"{sig_T}. Canonical value ~0.2." + epsilon_provenance
+                            f"{sig_T}. Canonical value ~0.2." + gate_note + epsilon_provenance
                         ),
                         **sig_attr,
                     },
@@ -2939,7 +2968,9 @@ def _add_mixing_quantities(
                             f"is near the canonical 0.2. NaN where N2 < 1e-9 s-2{sig_N} or "
                             "K_rho > 10 m2 s-1 (physically implausible diffusivity: "
                             "the unbounded near-floor-N2 artifact, or contaminated "
-                            "near-surface windows where epsilon is itself spurious)."
+                            "near-surface windows where epsilon is itself spurious). "
+                            "NOT gated by chi's spectral QC, so it is not the same "
+                            "sample of windows as K_T and Gamma: see mixing_flag."
                             + epsilon_provenance
                         ),
                         **sig_attr,
@@ -2961,6 +2992,138 @@ def _add_mixing_quantities(
             n_n2,
         )
     return chi_ds
+
+
+# mixing_flag bits (issue #284 H2): why a chi window lacks K_T, Gamma or K_rho.
+# The first three are chiQCFallbackReason's. uint8, so the binners OR-pool it.
+_MIX_CHI_QC_BITS = 1 | 2 | 4  # chiQCFallbackReason's
+_MIX_CHI_QC_UNSPECIFIED = 4  # withheld by the gate, failing limit not recorded
+_MIX_CHI_MISSING = 8
+_MIX_DTDZ_FLOOR = 16
+_MIX_N2_FLOOR = 32
+_MIX_NO_EPSILON = 64
+_MIX_CEILING = 128
+_MIX_FLAG_MEANINGS = (
+    "chi_qc_no_probe_in_fom_band chi_qc_no_probe_with_K_max_ratio "
+    "chi_qc_no_single_probe_passed_both chiMean_missing dTdz_below_floor "
+    "N2_below_floor no_epsilon above_ceiling"
+)
+
+
+def _chi_gate_note(attrs: dict, use_chi_qc_fallback: bool, has_fallback: bool = False) -> str:
+    """Sentence for K_T / Gamma comments naming the chi QC gate applied to them.
+
+    The gate acts wherever ``chiQCFallback`` is set, so a dataset that carries
+    the variable but not the ``chi_spectral_qc`` attribute (*has_fallback*; one
+    written before the attribute existed) gets the note too, without the limits
+    it does not record. ``chi_spectral_qc = "false"`` means no gate, no note.
+    """
+    recorded = attrs.get("chi_spectral_qc")
+    if str(recorded) != "true" and not (recorded is None and has_fallback):
+        return ""
+    if use_chi_qc_fallback:
+        return (
+            " Windows in which no probe passed chi's spectral QC (chiQCFallback=1) "
+            "are INCLUDED (chi.mixing_use_qc_fallback: true)."
+        )
+    if "chi_spectral_qc_fom_limit" in attrs and "chi_spectral_qc_K_max_ratio_min" in attrs:
+        limits = (
+            f": fom within a factor {float(attrs['chi_spectral_qc_fom_limit']):.4g} of 1 "
+            f"and K_max_ratio >= {float(attrs['chi_spectral_qc_K_max_ratio_min']):.4g}. "
+        )
+    else:
+        limits = "; the chi dataset does not record the limits it applied. "
+    return (
+        " NaN also where no probe passed chi's spectral QC (chiQCFallback=1)" + limits +
+        "Under Method 1 the K_max_ratio limit is an upper limit on EPSILON, so "
+        "statistics of this variable are conditioned on low epsilon: see "
+        "mixing_flag and docs/mixing_efficiency.md."
+    )
+
+
+def _mixing_flag(
+    chi_ds,
+    chi_reported,
+    fb_excluded,
+    eps_on_chi,
+    N2,
+    dTdz,
+    mix,
+    N2_se=None,
+    dTdz_se=None,
+    significance: float = 0.0,
+):
+    """``(values, attrs)`` of the per-window ``mixing_flag`` bitfield.
+
+    *chi_reported* is chiMean as stored; *fb_excluded* marks the windows whose
+    chi was withheld from the coefficients (soft-QC fallback windows, unless
+    ``chi.mixing_use_qc_fallback``). The floors are read back from
+    :func:`mixing_coefficients`' own defaults, the ones *mix* was built with.
+    *N2_se*, *dTdz_se* and *significance* are the ones passed to it too: a
+    gradient that fails its significance test is "below its floor" here, as it
+    is there (#284 H3), not a coefficient over its ceiling.
+    """
+    import numpy as np
+
+    from odas_tpw.processing.mixing import DEFAULT_DTDZ_MIN, DEFAULT_N2_MIN
+
+    n = chi_reported.shape[0]
+    flag = np.zeros(n, dtype=np.uint8)
+    fb_excluded = np.asarray(fb_excluded, dtype=bool)
+    if "chiQCFallbackReason" in chi_ds:
+        reason = np.asarray(chi_ds["chiQCFallbackReason"].values).astype(np.uint8)
+        flag[fb_excluded] |= reason[fb_excluded] & np.uint8(_MIX_CHI_QC_BITS)
+    # 0 must mean "all three present" whatever the input: a window withheld by
+    # the gate with no recorded reason (a chi dataset from before
+    # chiQCFallbackReason) gets bit 4. "No single probe passed both limits" is
+    # what chiQCFallback = 1 means, so the bit is true of it; which limit failed
+    # is then unknown, and the comment below says so.
+    unexplained = fb_excluded & ((flag & np.uint8(_MIX_CHI_QC_BITS)) == 0)
+    flag[unexplained] |= np.uint8(_MIX_CHI_QC_UNSPECIFIED)
+    with np.errstate(invalid="ignore"):
+        chi_ok = np.isfinite(chi_reported) & (chi_reported > 0)
+        grad_ok = np.isfinite(dTdz) & (np.abs(dTdz) >= DEFAULT_DTDZ_MIN)
+        strat_ok = np.isfinite(N2) & (DEFAULT_N2_MIN <= N2)
+        eps_ok = np.isfinite(eps_on_chi) & (eps_on_chi > 0)
+        if significance > 0 and dTdz_se is not None:
+            grad_ok &= np.abs(dTdz) >= significance * np.asarray(dTdz_se, dtype=float)
+        if significance > 0 and N2_se is not None:
+            strat_ok &= significance * np.asarray(N2_se, dtype=float) <= N2
+    flag[~chi_ok] |= _MIX_CHI_MISSING
+    flag[~grad_ok] |= _MIX_DTDZ_FLOOR
+    flag[~strat_ok] |= _MIX_N2_FLOOR
+    flag[~eps_ok] |= _MIX_NO_EPSILON
+    # A coefficient whose every input was usable and that is still NaN was
+    # masked by its sanity ceiling.
+    chi_used = chi_ok & ~fb_excluded
+    ceiling = (
+        (chi_used & grad_ok & ~np.isfinite(mix.K_T))
+        | (chi_used & grad_ok & strat_ok & eps_ok & ~np.isfinite(mix.Gamma))
+        | (strat_ok & eps_ok & ~np.isfinite(mix.K_rho))
+    )
+    flag[ceiling] |= _MIX_CEILING
+    attrs = {
+        "units": "1",
+        "long_name": "why K_T, Gamma or K_rho is absent from this window",
+        "flag_masks": np.array([1, 2, 4, 8, 16, 32, 64, 128], dtype=np.uint8),
+        "flag_meanings": _MIX_FLAG_MEANINGS,
+        "comment": (
+            "0: K_T, Gamma and K_rho are all present. Bits 1, 2, 4 (no K_T, no "
+            "Gamma): no probe passed chi's soft spectral QC, with "
+            "chiQCFallbackReason's meanings; set only where that withheld chiMean "
+            "from the coefficients. 4 without 1 or 2 says only that no single "
+            "probe passed both limits: each was met by a different probe, or, in "
+            "a file with no chiQCFallbackReason, the failing limit was not "
+            "recorded. 8 (no K_T, no Gamma): chiMean is not a "
+            "positive number. 16 (no K_T, no Gamma): |dT/dz| below its floor. 32 "
+            "(no Gamma, no K_rho): N2 below its floor. 64 (no Gamma, no K_rho): "
+            "no epsilon paired. 128: a coefficient exceeded its sanity ceiling. "
+            "K_rho ignores bits 1-16, so K_T and K_rho are different samples of "
+            "windows wherever those are set. In a binned product the bits are "
+            "OR-pooled: set if ANY window in the bin has them."
+        ),
+    }
+    return flag, attrs
 
 
 def _nan_excluded_probes(ds, excluded_probes: list[str], file_label: str) -> None:
@@ -4493,6 +4656,7 @@ def process_file(
                             _atomic_to_netcdf(chi_ds, out_path)
                             result["chi"].append(str(out_path))
                             _tally_noise_defaults(result, chi_ds.attrs)
+                            _tally_mixing_gate(result, chi_ds)
                     except Exception as exc:
                         logger.error("chi for %s: %s", Path(prof_path).name, exc)
                         result.setdefault("errors", []).append(f"chi {Path(prof_path).name}: {exc}")
@@ -5219,6 +5383,90 @@ def _tally_noise_defaults(result: dict, attrs: dict[str, Any]) -> None:
             result.setdefault("fp07_noise_defaults", {})[str(key)[len(prefix):]] = str(value)
 
 
+# Fraction of a run's chi windows (finite chiMean and epsilon) left without a
+# K_T by the K_max_ratio limit above which the run summary says so (#284 H2).
+# Those windows are the top of the epsilon distribution, and epsilon is close
+# to lognormal: with sigma_ln = 1.5 (2.0) the top 10% of windows carries
+# Phi(sigma_ln - 1.28) = 59% (76%) of the arithmetic mean, so at 10% excluded
+# an average over K_T's sample has lost most of the dissipation.
+_MIXING_GATE_NOTICE_FRACTION = 0.10
+# The chi products' ``chi_method`` attribute (rsi/chi_io.py).
+_CHI_METHOD_EPSILON = "epsilon"
+_CHI_METHOD_FIT = "fit"
+
+
+def _tally_mixing_gate(result: dict, chi_ds) -> None:
+    """Add one chi product's K_max_ratio-gate counts to ``result["chi_mixing_gate"]``.
+
+    Counted over the windows with a finite chiMean and epsilon_paired: ``n``,
+    ``n_kmr`` (no K_T because no probe reached the K_max_ratio minimum) and
+    ``eps_max_gamma`` (the largest epsilon that carries a Gamma, 0 if none),
+    and ``methods``, the products' ``chi_method`` values ("epsilon" = Method 1,
+    "fit" = Method 2; "unknown" when a product does not say).
+    Nothing is recorded for a product without the mixing quantities.
+    """
+    import numpy as np
+
+    if not all(v in chi_ds for v in ("mixing_flag", "chiMean", "epsilon_paired", "Gamma")):
+        return
+    eps = np.asarray(chi_ds["epsilon_paired"].values, dtype=np.float64)
+    base = np.isfinite(np.asarray(chi_ds["chiMean"].values, dtype=np.float64)) & np.isfinite(eps)
+    kmr = (np.asarray(chi_ds["mixing_flag"].values).astype(np.uint8) & 2) != 0
+    with_gamma = base & np.isfinite(np.asarray(chi_ds["Gamma"].values, dtype=np.float64))
+    rec = result.setdefault(
+        "chi_mixing_gate", {"n": 0, "n_kmr": 0, "eps_max_gamma": 0.0, "methods": []}
+    )
+    method = str(chi_ds.attrs.get("chi_method", "unknown"))
+    if method not in rec.setdefault("methods", []):
+        rec["methods"].append(method)
+    rec["n"] += int(base.sum())
+    rec["n_kmr"] += int((base & kmr).sum())
+    if with_gamma.any():
+        rec["eps_max_gamma"] = max(rec["eps_max_gamma"], float(eps[with_gamma].max()))
+
+
+def _mixing_gate_notices(outcomes: dict[str, dict]) -> list[str]:
+    """Run-summary line when chi's K_max_ratio limit conditions K_T on epsilon (#284 H2).
+
+    *outcomes* maps a file's output stem to its ``result["chi_mixing_gate"]``.
+    One line for the run, when more than ``_MIXING_GATE_NOTICE_FRACTION`` of the
+    windows lost their K_T to the limit. Only files processed this run count.
+
+    What the limit selects on depends on the chi method. Under Method 1
+    (``chi_method = "epsilon"``) kB comes from the shear epsilon, so the limit
+    is an epsilon ceiling and the line gives the largest epsilon carrying a
+    Gamma. Under Method 2 (``"fit"``) kB is fitted to the temperature spectrum:
+    the limit excludes by the fitted kB, there is no epsilon ceiling, and the
+    line does not claim one.
+    """
+    n = sum(int(r.get("n", 0)) for r in outcomes.values())
+    n_kmr = sum(int(r.get("n_kmr", 0)) for r in outcomes.values())
+    if n == 0 or n_kmr <= _MIXING_GATE_NOTICE_FRACTION * n:
+        return []
+    head = (
+        f"chi spectral QC: {n_kmr} of {n} chi windows ({100.0 * n_kmr / n:.0f}%) have no "
+        "K_T or Gamma because no probe reached the K_max_ratio minimum"
+    )
+    tail = "K_rho is not gated (see mixing_flag, docs/mixing_efficiency.md) (#284)"
+    methods = {str(m) for r in outcomes.values() for m in r.get("methods", [])}
+    if methods == {_CHI_METHOD_FIT}:
+        return [
+            f"{head}. Method 2 (kB fitted to the temperature spectrum): K_T and Gamma are "
+            f"conditioned on a low fitted kB, not on the shear epsilon, and {tail}"
+        ]
+    eps_max = max(float(r.get("eps_max_gamma", 0.0)) for r in outcomes.values())
+    top = f"{eps_max:.1e} W/kg" if eps_max > 0 else "none (no window carries a Gamma)"
+    if methods == {_CHI_METHOD_EPSILON}:
+        why = "Method 1 (kB from the shear epsilon): K_T and Gamma are conditioned on low epsilon"
+    else:
+        why = (
+            "Where chi is Method 1 (kB from the shear epsilon) K_T and Gamma are "
+            "conditioned on low epsilon; where it is Method 2, on a low fitted kB (chi "
+            f"methods in this run: {', '.join(sorted(methods)) or 'not recorded'})"
+        )
+    return [f"{head}; largest epsilon still carrying a Gamma: {top}. {why} and {tail}"]
+
+
 def _noise_default_notices(outcomes: dict[str, dict[str, str]]) -> list[str]:
     """Run-summary lines for chi noise models on generic defaults (issue #282).
 
@@ -5750,6 +5998,7 @@ def run_pipeline(config: dict, p_files: list[Path] | None = None) -> PipelineRes
     # directories are different files (_source_output_stem).
     slow_outcomes: dict[str, dict] = {}
     noise_default_outcomes: dict[str, dict[str, str]] = {}
+    mixing_gate_outcomes: dict[str, dict] = {}
     # A file the cache skipped keeps its recorded slow-path outcome, so its
     # notices (a guard that flagged a swap) recur in every run's summary.
     slow_cfg_keys = {
@@ -5789,6 +6038,8 @@ def run_pipeline(config: dict, p_files: list[Path] | None = None) -> PipelineRes
                 slow_outcomes[_output_stem(p_path)] = result["fp07_slow_response"]
             if isinstance(result, dict) and result.get("fp07_noise_defaults"):
                 noise_default_outcomes[_output_stem(p_path)] = result["fp07_noise_defaults"]
+            if isinstance(result, dict) and result.get("chi_mixing_gate"):
+                mixing_gate_outcomes[_output_stem(p_path)] = result["chi_mixing_gate"]
     else:
         # Spawn workers each get a per-pid log file inside <output_root>/logs/
         # so multi-process runs are diagnosable.  ``run_stamp`` is the parent
@@ -5835,6 +6086,8 @@ def run_pipeline(config: dict, p_files: list[Path] | None = None) -> PipelineRes
                         noise_default_outcomes[_output_stem(p)] = result[
                             "fp07_noise_defaults"
                         ]
+                    if isinstance(result, dict) and result.get("chi_mixing_gate"):
+                        mixing_gate_outcomes[_output_stem(p)] = result["chi_mixing_gate"]
                 except Exception as exc:
                     # The worker died rather than returning a result, so its own
                     # `errors` list never made it back; record the future's
@@ -5861,6 +6114,7 @@ def run_pipeline(config: dict, p_files: list[Path] | None = None) -> PipelineRes
         config.get("instruments"), {_instrument_key(p) for p in p_files}, slow_outcomes
     )
     outcome.notices += _noise_default_notices(noise_default_outcomes)
+    outcome.notices += _mixing_gate_notices(mixing_gate_outcomes)
     # Whole and at WARNING: the summary clips each line (a file list is longer
     # than that) and is logged at INFO on a run with no errors, which
     # `--log-level warning` would hide.

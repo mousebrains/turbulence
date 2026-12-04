@@ -15,7 +15,13 @@ import numpy as np
 import xarray as xr
 
 from odas_tpw._version_info import stamp_provenance
-from odas_tpw.chi.chi import FIRST_BIN, check_first_bin_fits, validate_first_bin
+from odas_tpw.chi.chi import (
+    FIRST_BIN,
+    NOISE_SUBTRACTION,
+    check_first_bin_fits,
+    validate_first_bin,
+    validate_noise_subtraction,
+)
 from odas_tpw.chi.l2_chi import L2ChiParams, process_l2_chi
 from odas_tpw.chi.l3_chi import process_l3_chi
 from odas_tpw.chi.l4_chi import (
@@ -46,8 +52,8 @@ _CHI_HP_CUT = 0.25
 # (K_T/Gamma) are the SINGLE source of truth in l4_chi.py (imported above), so
 # the reported L4ChiData.chi_final and the mixing products here are guaranteed
 # to filter with identical limits — they cannot drift out of sync. The band
-# mirrors the chi-from-epsilon fom_limit in window.py and the K_max_ratio < 0.5
-# "most variance extrapolated" convention (see CLAUDE.md).
+# mirrors the chi-from-epsilon fom_limit in window.py and the K_max_ratio >= 0.5
+# convention (77% of the model variance in band; see CLAUDE.md).
 
 
 def _qc_chi_final(
@@ -243,6 +249,7 @@ def run_pipeline(
     spectrum_model: str = "kraichnan",
     fit_method: str = "iterative",
     chi_first_bin: int = FIRST_BIN,
+    chi_noise_subtraction: str = NOISE_SUBTRACTION,
     # Chain selection
     compute_chi_epsilon: bool = True,
     compute_chi_fit: bool = False,
@@ -301,6 +308,10 @@ def run_pipeline(
         ``N2 >= significance * N2_se`` (``[stratification] significance``;
         None = :data:`odas_tpw.processing.mixing.DEFAULT_SIGNIFICANCE`; 0 = no
         gate).
+    chi_noise_subtraction : str
+        How the noise model is subtracted in the chi amplitude (``[chi]
+        noise_subtraction``; :data:`odas_tpw.chi.chi.NOISE_SUBTRACTION`, issue
+        #284). ``"clipped"`` reproduces a product from before the change.
     (all other params documented in plan)
 
     Returns
@@ -321,6 +332,9 @@ def run_pipeline(
     chi_first_bin = validate_first_bin(chi_first_bin, where="chi_first_bin")
     check_first_bin_fits(chi_first_bin, chi_fft_length // 2 + 1, where="chi_first_bin")
     sort_resolution, significance = resolve_stratification_options(sort_resolution, significance)
+    chi_noise_subtraction = validate_noise_subtraction(
+        chi_noise_subtraction, where="chi_noise_subtraction"
+    )
 
     if diss_length is None:
         diss_length = 4 * fft_length
@@ -381,6 +395,7 @@ def run_pipeline(
                 spectrum_model=spectrum_model,
                 fit_method=fit_method,
                 chi_first_bin=chi_first_bin,
+                chi_noise_subtraction=chi_noise_subtraction,
                 compute_chi_epsilon=compute_chi_epsilon,
                 compute_chi_fit=compute_chi_fit,
                 bin_size=bin_size,
@@ -426,6 +441,7 @@ def _pipeline_one_file(
     spectrum_model: str,
     fit_method: str,
     chi_first_bin: int,
+    chi_noise_subtraction: str,
     compute_chi_epsilon: bool,
     compute_chi_fit: bool,
     bin_size: float,
@@ -583,6 +599,7 @@ def _pipeline_one_file(
             spectrum_model=spectrum_model,
             fit_method=fit_method,
             chi_first_bin=chi_first_bin,
+            chi_noise_subtraction=chi_noise_subtraction,
             compute_chi_epsilon=compute_chi_epsilon,
             compute_chi_fit=compute_chi_fit,
             bin_size=bin_size,
@@ -640,6 +657,7 @@ def _process_profile(
     spectrum_model: str,
     fit_method: str,
     chi_first_bin: int,
+    chi_noise_subtraction: str,
     compute_chi_epsilon: bool,
     compute_chi_fit: bool,
     bin_size: float,
@@ -747,6 +765,7 @@ def _process_profile(
                         spectrum_model=spectrum_model,
                         f_AA=f_AA,
                         first_bin=chi_first_bin,
+                        noise_subtraction=chi_noise_subtraction,
                     )
                     n_valid = np.sum(np.isfinite(l4_chi_eps.chi_final))
                     logger.info(f"Chi (Method 1): {n_valid} valid estimates")
@@ -762,6 +781,7 @@ def _process_profile(
                         fit_method=fit_method,
                         f_AA=f_AA,
                         first_bin=chi_first_bin,
+                        noise_subtraction=chi_noise_subtraction,
                     )
                     n_valid = np.sum(np.isfinite(l4_chi_fit_result.chi_final))
                     logger.info(f"Chi (Method 2): {n_valid} valid estimates")
@@ -1067,6 +1087,12 @@ def _process_profile(
         binned.attrs["profile_number"] = prof_num
         binned.attrs["source_file"] = p_path.name
         binned.attrs["bin_size"] = bin_size
+        # How the binned chi's noise was subtracted, by the L4 chi file's rule:
+        # absent means clipped (the estimator before the key, issue #284).
+        if chi_primary is not None and have_chi:
+            noise_subtraction = getattr(chi_primary, "noise_subtraction", None)
+            if noise_subtraction is not None and noise_subtraction != "clipped":
+                binned.attrs["noise_subtraction"] = str(noise_subtraction)
 
         stamp_provenance(binned.attrs, "binning (L5)", inherit=False)
         binned.to_netcdf(prof_dir / "L5_binned.nc")
@@ -1402,6 +1428,11 @@ def _write_l4_chi(
     first_bin = getattr(l4_chi, "first_bin", None)
     if first_bin is not None and first_bin != 1:
         ds.attrs["first_bin"] = int(first_bin)
+    # How the noise was subtracted (issue #284), as chi_io records it: only a
+    # value other than "clipped", so the attr's absence means clipped.
+    noise_subtraction = getattr(l4_chi, "noise_subtraction", None)
+    if noise_subtraction is not None and noise_subtraction != "clipped":
+        ds.attrs["noise_subtraction"] = str(noise_subtraction)
     if temperature_source is not None:
         ds.attrs["temperature_source"] = temperature_source
     if temperature_qc is not None:

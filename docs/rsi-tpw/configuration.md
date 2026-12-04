@@ -95,6 +95,7 @@ Controls computation of the thermal variance dissipation rate (chi) from FP07 th
 | `fit_method` | string | `"iterative"` | Method 2 spectral fitting algorithm. `"iterative"`: Iterative integration (Peterson & Fer 2014). `"mle"`: Maximum Likelihood Estimation (Ruddick et al. 2000). Only used when epsilon is not provided. |
 | `spectrum_model` | string | `"kraichnan"` | Theoretical temperature gradient spectrum model. `"batchelor"`: Gaussian rolloff (Batchelor 1959). `"kraichnan"`: Exponential rolloff (Bogucki et al. 1997). |
 | `first_bin` | int | `2` | Lowest FFT bin any chi estimate uses (DC = 0; must be >= 1). The per-segment linear detrend leaves bin 1 off the spectrum at its own wavenumber, ~30% low on the red spectra real data carry (issue #191; [chi_mathematics.md](../chi_mathematics.md#lowest-usable-bin-first_bin)). `1` reproduces a chi product made before bin 1 was dropped and keeps that run's output-directory hash; any other value is hashed and recorded in the chi file's `first_bin` attribute. Also honored by `rsi-tpw pipeline`. |
+| `noise_subtraction` | str | `signed` | How the noise model is subtracted in the chi amplitude (issue #284; [chi_mathematics.md](../chi_mathematics.md#noise-subtraction-and-the-band-noise_subtraction)). `signed`: with its sign, over a band the model sets, so the estimate is unbiased near the noise floor and a window whose result is <= 0 is NaN. `clipped`: negative differences set to zero over the bins of each window above 2x noise, which reads high near the floor (1.2-2.2x at chi = 1e-10 K^2/s on a glider, 1.02-1.15x on a VMP); it reproduces a chi product made before the change and keeps that run's output-directory hash. `signed` is hashed and recorded in the chi file's `noise_subtraction` attribute; no attribute means clipped. Also honored by `rsi-tpw pipeline`, whose L4 chi, L5 and L6 files carry the attribute (L6: `mixed` if its profiles differ). Under `signed` the `K_max_ratio >= 0.5` gate on `K_T` / `Gamma` becomes a cut on chi at a given epsilon ([chi_mathematics.md](../chi_mathematics.md#what-the-k_max_ratio-floor-selects)). The viewers (`ql`, `dl`) always show `signed`. |
 | `salinity` | float \| `"measured"` | `null` | Salinity for computing kinematic viscosity: a fixed PSU value, or `"measured"` (see the `epsilon` section). If `null`, uses simplified S = 35 formula. |
 | `temperature` | string \| float | `"auto"` | Reference-temperature source for viscosity/κ_T and `T_mean` (same semantics as the `epsilon` section). |
 | `conductivity` | string | `"auto"` | Conductivity channel behind `salinity: "measured"` (same semantics as the `epsilon` section). |
@@ -199,6 +200,12 @@ chi:
                         # linear detrend leaves bin 1 ~30% low on a red
                         # spectrum (issue #191); 1 reproduces a product
                         # made before bin 1 was dropped
+  noise_subtraction: signed  # chi amplitude: signed = noise subtracted with
+                        # its sign over a band the model sets; clipped =
+                        # negative differences zeroed over the bins above 2x
+                        # noise, which reads high near the noise floor
+                        # (issue #284) and reproduces a product made
+                        # before the change
   salinity: null        # PSU value, or "measured" (JAC/selected C+T) (null = 35, fixed S)
   temperature: auto     # reference temperature for viscosity/kappa_T: auto =
                         # first plausible of T1..Tn, T, JAC_T; a channel name

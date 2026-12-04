@@ -869,6 +869,7 @@ def _cmd_pipeline(args: argparse.Namespace) -> None:
         # reproduce the stratification and gate from before 2026-12.
         "sort_resolution": strat_merged.get("sort_resolution"),
         "significance": strat_merged.get("significance"),
+        "chi_noise_subtraction": chi_merged.get("noise_subtraction"),
     }
     # Remove None values (run_pipeline's own defaults apply: W_min resolves
     # per file from the vehicle direction, speed_method falls to "pressure")

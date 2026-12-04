@@ -299,9 +299,12 @@ serves both stages (there is no `chi.T_source`).
 | `fit_method` | string | `"iterative"` | Method 2 fitting: `iterative` or `mle` (ignored when `use_epsilon: true`) |
 | `spectrum_model` | string | `"kraichnan"` | Theoretical spectrum: `batchelor` or `kraichnan` |
 | `first_bin` | int | `2` | Lowest FFT bin any chi estimate uses (DC = 0; must be >= 1). The per-segment linear detrend leaves bin 1 off the spectrum at its own wavenumber, ~30% low on the red spectra real data carry (issue #191; [chi_mathematics.md](../chi_mathematics.md#lowest-usable-bin-first_bin)). `1` reproduces a chi product made before bin 1 was dropped, and is left out of the stage signature; any other value is hashed and recorded in the chi file's `first_bin` attribute |
+| `noise_subtraction` | str | `signed` | How the noise model is subtracted in the chi amplitude (issue #284; [chi_mathematics.md](../chi_mathematics.md#noise-subtraction-and-the-band-noise_subtraction)). `signed`: with its sign, over a band the model sets, so the estimate is unbiased near the noise floor and a window whose result is <= 0 is NaN. `clipped`: negative differences set to zero over the bins of each window above 2x noise, which reads high near the floor (1.2-2.2x at chi = 1e-10 K^2/s on a glider, 1.02-1.15x on a VMP); it reproduces a chi product made before the change, and the key is left out of the configuration part of the stage signature, as before it existed (the other part, the engine fingerprint, changes with any edit to the engine's source, this one included, so a `clipped` rerun still lands in a new `chi_NN` unless `$ODAS_TPW_ENGINE_FINGERPRINT` is pinned). `signed` is hashed and recorded in the `noise_subtraction` attribute of the chi files and of `chi_binned` / `chi_combo` (`mixed` where signed and clipped inputs were aggregated; no attribute means clipped). Under `signed` the `K_max_ratio >= 0.5` gate on `K_T` / `Gamma` becomes a cut on chi at a given epsilon ([chi_mathematics.md](../chi_mathematics.md#what-the-k_max_ratio-floor-selects)). |
 | `salinity` | float \| `"measured"` \| `"hotel"` \| `null` | `null` | Salinity [PSU] for the viscosity in the chi spectral fit. `null` = fixed 35; a number = that fixed value; `"measured"` = per-profile practical salinity from the profile's own `JAC_C`/`JAC_T`/`P` (TEOS-10); `"hotel"` (or `"hotel:<var>"`) = a [hotel](#hotel--hotel-file-external-telemetry)-injected salinity channel |
 | `mixing` | bool | `true` | Append derived mixing quantities (`N2`, `dTdz`, `K_T`, `Gamma`, `K_rho`, plus the paired `epsilon_paired` for traceability) to the chi NetCDFs, on the chi window grid. The `N2` salinity follows the `stratification.salinity` setting (conductivity by default, or a hotel channel); see [mixing_efficiency.md](../mixing_efficiency.md) for definitions and masking |
 | `chi_minimum` | float | `1e-13` | Floor for `mk_chi_mean`: values <= this go to NaN |
+| `spectral_qc` | bool | `true` | Soft spectral QC on `chiMean`: a probe enters only with `fom` in `[1/1.15, 1.15]` **and** `K_max_ratio >= 0.5` (limits fixed in code, `chi/l4_chi.py`, the ones `rsi-tpw`'s `chi_final` uses; written to the products as `chi_spectral_qc_fom_limit` / `chi_spectral_qc_K_max_ratio_min`). Where no probe passes, all are kept and the window is marked `chiQCFallback = 1`, with `chiQCFallbackReason` naming the limit. Under Method 1 the `K_max_ratio` limit is an upper limit on epsilon: see [the conditioning of `K_T` and `Gamma`](../mixing_efficiency.md#k_t-and-gamma-are-conditioned-on-low-epsilon). `false` = unfiltered `chiMean`, and nothing is withheld from `K_T` / `Gamma` |
+| `mixing_use_qc_fallback` | bool | `false` | May a window with `chiQCFallback = 1` feed `K_T` and `Gamma`? `false`: `chiMean` is still reported there, `K_T` and `Gamma` are NaN, and `mixing_flag` says why. `K_rho` is not gated either way, so with `false` one bin's `K_T` and `K_rho` average different windows (`K_T_n`, `K_rho_n`, `n_samples` in the depth- and altitude-binned products and their combos, with or without `binning.diagnostics`; a time-binned chi product does not exist until the time-binning fix of issue #284, M17). `true` builds them from every window (the behavior before issue #180 F04) |
 | `fom_max` | float | `null` | Per-probe figure-of-merit cut (null = no cut). Same mechanism as `epsilon.fom_max` but on the chi NetCDFs: NaNs `chi[probe,seg]` / `chi_N` where `fom[probe,seg]` >= `fom_max` |
 | `diagnostics` | bool | `false` | Include diagnostic variables |
 
@@ -319,7 +322,7 @@ Controls time-binning of CTD channels per file.
 | `C_name` | string | `"JAC_C"` | Conductivity channel name |
 | `variables` | list | `null` | Explicit list of channels to bin (null = auto-detect) |
 | `method` | string | `"mean"` | Aggregation method: `"mean"` or `"median"` |
-| `diagnostics` | bool | `false` | Include diagnostic variables (n_samples, *_std) |
+| `diagnostics` | bool | `false` | Include diagnostic variables (`n_samples`, `*_std`, `*_n`) |
 
 ---
 
@@ -395,14 +398,14 @@ Controls binning of per-profile and per-diss NetCDFs.
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `method` | string | `"depth"` | Binning method: `"depth"` or `"time"` |
+| `method` | string | `"depth"` | Binning method: `"depth"`, `"time"`, or `"altitude"` (height above the detected seabed; needs `bottom.enable: true`). The per-profile datum `bottom_depth` is a **pressure in dbar**, so the height is `z(bottom_depth) - z(P)` with both converted to meters at the profile's latitude (`gsw.z_from_p`). Before issue #284 the datum was subtracted in dbar from a depth in meters, which put every window high by ~0.7% of the water depth (+0.13 m in 19 m of water): altitude-binned products made before that fix need `perturb bin` + `perturb combo` (or `perturb run`) again; the per-profile files are unchanged. The zero is the pressure port where the bottom stage detected the seabed, not the probes at the sediment. |
 | `width` | float | `1.0` | Bin width [m for depth, s for time] |
 | `aggregation` | string | `"mean"` | Aggregation: `"mean"` or `"median"` |
 | `diss_width` | float | `null` | Override bin width for diss (null = use `width`) |
 | `diss_aggregation` | string | `null` | Override aggregation for diss |
 | `chi_width` | float | `null` | Override bin width for chi |
 | `chi_aggregation` | string | `null` | Override aggregation for chi |
-| `diagnostics` | bool | `false` | Include diagnostic variables |
+| `diagnostics` | bool | `false` | Depth and altitude binning: add `n_samples` (samples in the bin) and, per variable, `*_std` and `*_n` (finite samples averaged). Not implemented for time binning (a warning says so). A chi binned product with the mixing quantities carries `n_samples`, `K_T_n`, `Gamma_n` and `K_rho_n` **whatever this is** (see [`chi.mixing_use_qc_fallback`](#chi--thermal-variance-dissipation-rate)); only there does `n_samples` have `units` and a `long_name` ("number of chi windows in the bin") |
 
 ---
 
@@ -882,9 +885,11 @@ instruments:
 - chi divides the bead's observed **and** noise spectra by `|H_slow|^2` in
   every bin, unweighted, before anything else uses them (both methods, the
   detection gate, band, fom, K_max_ratio). Each bin keeps its S/N: under
-  Method 1 the gates, band, K_max and K_max_ratio are unchanged and chi rises
-  by a weighted mean of 1/e over the band (1.18-1.30x for T2005); under
-  Method 2 the fitted kB moves too. The stored spectra stay raw.
+  Method 1 the detection gate is unchanged, K_max is unchanged or one bin
+  lower (the band's edge is set by the model against the divided noise,
+  issue #284), and where the band is the same chi rises by a weighted mean
+  of 1/e over it (1.18-1.30x for T2005); under Method 2 the fitted kB moves
+  too. The stored spectra stay raw.
 - **Calibrated temperature only** (`fp07.calibrate: true`, or `fp07-cal`
   patched files): `|H_slow(0)| = 1` is relative to the DC level that
   calibration fixes.
@@ -926,4 +931,4 @@ instruments:
 
 ## Diagnostics
 
-Several sections include a `diagnostics` flag. When set to `true`, additional diagnostic variables (standard deviations, sample counts, etc.) are included in the output. Toggling diagnostics does **not** create a new output directory — the hash excludes the `diagnostics` key.
+Several sections include a `diagnostics` flag. When set to `true`, additional diagnostic variables (standard deviations, sample counts, etc.) are included in the output. The chi binned and combo products' `n_samples`, `K_T_n`, `Gamma_n` and `K_rho_n` are not diagnostics in this sense: they are always written. Toggling diagnostics does **not** create a new output directory — the hash excludes the `diagnostics` key.
