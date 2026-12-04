@@ -1302,13 +1302,14 @@ def _iterative_fit(
     kB_best = np.nan
     kB_prev = np.nan
     epsilon = np.nan
-    # True once the refined integration band carries above-noise variance.
-    # If it never does (every in-band bin has Phi_obs <= Phi_noise), the
-    # window is below the detection limit and chi must be NaN, NOT the
-    # 1e-14 sentinel that chi_obs falls back to for model shaping.
+    # True once the band at the RETURNED kB (the final block below) carries
+    # above-noise variance. Where it does not (every in-band bin has Phi_obs <=
+    # Phi_noise, or the band holds fewer than three bins), the window is below
+    # the detection limit at that kB and chi must be NaN: NOT the 1e-14
+    # sentinel chi_obs falls back to for model shaping, and not an earlier
+    # pass's chi_obs, which an earlier kB's band gave (both were returned by
+    # the clipped path).
     band_has_signal = False
-    # Clipped path: the variance correction behind the current chi_obs.
-    correction_loop = np.nan
 
     for iteration in range(3):
         # MLE fit for kB (core search only — no variance correction)
@@ -1366,17 +1367,14 @@ def _iterative_fit(
         correction = _variance_correction(
             kB_best, k_u_new, speed, tau0, _h2, grad_func, K_min=k_l_new
         )
+        # chi_obs only shapes the next kB fit; the chi returned is the final
+        # band's (below).
         if chi_band > 0 and np.isfinite(correction):
             chi_obs = chi_band * correction
-            band_has_signal = True
-            correction_loop = correction
         elif chi_band > 0:
             chi_obs = chi_band
-            band_has_signal = True
-            correction_loop = np.nan
         else:
             chi_obs = 1e-14
-            correction_loop = np.nan
 
     # Recompute chi_obs once from the *final* kB_best so the returned kB,
     # epsilon, chi and spec_batch are mutually consistent. On the convergence
@@ -1384,10 +1382,9 @@ def _iterative_fit(
     # kB_best, leaving chi tied to the prior iteration's kB (audit finding:
     # k_l_new and the variance correction both depend on kB).
     var_resolved_val = np.nan
-    # The correction behind the chi that is returned (NaN if it applied none).
-    # Signed: the final amplitude's. Clipped: the final band's where it gives
-    # the chi, else that of the last refinement, whose chi_obs is then kept.
-    correction_final = np.nan if signed else correction_loop
+    # The correction behind the chi that is returned (NaN if it applied none):
+    # the final amplitude's (signed) or the final band's (clipped).
+    correction_final = np.nan
     if np.isfinite(kB_best) and kB_best >= 1:
         k_star = 0.04 * kB_best * np.sqrt(kappa_T / nu)
         k_l_final = max(k_first, 3 * k_star)
@@ -1432,10 +1429,9 @@ def _iterative_fit(
                 chi_obs = chi_band * correction
                 band_has_signal = True
                 correction_final = correction
-            elif chi_band > 0:
+            elif chi_band > 0:  # no correction: the band's own integral
                 chi_obs = chi_band
                 band_has_signal = True
-                correction_final = np.nan
 
     # Final values
     if np.isfinite(kB_best):
@@ -1443,7 +1439,8 @@ def _iterative_fit(
     # A finite chi requires BOTH a converged Batchelor/kB fit AND above-noise
     # variance in the integration band. A failed fit (kB NaN) leaks the initial
     # noise-dominated band integral; a below-detection window (band_has_signal
-    # False) leaks the 1e-14 model-shaping sentinel. Either way fom=NaN and no
+    # False: no signal in the band at the returned kB) leaks the 1e-14
+    # model-shaping sentinel or an earlier kB's value. Either way fom=NaN and no
     # downstream QC cut can reach it, so return NaN — excluding it from
     # chi_final/chiMean (and thus K_T/Gamma), mirroring the epsilon side where a
     # failed shear fit yields NaN epsilon.

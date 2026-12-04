@@ -18,6 +18,7 @@ from odas_tpw._version_info import INPUTS_ATTR, input_versions, stamp_provenance
 from odas_tpw.perturb.binning import (
     _PRESERVE_GLOBAL_ATTRS,
     MERGED_GLOBAL_ATTRS,
+    SE_TEXT_VARS,
     VERTICAL_BIN_METHODS,
     _carries_mixing,
     _merge_global_attrs,
@@ -63,7 +64,10 @@ def _glue_widthwise(datasets: list[xr.Dataset]) -> xr.Dataset:
     # 'bin' coordinate (a stale/extra file, or a re-run at a different depth
     # range) should fail loudly rather than silently outer-join + NaN-pad.
     out = xr.concat(datasets, dim="profile", join="exact")
-    pool_se_attrs_dataset(out, datasets)  # not the first file's counts
+    # Not the first file's counts. A binned file whose profiles have no text
+    # (real sensors) states no count: it stands for its profile columns that
+    # hold a value of the variable, the profiles binning counted.
+    pool_se_attrs_dataset(out, datasets, count_dim="profile")
     return out
 
 
@@ -75,7 +79,9 @@ def _glue_lengthwise(datasets: list[xr.Dataset]) -> xr.Dataset:
     if not datasets:
         return xr.Dataset()
     out = xr.concat(datasets, dim="time")
-    pool_se_attrs_dataset(out, datasets)
+    # A time-binned file has no profile dimension: where a variable carries no
+    # text, bin_by_time recorded its profile count (SE_PROFILES_ATTR).
+    pool_se_attrs_dataset(out, datasets, record_count=SE_TEXT_VARS)
     return out
 
 

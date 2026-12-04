@@ -153,11 +153,26 @@ def _parse_sens(value: str) -> dict[str, float]:
 
 
 def _load_file_config(args: argparse.Namespace) -> dict[str, Any]:
-    """Load config from the -c/--config flag, or return empty dict."""
+    """Load config from the -c/--config flag, or return empty dict.
+
+    A file that cannot be read or parsed (missing, a directory, YAML syntax), or
+    a key or value the configuration refuses (an unknown key, a
+    ``[chi] spectral_qc_criterion`` that is not one of the criteria, ...) is an
+    invocation error, reported once as ``Error:`` with exit status 2 like the
+    command line's own, not a traceback.
+    """
     if getattr(args, "config", None) is not None:
+        from ruamel.yaml import YAMLError
+
         from odas_tpw.rsi.config import load_config
 
-        return load_config(args.config)
+        try:
+            return load_config(args.config)
+        # YAMLError: ruamel's parser and scanner errors subclass neither
+        # ValueError nor OSError (as in _cmd_patch_config).
+        except (FileNotFoundError, FileExistsError, ValueError, OSError, YAMLError) as exc:
+            print(f"Error: {args.config}: {exc}", file=sys.stderr)
+            sys.exit(2)
     return {}
 
 

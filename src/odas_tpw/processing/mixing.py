@@ -174,7 +174,7 @@ KAPPA_BAND_DBAR = 50.0
 KAPPA_BAND_MIN_WINDOWS = 10
 KAPPA_BAND_WARN = 0.6
 
-# Temperature-sort direction (see _trend_direction): a quadratic fit over a span
+# Temperature-sort direction (see _trend): a quadratic fit over a span
 # TSORT_TREND_SPAN times the window, centered on it. Where its gradient at the
 # window center is below TSORT_MIN_TREND [K/m] -- the K_T well-mixed floor --
 # or its extremum falls inside the window, the measured order is kept.
@@ -598,10 +598,11 @@ def sorted_stratification(
     dTdz_se = np.full(n_win, np.nan)
 
     depth = -gsw.z_from_p(P, lat)
-    # Conservative temperature over the whole series, for the temperature-sort
-    # direction only (_trend_direction looks beyond the window). Each window's
-    # own SA/CT are still formed from its samples below, so the density path's
-    # arithmetic is unchanged.
+    # Conservative temperature over the whole series, for what looks beyond the
+    # window: _trend's fit over TSORT_TREND_SPAN windows (the temperature sort's
+    # direction, and kappa's temperature order) and the real samples' noise.
+    # Each window's own SA/CT are still formed from its samples below, so the
+    # density path's arithmetic is unchanged.
     # kappa needs a salinity that varies sample to sample: with a constant one
     # the density and temperature orders coincide.
     want_kappa = S_arr is not None
@@ -1263,52 +1264,79 @@ def _masked_errors(
 
 _SHORT_RE = re.compile(r"(\d+) of (\d+) windows hold fewer")
 _SCATTER_RE = re.compile(r"scatter (\S+?)(?: to (\S+))? mK")
-_POOLED_RE = re.compile(r" in (\d+) of (\d+) profiles")
+# The two pooled sentences, each anchored on its own opening words: an
+# interpolated reference's (or salinity's), and real sensors' when some of them
+# were refused. " in N of M profiles" searched for anywhere also matched the
+# real-sensor sentence, whose profiles were then counted as interpolated.
+_POOLED_RE = re.compile(
+    rf"^(?:interpolated reference: standard errors|{re.escape(SALINITY_BASIS)}: N2_se) "
+    r"propagated from its real samples in (\d+) of (\d+) profiles"
+)
+_REAL_POOLED_RE = re.compile(r"^standard errors stand in \d+ of (\d+) profiles; ")
 _POOLED_VOID_RE = re.compile(r"; (\d+) of \d+ profiles have no standard error \((.*)\)$")
 _ALL_VOID_RE = re.compile(r" \(all (\d+) profiles\)$")
 
 
-def pool_se_basis(bases: list[str], voids: list[str]) -> tuple[str, str]:
+def pool_se_basis(
+    bases: list[str], voids: list[str], counts: list[int] | None = None
+) -> tuple[str, str]:
     """``(se_basis, se_void)`` of a product that pools several profiles.
 
     *bases* and *voids* hold each profile's ``se_basis`` and void note (""
     where it has none; both "" for a real sensor, whose errors stand on their
     own). An entry may itself be a pooled text (a combo pools binned files):
-    its counts are read back and summed. The product is void only when EVERY
-    profile is: then the first reason, with the count. Otherwise the basis
-    says in how many profiles the errors were propagated from real samples,
-    the range of their scatter, the windows without an error summed over
-    them, and how many profiles have none and why (the first reason). One
-    profile alone keeps its own text.
+    its counts are read back and summed, so pooling pooled products gives the
+    text of pooling their profiles at once. A pooled text states its own
+    counts, and a single profile's text stands for one profile; an entry with
+    no text at all states nothing, and stands for *counts[i]* profiles (1
+    when *counts* is None: a binned file's caller passes its profile count).
+    The product is void only when EVERY profile is: then the first reason,
+    with the count. Otherwise the basis says in how many profiles the errors
+    were propagated from real samples, the range of their scatter, the windows
+    without an error summed over them, and how many profiles have none and
+    why (the first reason). Real sensors with none refused say nothing. One
+    entry alone keeps its own text.
     """
+    if counts is None:
+        counts = [1] * len(bases)
+    if not len(bases) == len(voids) == len(counts):
+        raise ValueError(
+            f"pool_se_basis: {len(bases)} bases, {len(voids)} voids, {len(counts)} counts"
+        )
     if len(bases) == 1:
         return (bases[0], "") if bases[0] else ("", voids[0])
     n = n_basis = n_void = k = w = 0
     first_void = ""
     scatter: list[float] = []
     heads: list[str] = []
-    for b, v in zip(bases, voids):
+    for b, v, count in zip(bases, voids, counts, strict=True):
         if b:
-            m = _POOLED_RE.search(b)
-            n_basis += int(m.group(1)) if m else 1
-            n += int(m.group(2)) if m else 1
             mv = _POOLED_VOID_RE.search(b)
             if mv:
                 n_void += int(mv.group(1))
                 first_void = first_void or mv.group(2)
-            ms = _SHORT_RE.search(b)
+            mr = _REAL_POOLED_RE.match(b)
+            if mr:
+                # Real sensors, some refused: profiles, and the refusals above.
+                n += int(mr.group(1))
+                continue
+            body = b[: mv.start()] if mv else b  # never parse a void reason
+            m = _POOLED_RE.match(body)
+            n_basis += int(m.group(1)) if m else 1
+            n += int(m.group(2)) if m else 1
+            ms = _SHORT_RE.search(body)
             if ms:
                 k, w = k + int(ms.group(1)), w + int(ms.group(2))
-            msc = _SCATTER_RE.search(b)
+            msc = _SCATTER_RE.search(body)
             scatter.extend(float(g) for g in (msc.groups() if msc else ()) if g)
             heads.append(b)
         elif v:
             ma = _ALL_VOID_RE.search(v)
-            count = int(ma.group(1)) if ma else 1
-            n, n_void = n + count, n_void + count
+            c = int(ma.group(1)) if ma else 1
+            n, n_void = n + c, n_void + c
             first_void = first_void or _ALL_VOID_RE.sub("", v)
         else:
-            n += 1
+            n += int(count)
     if n_void == n:
         return "", f"{first_void} (all {n} profiles)"
     tail = f"; {n_void} of {n} profiles have no standard error ({first_void})" if n_void else ""
@@ -1367,11 +1395,6 @@ def _resolved_key(
     with np.errstate(invalid="ignore", divide="ignore"):
         smooth = ref + num / den
     return direction, smooth[where]
-
-
-def _trend_direction(z_ext: np.ndarray, ct_ext: np.ndarray, z_lo: float, z_hi: float) -> int:
-    """Direction of :func:`_trend` alone."""
-    return _trend(z_ext, ct_ext, z_lo, z_hi)[0]
 
 
 def _trend(
@@ -1887,7 +1910,7 @@ def window_temperature_gradient(
     salinity per window (:func:`_window_salinity`; *S* may be a scalar, a
     per-sample array on *t*, or None for 35 PSU), so salinity noise cannot enter
     the gradient. *sort* is ``"temperature"`` (direction from
-    :func:`_trend_direction`) or ``"none"``; a density order is not defined
+    :func:`_trend`) or ``"none"``; a density order is not defined
     without a co-registered salinity.
 
     Returns dT/dz [K/m vs depth, positive down] per window; NaN where the window

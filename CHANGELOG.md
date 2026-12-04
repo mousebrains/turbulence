@@ -893,6 +893,37 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   warns).
 
 ### Fixed
+- **Standard-error texts (`se_basis` / `se_void`) per cast, and their counts
+  through binning (#284 follow-up).**
+  - **Profile files of a multi-cast `.p` describe their own cast.** With a
+    hotel (interpolated) reference or a void cast, every profile file carried
+    the file's pooled text ("in 3 of 4 profiles"), so binning four profiles
+    said "in 12 of 16". Each profile now takes the text of the detected cast
+    it lies in; a profile in no cast or in two is an error, not another cast's
+    text. Under `dTdz_source: fp07` the FP07 `dTdz_se` is per cast too: a
+    file is void (and WARNs) only when every cast is, and a partial void is
+    stated with its counts on the basis line ("FP07 dTdz_se: ...").
+  - **Binned and combo counts.** A profile without text counts only where its
+    binned column holds a value, so a combo says what binning all its profiles
+    at once says (it counted every profile column of a binned file).
+  - **Time-binned products carry `se_basis` / `se_void`**, pooled over their
+    input profiles as depth binning does (they had none, so a hotel
+    reference's `N2_se` read as a sensor's). Where `N2`, `N2_se`, `dTdz` or
+    `dTdz_se` has no text, a time-binned product records `se_profiles`, its
+    count of profiles, which the time combo pools with.
+  - `extract_profiles`: a profile dropped over a long pressure gap takes its
+    `bottom_depth` with it (the next profile got the dropped one's).
+- **Clipped iterative chi (`chi.noise_subtraction: clipped`) is NaN where the
+  band at the returned kB holds no above-noise variance**, with `fom`,
+  `mad_shape` and `var_resolved_sensor` (was 1e-14, or the chi of an earlier
+  kB's band). The default `signed` estimator is unchanged.
+- **`scor160.l4.isr_log_bias`**: where the flyer band holds too little mass
+  to divide by, the kept expectation is 0 below dof 2 and the overall one
+  above (it was the overall one, -8.7e12 decades at dof 1e-13). Products use
+  dof >= 1.9 and do not change.
+- **`rsi-tpw -c`**: a missing or unreadable config file, a YAML syntax error,
+  or a key or value the configuration refuses is reported as `Error: <file>:
+  ...` with exit status 2, not a traceback.
 - **Near-bed (BBL) windows carry their own segment count, degrees of freedom
   and length (issue #284).** With `bbl_diss_length` set, the near-bed windows
   are shorter than `diss_length` and average fewer FFT segments (3 instead of

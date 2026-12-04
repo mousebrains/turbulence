@@ -151,6 +151,7 @@ def extract_profiles(
     max_repair_gap_s: float = _MAX_REPAIR_GAP_S,
     extra_attrs: dict[str, Any] | None = None,
     bottom_depths: list[float] | None = None,
+    profile_channel_attrs: list[Mapping[str, Mapping[str, str]]] | None = None,
     **profile_kwargs: Any,
 ) -> list[Path] | tuple[list[Path], list[dict[str, float]]]:
     """Extract profiles from a PFile or full-record NetCDF.
@@ -193,6 +194,12 @@ def extract_profiles(
         the source's own global attrs, so they win on collision). The
         perturb pipeline uses this for the speed provenance
         (``speed_method`` / ``speed_source``).
+    profile_channel_attrs : list of dict, optional
+        One entry per profile of *profiles*: ``{channel: {attribute: value}}``
+        set on that profile's variables over the source's, "" removing one.
+        perturb uses it for what a cast's own standard errors rest on
+        (``se_basis`` / ``se_void``), which the file's attributes pool over all
+        its casts.
     **profile_kwargs
         Detection keyword arguments (P_min, W_min, direction, vehicle,
         min_duration). ``vehicle`` (default: from the source) resolves
@@ -258,10 +265,24 @@ def extract_profiles(
         profiles = get_profiles(
             P_slow, W, fs_slow, W_min=W_min, direction=direction, **profile_kwargs
         )
+    if profile_channel_attrs is not None and len(profile_channel_attrs) != len(profiles):
+        raise ValueError(
+            f"profile_channel_attrs has {len(profile_channel_attrs)} entries for "
+            f"{len(profiles)} profiles"
+        )
     if long_gap.any():
         # Drop profiles overlapping a fabricated long gap (their pressure /
-        # boundaries are interpolated, not measured). Other casts survive.
-        kept = [(s, e) for (s, e) in profiles if not long_gap[s : e + 1].any()]
+        # boundaries are interpolated, not measured). Other casts survive, and
+        # keep their own per-profile values (attributes, bottom depth).
+        keep = [not long_gap[s : e + 1].any() for s, e in profiles]
+        if profile_channel_attrs is not None:
+            profile_channel_attrs = [
+                a for a, k in zip(profile_channel_attrs, keep, strict=True) if k
+            ]
+        if bottom_depths is not None:
+            # Not strict: a shorter list leaves the later profiles without one.
+            bottom_depths = [b for b, k in zip(bottom_depths, keep, strict=False) if k]
+        kept = [p for p, k in zip(profiles, keep, strict=True) if k]
         n_dropped = len(profiles) - len(kept)
         if n_dropped:
             logger.warning(
@@ -423,7 +444,15 @@ def extract_profiles(
         # ``deg`` that UDUNITS won't parse; canonicalise via the schema.
         from odas_tpw.perturb.netcdf_schema import COMBO_SCHEMA, canonicalize_units
 
+        own = profile_channel_attrs[pi - 1] if profile_channel_attrs is not None else {}
         for ch_name, ch_data, dim, attrs in data["channels"]:
+            if own.get(ch_name):
+                attrs = dict(attrs)  # shared by every profile of the file
+                for k, v in own[ch_name].items():
+                    if v:
+                        attrs[k] = v
+                    else:
+                        attrs.pop(k, None)
             trimmed = ch_data[s_fast:e_fast] if dim == "time_fast" else ch_data[s_slow:s_slow_end]
             var_name = ch_name.replace(" ", "_")
             dtype = _storage_dtype(var_name, dim, attrs.get("sensor_type"))
