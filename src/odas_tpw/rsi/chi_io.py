@@ -27,7 +27,7 @@ import numpy.typing as npt
 import xarray as xr
 
 from odas_tpw._version_info import stamp_provenance
-from odas_tpw.chi.chi import FIRST_BIN
+from odas_tpw.chi.chi import FIRST_BIN, NOISE_SUBTRACTION
 from odas_tpw.rsi.bad_buffer import UNKNOWN_ATTR
 from odas_tpw.rsi.channels import _is_infinity, config_number
 from odas_tpw.rsi.dissipation import DOF_NUTTALL
@@ -197,6 +197,7 @@ def _compute_chi(
     fp07_response: Sequence[Any] | None = None,
     fp07_slow_response: Mapping[str, Any] | None = None,
     first_bin: int = FIRST_BIN,
+    noise_subtraction: str = NOISE_SUBTRACTION,
     _pre_loaded: dict[str, Any] | None = None,
 ) -> list[xr.Dataset]:
     """Compute chi from temperature gradient spectra (internal, no deprecation warning).
@@ -267,6 +268,13 @@ def _compute_chi(
     detrend biases bin 1). ``1`` reproduces a product from before bin 1 was
     dropped. A value other than 1 is recorded in the ``first_bin`` attr, so a
     product without it used bin 1.
+
+    ``noise_subtraction`` is how the noise model is subtracted in the chi
+    amplitude (:data:`odas_tpw.chi.chi.NOISE_SUBTRACTION`; issue #284):
+    ``"signed"`` over a model-chosen band, or ``"clipped"`` over the bins of
+    each window above 2x noise, which is biased high near the noise floor and
+    reproduces a product from before the change. ``"signed"`` is recorded in
+    the ``noise_subtraction`` attr, so a product without it was clipped.
 
     ``_pre_loaded`` is a private hook accepting the dict produced by
     :func:`_load_therm_channels` (i.e. channels + ``therm`` + ``diff_gains`` +
@@ -524,6 +532,7 @@ def _compute_chi(
                 f_AA=f_AA,
                 mask_bad_buffers=mask_bad_buffers,
                 first_bin=first_bin,
+                noise_subtraction=noise_subtraction,
             )
         else:
             l4_chi = process_l4_chi_fit(
@@ -533,6 +542,7 @@ def _compute_chi(
                 f_AA=f_AA,
                 mask_bad_buffers=mask_bad_buffers,
                 first_bin=first_bin,
+                noise_subtraction=noise_subtraction,
             )
 
         # Goodman DOF loss (#131 m9): each coherently-removed vibration signal
@@ -570,6 +580,11 @@ def _compute_chi(
         # is unchanged and the attr's absence means bin 1.
         if first_bin != 1:
             ds.attrs["first_bin"] = int(first_bin)
+        # How the noise was subtracted (issue #284). Only a value other than
+        # "clipped" is written, so a product from before the key, or one
+        # reproducing it, is unchanged and the attr's absence means clipped.
+        if noise_subtraction != "clipped":
+            ds.attrs["noise_subtraction"] = str(noise_subtraction)
         # Per-thermistor FP07 time-constant multipliers, recorded per channel so
         # a chi file is traceable to the tau that produced it without the
         # config. A different tau IS a different chi, and the values are

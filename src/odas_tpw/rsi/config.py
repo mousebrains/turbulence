@@ -48,6 +48,13 @@ DEFAULTS: dict[str, dict] = {
         # Subtract shear interference locked to the .p data record
         # (rsi.record_locked). Dropped from the canonical view while false.
         "record_locked_shear": False,
+        # Estimator conventions (issue #284). In the hash at every value: the
+        # defaults changed the numbers. hp_correction false, e10_model odas,
+        # isr_margin 1.6, isr_log_bias_correction false = before 2026-12.
+        "hp_correction": True,
+        "e10_model": "lueck2024",
+        "isr_margin": 1.0,
+        "isr_log_bias_correction": True,
         "salinity": None,
         "temperature": "auto",
         "conductivity": "auto",
@@ -71,6 +78,11 @@ DEFAULTS: dict[str, dict] = {
         # At 1, the band before the key existed, it is dropped from the
         # canonical view so those hashes are unchanged.
         "first_bin": 2,
+        # How the noise model is subtracted in the chi amplitude
+        # (chi.chi.NOISE_SUBTRACTION, issue #284). At "clipped", the estimator
+        # before the key existed, it is dropped from the canonical view so
+        # those hashes are unchanged.
+        "noise_subtraction": "signed",
         "salinity": None,
         "temperature": "auto",
         "conductivity": "auto",
@@ -82,6 +94,18 @@ DEFAULTS: dict[str, dict] = {
         # (chi.fp07_slow, issue #252). Hashed with spans as epoch seconds;
         # unset, dropped from the canonical view like fp07_response.
         "fp07_slow_response": None,
+    },
+    # Background stratification and the mixing coefficients of `rsi-tpw
+    # pipeline` (the only command that computes them). Its own section, so no
+    # epsilon or chi output-directory hash depends on it.
+    "stratification": {
+        # What the temperature sort orders: "noise" (a key averaged to the
+        # sensor's noise-limited resolution) or "sample" (the raw samples, as
+        # before 2026-12). processing.mixing.SORT_RESOLUTIONS.
+        "sort_resolution": "noise",
+        # K_T/Gamma need |dTdz| >= this x dTdz_se, Gamma/K_rho N2 >= this x
+        # N2_se; 0 = no gate (as before 2026-12).
+        "significance": 3.0,
     },
 }
 
@@ -112,6 +136,10 @@ class _RsiConfigManager(ConfigManager):
         out = super()._canonicalize_section(section, params)
         if section == "chi" and out.get("first_bin") == 1:
             out = {k: v for k, v in out.items() if k != "first_bin"}
+        # chi.noise_subtraction = "clipped" is the estimator from before the
+        # key existed (issue #284): out of the hash, kept in config.yaml, the same.
+        if section == "chi" and out.get("noise_subtraction") == "clipped":
+            out = {k: v for k, v in out.items() if k != "noise_subtraction"}
         return out
 
     def validate_config(self, config: dict) -> None:
@@ -133,6 +161,21 @@ class _RsiConfigManager(ConfigManager):
             fft = chi.get("fft_length") or DEFAULTS["chi"]["fft_length"]
             if isinstance(fft, int) and not isinstance(fft, bool) and fft > 0:
                 check_first_bin_fits(first_bin, fft // 2 + 1, where="[chi] first_bin")
+        strat = config.get("stratification") or {}
+        if strat:
+            from odas_tpw.rsi.pipeline import resolve_stratification_options
+
+            try:
+                resolve_stratification_options(
+                    strat.get("sort_resolution"), strat.get("significance")
+                )
+            except ValueError as exc:
+                raise ValueError(f"[stratification] {exc}") from None
+        noise_subtraction = chi.get("noise_subtraction")
+        if noise_subtraction is not None:
+            from odas_tpw.chi.chi import validate_noise_subtraction
+
+            validate_noise_subtraction(noise_subtraction, where="[chi] noise_subtraction")
         slow = (config.get("chi") or {}).get("fp07_slow_response")
         if slow is not None:
             from odas_tpw.chi.fp07_slow import parse_slow_response
@@ -200,6 +243,17 @@ epsilon:
                         # corrects only samples where the per-profile record
                         # mean is significant. Needs a .p file or a profile
                         # NetCDF from rsi-tpw prof
+  hp_correction: true   # divide the shear spectra by the response of the
+                        # shear high-pass (Lueck et al. 2024, Sec. 3.3.3);
+                        # false = before 2026-12, and ODAS
+  e10_model: lueck2024  # first estimate e_1: lueck2024 = Lueck et al. 2024
+                        # eq. 19 with each window's viscosity; odas = one
+                        # constant for every viscosity (before 2026-12)
+  isr_margin: 1.0       # e_1 >= isr_margin * 1.5e-5 W/kg selects the
+                        # inertial-subrange fit (1.6 before 2026-12)
+  isr_log_bias_correction: true  # remove the log bias of the inertial-subrange
+                        # fit, exp(1.5 (psi(d/2) - ln(d/2))) for d = dof_spec
+                        # (0.85 at 9.5); false = ODAS and the ATOMIX reference
   salinity: null        # PSU value, or "measured" (JAC/selected C+T) (null = 35, fixed S)
   temperature: auto     # reference temperature for viscosity: auto = first
                         # plausible of T1..Tn, T, JAC_T; a channel name (QC
@@ -229,6 +283,12 @@ chi:
                         # linear detrend leaves bin 1 ~30% low on a red
                         # spectrum (issue #191); 1 reproduces a product
                         # made before bin 1 was dropped
+  noise_subtraction: signed  # chi amplitude: signed = noise subtracted with
+                        # its sign over a band the model sets; clipped =
+                        # negative differences zeroed over the bins above 2x
+                        # noise, which reads high near the noise floor
+                        # (issue #284) and reproduces a product made
+                        # before the change
   salinity: null        # PSU value, or "measured" (JAC/selected C+T) (null = 35, fixed S)
   temperature: auto     # reference temperature for viscosity/kappa_T: auto =
                         # first plausible of T1..Tn, T, JAC_T; a channel name
@@ -246,6 +306,18 @@ chi:
                         #           first: "2021-06-29T18:00:00Z",
                         #           last: "2022-06-20T08:30:00Z"}
                         # Calibrated temperature only. See chi/fp07_slow.py
+
+stratification:         # rsi-tpw pipeline only: background N2/dTdz and K_T/Gamma/K_rho
+  sort_resolution: noise  # what the temperature sort orders: noise = a key
+                        # box-car averaged to the sensor's noise-limited
+                        # vertical resolution, so sensor noise is not sorted
+                        # into a gradient; sample = the raw samples (products
+                        # made before 2026-12)
+  significance: 3.0     # K_T and Gamma are NaN where |dTdz| < this x dTdz_se,
+                        # Gamma and K_rho where N2 < this x N2_se; 0 = no gate
+                        # (products made before 2026-12). Near the threshold
+                        # the surviving values are biased low: see
+                        # docs/mixing_efficiency.md
 """
 
 

@@ -9,14 +9,17 @@ import functools
 import json
 import logging
 import re
+from collections.abc import Iterable, Mapping
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import xarray as xr
 
-from odas_tpw._version_info import INPUTS_ATTR, SOFTWARE_ATTR, input_versions
+from odas_tpw._version_info import INPUTS_ATTR, SOFTWARE_ATTR, input_versions, merged_input_attr
 from odas_tpw.perturb.logging_setup import stage_log
+from odas_tpw.perturb.netcdf_schema import ALTITUDE_DATUM_COMMENT, N_SAMPLES_LONG_NAME
 
 logger = logging.getLogger(__name__)
 
@@ -262,6 +265,29 @@ _DEPTH_CANDIDATES = ("depth", "P", "P_mean")
 _DEFAULT_BIN_LATITUDE = 45.0
 
 
+def _bin_latitude(scalars: dict) -> float:
+    """The latitude every pressure -> depth conversion of one profile uses."""
+    lat = scalars.get("lat")
+    if lat is None or not np.isfinite(lat):
+        return _DEFAULT_BIN_LATITUDE
+    return float(lat)
+
+
+def _depth_from_pressure(p, lat: float) -> np.ndarray:
+    """Depth in meters (positive down) of sea pressure *p* in dbar."""
+    import gsw
+
+    return -np.asarray(gsw.z_from_p(np.asarray(p, dtype=float), lat), dtype=float)
+
+
+# Units a stored ``bottom_depth`` may carry. Every perturb product writes the
+# datum as a PRESSURE (dbar): it is detected on the pressure record. A file
+# with no units attribute is read the same way. Meters are accepted so a
+# product that stores a true depth is not converted twice.
+_BOTTOM_PRESSURE_UNITS = ("dbar", "decibar", "decibars", "db")
+_BOTTOM_DEPTH_UNITS = ("m", "meter", "meters", "metre", "metres")
+
+
 def _decoded(var) -> np.ndarray:
     """Read a ``netCDF4`` variable applying CF mask + scale, fill/missing -> NaN.
 
@@ -318,8 +344,122 @@ def _decoded(var) -> np.ndarray:
 # same first-file caveat: a profile whose FP07 dT/dz fell back to the CT says so
 # in its own file and in the run summary, not in the combo.
 _PRESERVE_DATAVAR_ATTRS: frozenset[str] = frozenset(
-    {"calibration", "flag_meanings", "flag_masks", "stratification"}
+    {
+        "calibration",
+        "flag_meanings",
+        "flag_masks",
+        "stratification",
+        # stratification.sort_resolution on N2/dTdz and their standard errors;
+        # stratification.significance on K_T/Gamma/K_rho (same first-file caveat).
+        "sort_resolution",
+        "significance",
+        # why a standard error is NaN throughout (processing.mixing.sample_independence)
+        "se_void",
+    }
 )
+
+# Global attributes of the per-profile inputs that say HOW a number was made
+# and must therefore reach the binned and combo products (issue #284 review).
+# Each is merged with _version_info.merged_input_attr: the inputs' common
+# value, "mixed" when they disagree or only some carry it, nothing when none
+# does.
+#
+# noise_subtraction: how the noise model was subtracted in the chi amplitude
+# (chi.chi.NOISE_SUBTRACTION). Per-profile chi files carry it only when it is
+# not "clipped", the estimator before the key existed, so a product WITHOUT the
+# attribute -- made before the change, or with chi.noise_subtraction: clipped --
+# is clipped, and "mixed" means signed and clipped inputs were aggregated.
+MERGED_GLOBAL_ATTRS: tuple[str, ...] = ("noise_subtraction",)
+
+# What a binning worker reads from each input's global attributes.
+_INPUT_GLOBAL_ATTRS: tuple[str, ...] = (SOFTWARE_ATTR, INPUTS_ATTR, *MERGED_GLOBAL_ATTRS)
+
+
+def _merge_input_attrs(input_attrs: Iterable[Mapping[str, Any]]) -> dict[str, str]:
+    """The :data:`MERGED_GLOBAL_ATTRS` of an aggregate of *input_attrs*."""
+    inputs = list(input_attrs)
+    merged = {name: merged_input_attr(inputs, name) for name in MERGED_GLOBAL_ATTRS}
+    return {name: value for name, value in merged.items() if value is not None}
+
+
+# Variables whose per-bin contributing-window count (``<name>_n``) is ALWAYS
+# written, with ``n_samples`` (all windows in the bin), not only under
+# ``binning.diagnostics``: chi's spectral QC gates K_T and Gamma but not K_rho,
+# so one bin's K_T and K_rho average different windows, and without the counts
+# nothing in a binned product shows it (issue #284 H2).
+#
+# Only a product that carries one of these variables (a chi product with the
+# mixing quantities) is affected. Any other product is as it was: no counts
+# without ``binning.diagnostics``, and with it the same bare ``n_samples`` /
+# ``<name>_n`` (no attributes) as before.
+_ALWAYS_COUNT_VARS: tuple[str, ...] = ("K_T", "Gamma", "K_rho")
+# n_samples carries netcdf_schema's long_name, the one the combo's CHI_SCHEMA
+# applies, so the binned and combo products name it alike.
+_COUNT_ATTRS: dict[str, dict] = {
+    **{
+        f"{v}_n": {"units": "1", "long_name": f"number of windows contributing to {v} in the bin"}
+        for v in _ALWAYS_COUNT_VARS
+    },
+    "n_samples": {"units": "1", "long_name": N_SAMPLES_LONG_NAME},
+}
+
+# Global attributes of the per-profile inputs carried onto the binned product
+# (and from there the combo): the chi QC gate behind K_T / Gamma (#284 H2).
+_PRESERVE_GLOBAL_ATTRS: tuple[str, ...] = (
+    "chi_spectral_qc",
+    "chi_spectral_qc_fom_limit",
+    "chi_spectral_qc_K_max_ratio_min",
+    "chi_mixing_use_qc_fallback",
+)
+
+
+# The limits exist only where the QC ran: an input that says
+# ``chi_spectral_qc = "false"`` legitimately carries neither.
+_QC_LIMIT_ATTRS: frozenset[str] = frozenset(
+    {"chi_spectral_qc_fom_limit", "chi_spectral_qc_K_max_ratio_min"}
+)
+
+
+def _carries_mixing(names) -> bool:
+    """Does an input with these variable names hold a gated mixing coefficient?"""
+    return "K_T" in names or "Gamma" in names
+
+
+def _merge_global_attrs(per_input: list[dict], carries_mixing: list[bool] | None = None) -> dict:
+    """One value per :data:`_PRESERVE_GLOBAL_ATTRS` key over *per_input*, the
+    preserved attributes of each contributing input (binning: per-profile
+    files; combo: binned files).
+
+    ``"mixed"`` when the inputs disagree, so a product never states one input's
+    gate for all of them. An input WITHOUT the key disagrees with one that has
+    it: saying nothing is not saying the same thing (a file written before the
+    attributes existed was gated or not, and does not record which). The
+    exceptions are the inputs with nothing to state:
+
+    - a key no input carries is left out (a product with no chi in it gains
+      nothing);
+    - an input whose ``chi_spectral_qc`` is ``"false"`` has no limits;
+    - an input with no K_T or Gamma (*carries_mixing* False for it; a profile
+      whose mixing quantities could not be built) has no
+      ``chi_mixing_use_qc_fallback``. Default: every input carries them.
+    """
+    if carries_mixing is None:
+        carries_mixing = [True] * len(per_input)
+    out: dict = {}
+    for key in _PRESERVE_GLOBAL_ATTRS:
+        vals = [d[key] for d in per_input if key in d]
+        if not vals:
+            continue
+        silent = [
+            d for d, has_mix in zip(per_input, carries_mixing)
+            if key not in d
+            and not (key in _QC_LIMIT_ATTRS and str(d.get("chi_spectral_qc")) == "false")
+            and not (key == "chi_mixing_use_qc_fallback" and not has_mix)
+        ]
+        first = vals[0]
+        agree = not silent and all(bool(v == first) for v in vals[1:])
+        out[key] = first if agree else "mixed"
+    return out
 
 
 #: Per-window METADATA of the diss and chi products, never binned (depth,
@@ -383,6 +523,7 @@ def _load_profile_snapshot(profile_file: Path) -> dict | None:
 
         scalars: dict[str, float] = {}
         scalar_attrs: dict[str, dict] = {}
+        bottom_units = "dbar"
         for sname in _SCALAR_NAMES:
             if sname not in ds.variables:
                 continue
@@ -392,6 +533,10 @@ def _load_profile_snapshot(profile_file: Path) -> dict | None:
             # Fill-safe: a masked/filled scalar becomes NaN rather than crashing
             # float() or reading a raw sentinel as a real lat/lon/time.
             scalars[sname] = float(np.ma.filled(np.ma.asarray(sv[()]), np.nan))
+            if sname == "bottom_depth":
+                # Kept beside the value: `scalar_attrs` drops units, and the
+                # altitude conversion must know whether this is dbar or m.
+                bottom_units = str(getattr(sv, "units", "dbar")).strip()
             scalar_attrs[sname] = {
                 a: getattr(sv, a)
                 for a in sv.ncattrs()
@@ -403,12 +548,7 @@ def _load_profile_snapshot(profile_file: Path) -> dict | None:
         # (dbar) is converted via gsw.z_from_p using the profile's own latitude
         # when present, else the mid-latitude default (see _DEFAULT_BIN_LATITUDE).
         if depth_var in ("P", "P_mean"):
-            import gsw
-
-            _lat = scalars.get("lat")
-            if _lat is None or not np.isfinite(_lat):
-                _lat = _DEFAULT_BIN_LATITUDE
-            depth = -np.asarray(gsw.z_from_p(np.asarray(depth, dtype=float), _lat), dtype=float)
+            depth = _depth_from_pressure(depth, _bin_latitude(scalars))
 
         n_depth = len(depth)
         data: dict[str, np.ndarray] = {}
@@ -447,7 +587,8 @@ def _load_profile_snapshot(profile_file: Path) -> dict | None:
             if preserved:
                 var_attrs[str(vname)] = preserved
         # Which code wrote this input, for the aggregate's INPUTS_ATTR.
-        provenance = {a: ds.getncattr(a) for a in (SOFTWARE_ATTR, INPUTS_ATTR) if a in ds.ncattrs()}
+        provenance = {a: ds.getncattr(a) for a in _INPUT_GLOBAL_ATTRS if a in ds.ncattrs()}
+        global_attrs = {a: ds.getncattr(a) for a in _PRESERVE_GLOBAL_ATTRS if a in ds.ncattrs()}
     finally:
         ds.close()
 
@@ -456,8 +597,10 @@ def _load_profile_snapshot(profile_file: Path) -> dict | None:
         "vars": data,
         "scalars": scalars,
         "scalar_attrs": scalar_attrs,
+        "bottom_depth_units": bottom_units,
         "var_attrs": var_attrs,
         "provenance": provenance,
+        "global_attrs": global_attrs,
     }
 
 
@@ -476,8 +619,14 @@ def _bin_snapshot(snapshot: dict, bin_edges: np.ndarray, agg, diagnostics: bool)
         "scalar_attrs": snapshot["scalar_attrs"],
         "var_attrs": snapshot.get("var_attrs", {}),
         "provenance": snapshot.get("provenance", {}),
+        "global_attrs": snapshot.get("global_attrs", {}),
     }
     depth = snapshot["depth"]
+    out["always_counts"] = {
+        v: _bin_finite_counts(snapshot["vars"][v], depth, bin_edges)
+        for v in _ALWAYS_COUNT_VARS
+        if v in snapshot["vars"]
+    }
     for vname, arr in snapshot["vars"].items():
         if arr.dtype.kind == "u":
             # QC flag bitfields (uint dtype): OR-pool, never average.
@@ -526,6 +675,14 @@ def _coordinate_from_snapshot(snapshot: dict, coordinate: str) -> np.ndarray:
     by the bottom stage before the ``bottom.height`` back-off. A file without
     it cannot be altitude-binned, and guessing from the deepest sample would
     be wrong by ``height`` plus the detector's own offset, so this refuses.
+
+    ``bottom_depth`` is stored as a PRESSURE in dbar (it is detected on the
+    pressure record), while the depth axis is in meters. The datum is
+    therefore converted to meters here, with the same ``gsw.z_from_p`` and the
+    same latitude as the depth axis, before the subtraction: height above the
+    seabed = z(bottom_depth) - z(P). Subtracting meters from dbar (issue #284
+    H4) put every window high by ~0.7% of the water depth: +0.13 m at 19 m,
+    +0.7 m at 100 m. A datum whose units attribute says meters is used as is.
     """
     depth = np.asarray(snapshot["depth"], dtype=np.float64)
     if coordinate == "depth":
@@ -551,7 +708,17 @@ def _coordinate_from_snapshot(snapshot: dict, coordinate: str) -> np.ndarray:
         # empty. Aborting the run instead would let one 3 m cast kill a
         # 78-file deployment.
         return np.full(np.shape(depth), np.nan, dtype=np.float64)
-    return float(bd) - np.asarray(depth, dtype=np.float64)
+    units = str(snapshot.get("bottom_depth_units", "dbar")).strip().lower()
+    if units in _BOTTOM_PRESSURE_UNITS:
+        bd_m = float(_depth_from_pressure(float(bd), _bin_latitude(scalars)))
+    elif units in _BOTTOM_DEPTH_UNITS:
+        bd_m = float(bd)
+    else:
+        raise ValueError(
+            f"altitude binning cannot use `bottom_depth` in units {units!r}: "
+            "expected dbar (a pressure, converted to meters here) or m"
+        )
+    return bd_m - np.asarray(depth, dtype=np.float64)
 
 
 def _bin_one_profile(
@@ -622,7 +789,9 @@ def bin_by_depth(
     aggregation : str
         "mean" or "median".
     diagnostics : bool
-        Include n_samples and *_std per bin.
+        Include n_samples and, per variable, *_std and *_n per bin. A chi
+        product with the mixing quantities carries n_samples, K_T_n, Gamma_n
+        and K_rho_n whatever this is (``_ALWAYS_COUNT_VARS``).
     log_dir : Path, optional
         When supplied, the per-input-file binning loop is wrapped in
         :func:`~odas_tpw.perturb.logging_setup.stage_log` so each source
@@ -737,12 +906,27 @@ def bin_by_depth(
                     if key in result_vars:
                         result_vars[key][:, pi] = n_arr
 
-    if diagnostics:
+    # Contributing-window counts for the mixing coefficients, diagnostics or not
+    # (_ALWAYS_COUNT_VARS). Same definition as the diagnostics' `<name>_n`.
+    always_count = any(res.get("always_counts") for res in results)
+    for pi, res in enumerate(results):
+        for vname, n_arr in res.get("always_counts", {}).items():
+            key = f"{vname}_n"
+            if key not in result_vars:
+                result_vars[key] = np.full((n_bins, n_profiles), np.nan)
+            result_vars[key][:, pi] = n_arr
+            profile_var_attrs[key] = dict(_COUNT_ATTRS[key])
+
+    if diagnostics or always_count:
         counts = np.zeros((n_bins, n_profiles), dtype=float)
         for pi, res in enumerate(results):
             if res.get("counts") is not None:
                 counts[:, pi] = res["counts"]
         result_vars["n_samples"] = counts
+        if always_count:
+            # Attributes only on a chi product's: a diagnostics-only n_samples
+            # (profiles, diss) stays bare, as it was.
+            profile_var_attrs["n_samples"] = dict(_COUNT_ATTRS["n_samples"])
 
     data_vars: dict = {}
     for vname, arr in result_vars.items():
@@ -781,8 +965,18 @@ def bin_by_depth(
             "coordinate_kind": coordinate,
         }
     )
-    ds_out.attrs[INPUTS_ATTR] = input_versions(
-        res.get("provenance", {}) for res in results if res["vars"] or res["scalars"]
+    if coordinate == "altitude":
+        ds_out["bin"].attrs["comment"] = ALTITUDE_DATUM_COMMENT
+    # Over the inputs that put something in the product, like the provenance.
+    contributing = [res for res in results if res["vars"] or res["scalars"]]
+    contributing_provenance = [res.get("provenance", {}) for res in contributing]
+    ds_out.attrs[INPUTS_ATTR] = input_versions(contributing_provenance)
+    ds_out.attrs.update(_merge_input_attrs(contributing_provenance))
+    ds_out.attrs.update(
+        _merge_global_attrs(
+            [res.get("global_attrs", {}) for res in contributing],
+            [_carries_mixing(res["vars"]) for res in contributing],
+        )
     )
     return ds_out
 
@@ -881,11 +1075,14 @@ def bin_by_time(
         dropped.append(name)
         if skipped is not None:
             skipped.append(name)
+    gate_attrs: list[dict] = []  # ... and their _PRESERVE_GLOBAL_ATTRS
+    gate_mixing: list[bool] = []
 
     for f in profile_files:
         with stage_log(log_dir, _source_stem(f)):
             with xr.open_dataset(f) as ds:
-                provenance = {a: ds.attrs[a] for a in (SOFTWARE_ATTR, INPUTS_ATTR) if a in ds.attrs}
+                provenance = {a: ds.attrs[a] for a in _INPUT_GLOBAL_ATTRS if a in ds.attrs}
+                file_gate = {a: ds.attrs[a] for a in _PRESERVE_GLOBAL_ATTRS if a in ds.attrs}
                 # Use the time coordinate
                 t_raw = _find_time_values(ds)
                 if t_raw is None:
@@ -948,16 +1145,28 @@ def bin_by_time(
                         )
                         binned_data[str(vname)] = np.sqrt(bvar)
                         continue
-                    b, _ = _bin_array(arr, t, bin_edges, agg)
+                    b, n_in_bin = _bin_array(arr, t, bin_edges, agg)
                     binned_data[str(vname)] = b
+                    if str(vname) in _ALWAYS_COUNT_VARS:
+                        # See _ALWAYS_COUNT_VARS: float, like the depth path's.
+                        binned_data[f"{vname}_n"] = _bin_finite_counts(
+                            arr, t, bin_edges
+                        ).astype(float)
+                        binned_data["n_samples"] = n_in_bin.astype(float)
 
             if len(binned_data) > 1:
                 bds = xr.Dataset(
-                    {k: (["time"], v) for k, v in binned_data.items() if k != "time"},
+                    {
+                        k: (["time"], v, dict(_COUNT_ATTRS.get(k, {})))
+                        for k, v in binned_data.items()
+                        if k != "time"
+                    },
                     coords={"time": binned_data["time"]},
                 )
                 all_binned.append(bds)
                 inputs.append(provenance)
+                gate_attrs.append(file_gate)
+                gate_mixing.append(_carries_mixing(binned_data))
             else:
                 # A time axis was found, but nothing sits on it: the file's
                 # data are on another dimension (or it has none to bin). Until
@@ -976,6 +1185,8 @@ def bin_by_time(
     out.attrs[INPUTS_ATTR] = input_versions(inputs)
     if dropped:
         out.attrs[TIME_BIN_SKIPPED_ATTR] = json.dumps(dropped)
+    out.attrs.update(_merge_input_attrs(inputs))
+    out.attrs.update(_merge_global_attrs(gate_attrs, gate_mixing))
     return out
 
 

@@ -10,12 +10,19 @@ from __future__ import annotations
 import logging
 import warnings
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import xarray as xr
 
 from odas_tpw._version_info import stamp_provenance
-from odas_tpw.chi.chi import FIRST_BIN, check_first_bin_fits, validate_first_bin
+from odas_tpw.chi.chi import (
+    FIRST_BIN,
+    NOISE_SUBTRACTION,
+    check_first_bin_fits,
+    validate_first_bin,
+    validate_noise_subtraction,
+)
 from odas_tpw.chi.l2_chi import L2ChiParams, process_l2_chi
 from odas_tpw.chi.l3_chi import process_l3_chi
 from odas_tpw.chi.l4_chi import (
@@ -32,7 +39,12 @@ from odas_tpw.rsi.combine import combine_profiles
 from odas_tpw.scor160.io import L1Data, L2Params, L3Data, L3Params, L4Data
 from odas_tpw.scor160.l2 import process_l2
 from odas_tpw.scor160.l3 import process_l3
-from odas_tpw.scor160.l4 import process_l4
+from odas_tpw.scor160.l4 import (
+    DEFAULT_E10_MODEL,
+    DEFAULT_ISR_MARGIN,
+    estimator_attrs,
+    process_l4,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -46,8 +58,8 @@ _CHI_HP_CUT = 0.25
 # (K_T/Gamma) are the SINGLE source of truth in l4_chi.py (imported above), so
 # the reported L4ChiData.chi_final and the mixing products here are guaranteed
 # to filter with identical limits — they cannot drift out of sync. The band
-# mirrors the chi-from-epsilon fom_limit in window.py and the K_max_ratio < 0.5
-# "most variance extrapolated" convention (see CLAUDE.md).
+# mirrors the chi-from-epsilon fom_limit in window.py and the K_max_ratio >= 0.5
+# convention (77% of the model variance in band; see CLAUDE.md).
 
 
 def _qc_chi_final(
@@ -119,6 +131,69 @@ def _resolve_salinity(
     return salinity, False
 
 
+def resolve_stratification_options(
+    sort_resolution: str | None, significance: float | None
+) -> tuple[str, float]:
+    """Validated ``(sort_resolution, significance)``; None takes the library default.
+
+    Raises ValueError on a resolution outside
+    :data:`odas_tpw.processing.mixing.SORT_RESOLUTIONS` or a significance that
+    is not a finite number >= 0 (0 = no gate).
+    """
+    from odas_tpw.processing.mixing import (
+        DEFAULT_SIGNIFICANCE,
+        DEFAULT_SORT_RESOLUTION,
+        SORT_RESOLUTIONS,
+    )
+
+    if sort_resolution is None:
+        sort_resolution = DEFAULT_SORT_RESOLUTION
+    if sort_resolution not in SORT_RESOLUTIONS:
+        raise ValueError(
+            f"sort_resolution={sort_resolution!r}: expected one of {list(SORT_RESOLUTIONS)}"
+        )
+    if significance is None:
+        significance = DEFAULT_SIGNIFICANCE
+    if (
+        isinstance(significance, bool)
+        or not isinstance(significance, (int, float))
+        or not np.isfinite(significance)
+        or significance < 0
+    ):
+        raise ValueError(f"significance={significance!r}: expected a finite number >= 0")
+    return sort_resolution, float(significance)
+
+
+def _stratification_inputs(
+    l1: L1Data, salinity: float | np.ndarray | None, sort_resolution: str = "noise"
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, float | np.ndarray | None]:
+    """``(t, P, T, S)`` for the background stratification of one profile.
+
+    The slow-rate series as the instrument sampled them when L1 carries them
+    (``time_slow``/``pres_slow``/``temp_slow``, and ``salinity_slow`` when
+    *salinity* is L1's measured fast series). A salinity supplied on the fast
+    grid is read at the slow sample times.
+
+    The fast-grid series (L1's interpolation of the slow channels) are
+    returned instead under ``sort_resolution="sample"``, which exists to
+    reproduce products made before 2026-12 and those sorted that grid, and
+    when L1 has no slow series. The stratification functions void the
+    standard errors of an interpolated input, so neither case reports any.
+    """
+    n_slow = l1.time_slow.size
+    if sort_resolution == "sample" or not (
+        n_slow > 1 and l1.pres_slow.size == n_slow and l1.temp_slow.size == n_slow
+    ):
+        return l1.time, l1.pres, l1.temp, salinity
+    S: float | np.ndarray | None = salinity
+    if isinstance(salinity, np.ndarray):
+        if salinity is l1.salinity and l1.salinity_slow.size == n_slow:
+            S = l1.salinity_slow
+        elif salinity.size == l1.n_time:
+            S = np.interp(l1.time_slow, l1.time, salinity)
+    return l1.time_slow, l1.pres_slow, l1.temp_slow, S
+
+
 def _epsilon_window_salinity(
     salinity: float | np.ndarray | None,
     sample_time: np.ndarray,
@@ -180,6 +255,7 @@ def run_pipeline(
     spectrum_model: str = "kraichnan",
     fit_method: str = "iterative",
     chi_first_bin: int = FIRST_BIN,
+    chi_noise_subtraction: str = NOISE_SUBTRACTION,
     # Chain selection
     compute_chi_epsilon: bool = True,
     compute_chi_fit: bool = False,
@@ -187,6 +263,9 @@ def run_pipeline(
     bin_size: float = 1.0,
     # Output
     goodman: bool = True,
+    # Background stratification and the mixing coefficients
+    sort_resolution: str | None = None,
+    significance: float | None = None,
 ) -> Path:
     """Run the full processing pipeline.
 
@@ -225,6 +304,20 @@ def run_pipeline(
         Lowest FFT bin chi uses, DC = bin 0 (``[chi] first_bin``;
         :data:`odas_tpw.chi.chi.FIRST_BIN`, issue #191). 1 reproduces a
         product from before bin 1 was dropped.
+    sort_resolution : {"noise", "sample"} or None
+        What the temperature sort of the background stratification orders
+        (``[stratification] sort_resolution``; None =
+        :data:`odas_tpw.processing.mixing.DEFAULT_SORT_RESOLUTION`).
+        ``"sample"`` sorts the raw samples.
+    significance : float or None
+        K_T/Gamma need ``|dTdz| >= significance * dTdz_se`` and Gamma/K_rho
+        ``N2 >= significance * N2_se`` (``[stratification] significance``;
+        None = :data:`odas_tpw.processing.mixing.DEFAULT_SIGNIFICANCE`; 0 = no
+        gate).
+    chi_noise_subtraction : str
+        How the noise model is subtracted in the chi amplitude (``[chi]
+        noise_subtraction``; :data:`odas_tpw.chi.chi.NOISE_SUBTRACTION`, issue
+        #284). ``"clipped"`` reproduces a product from before the change.
     (all other params documented in plan)
 
     Returns
@@ -244,6 +337,10 @@ def run_pipeline(
         speed_method = "pressure"
     chi_first_bin = validate_first_bin(chi_first_bin, where="chi_first_bin")
     check_first_bin_fits(chi_first_bin, chi_fft_length // 2 + 1, where="chi_first_bin")
+    sort_resolution, significance = resolve_stratification_options(sort_resolution, significance)
+    chi_noise_subtraction = validate_noise_subtraction(
+        chi_noise_subtraction, where="chi_noise_subtraction"
+    )
 
     if diss_length is None:
         diss_length = 4 * fft_length
@@ -304,10 +401,13 @@ def run_pipeline(
                 spectrum_model=spectrum_model,
                 fit_method=fit_method,
                 chi_first_bin=chi_first_bin,
+                chi_noise_subtraction=chi_noise_subtraction,
                 compute_chi_epsilon=compute_chi_epsilon,
                 compute_chi_fit=compute_chi_fit,
                 bin_size=bin_size,
                 goodman=goodman,
+                sort_resolution=sort_resolution,
+                significance=significance,
             )
         except (OSError, ValueError, RuntimeError) as e:
             logger.error(f"{p_path.name}: ERROR: {e}")
@@ -347,10 +447,13 @@ def _pipeline_one_file(
     spectrum_model: str,
     fit_method: str,
     chi_first_bin: int,
+    chi_noise_subtraction: str,
     compute_chi_epsilon: bool,
     compute_chi_fit: bool,
     bin_size: float,
     goodman: bool,
+    sort_resolution: str = "noise",
+    significance: float = 3.0,
 ) -> None:
     """Process one .P file (run_pipeline's per-file body)."""
     from odas_tpw.rsi.helpers import (
@@ -447,6 +550,7 @@ def _pipeline_one_file(
 
     all_binned = []
     profile_metadata = []
+    se_notes: list[str] = []  # one WARNING per file for void standard errors
 
     for prof_idx, (s_slow, e_slow) in enumerate(profiles):
         prof_num = prof_idx + 1
@@ -501,9 +605,13 @@ def _pipeline_one_file(
             spectrum_model=spectrum_model,
             fit_method=fit_method,
             chi_first_bin=chi_first_bin,
+            chi_noise_subtraction=chi_noise_subtraction,
             compute_chi_epsilon=compute_chi_epsilon,
             compute_chi_fit=compute_chi_fit,
             bin_size=bin_size,
+            sort_resolution=sort_resolution,
+            significance=significance,
+            se_notes=se_notes,
         )
 
         if binned is not None:
@@ -555,9 +663,13 @@ def _process_profile(
     spectrum_model: str,
     fit_method: str,
     chi_first_bin: int,
+    chi_noise_subtraction: str,
     compute_chi_epsilon: bool,
     compute_chi_fit: bool,
     bin_size: float,
+    sort_resolution: str = "noise",
+    significance: float = 3.0,
+    se_notes: list[str] | None = None,
 ) -> xr.Dataset | None:
     """Process a single profile: L1→L2→L3→L4→chi→binning→NetCDF."""
     s_slow, e_slow = prof_slice
@@ -605,7 +717,16 @@ def _process_profile(
         chi_salinity, l1.time, l1.n_time, l3.time, l3.n_spectra
     )
 
-    # Step 4: L4 epsilon
+    # Step 4: L4 epsilon.  The pipeline takes no estimator options (the CLI
+    # refuses them): it runs on the defaults, and they are passed and recorded
+    # from this one dict so the products say what was really applied.
+    eps_conventions = estimator_attrs(
+        l3_params.HP_cut,
+        l3_params.hp_correction,
+        DEFAULT_E10_MODEL,
+        DEFAULT_ISR_MARGIN,
+        True,
+    )
     l4 = process_l4(
         l3,
         temp=l3.temp,
@@ -615,6 +736,9 @@ def _process_profile(
         num_ffts=2 * (l3_params.diss_length // l3_params.fft_length) - 1,
         n_v=l1.n_vib if l3_params.goodman else 0,
         diss_length_s=l3_params.diss_length / l1.fs_fast,
+        isr_margin=eps_conventions["isr_margin"],
+        e10_model=eps_conventions["e10_model"],
+        isr_log_bias_correction=bool(eps_conventions["isr_log_bias_correction"]),
     )
     logger.info(f"Epsilon: {l4.n_spectra} estimates")
 
@@ -659,6 +783,7 @@ def _process_profile(
                         spectrum_model=spectrum_model,
                         f_AA=f_AA,
                         first_bin=chi_first_bin,
+                        noise_subtraction=chi_noise_subtraction,
                     )
                     n_valid = np.sum(np.isfinite(l4_chi_eps.chi_final))
                     logger.info(f"Chi (Method 1): {n_valid} valid estimates")
@@ -674,6 +799,7 @@ def _process_profile(
                         fit_method=fit_method,
                         f_AA=f_AA,
                         first_bin=chi_first_bin,
+                        noise_subtraction=chi_noise_subtraction,
                     )
                     n_valid = np.sum(np.isfinite(l4_chi_fit_result.chi_final))
                     logger.info(f"Chi (Method 2): {n_valid} valid estimates")
@@ -703,15 +829,49 @@ def _process_profile(
             # Same salinity as chi viscosity (resolved once, above): measured
             # JAC C/T > user-supplied > 35 PSU.
             half_w = 0.5 * chi_diss_length / l1.fs_fast
+            # The instrument's own slow samples, not L1's fast-grid
+            # interpolation of them: an interpolated series has no sample
+            # noise for the sort to resolve and counts each slow sample
+            # fs_fast/fs_slow times in the standard errors (#284 H3).
+            # sort_resolution "sample" keeps the fast grid, as before 2026-12.
+            strat_t, strat_P, strat_T, strat_S = _stratification_inputs(
+                l1, chi_salinity, sort_resolution
+            )
             strat = sorted_stratification(
                 chi_primary.time,
                 half_w,
-                l1.time,
-                l1.pres,
-                l1.temp,
-                S=chi_salinity,
+                strat_t,
+                strat_P,
+                strat_T,
+                S=strat_S,
                 sort=DEFAULT_SORT,
+                resolution=sort_resolution,
             )
+            n2_se_attr: dict[str, str] = {}
+            dtdz_se_attr: dict[str, str] = {}
+            if strat.dTdz_se_note:
+                dtdz_se_attr["se_void"] = strat.dTdz_se_note
+            if strat.N2_se_note:
+                n2_se_attr["se_void"] = strat.N2_se_note
+                if se_notes is not None:
+                    if not se_notes:
+                        logger.warning(
+                            "%s: N2_se and/or dTdz_se are NaN (%s). %s%s",
+                            p_path.name,
+                            strat.N2_se_note,
+                            "The significance gate passes nothing for them: K_T, Gamma "
+                            "and K_rho are NaN."
+                            if significance > 0
+                            else "The significance gate is off, so the coefficients "
+                            "are not gated.",
+                            " sort_resolution: sample sorts the fast-grid interpolation "
+                            "of the slow channels, as before 2026-12, and that grid "
+                            "gives no standard errors; use it with significance: 0."
+                            if sort_resolution == "sample"
+                            else " The temperature sort had no noise to resolve and "
+                            "ordered the raw samples.",
+                        )
+                    se_notes.append(strat.N2_se_note)
             # Does the salinity scramble the density order? Only defined for a
             # per-sample salinity: with a constant one the two orders coincide.
             kappa_attrs: dict[str, float] = {}
@@ -747,7 +907,39 @@ def _process_profile(
             chi_for_mixing = _qc_chi_final(
                 chi_primary.chi, chi_primary.fom, chi_primary.K_max_ratio
             )
-            mix = mixing_coefficients(eps_on_chi, chi_for_mixing, strat.N2, strat.dTdz)
+            # The coefficients need a gradient `significance` standard errors
+            # from zero (#284 H3; 0 = no gate).
+            mix = mixing_coefficients(
+                eps_on_chi,
+                chi_for_mixing,
+                strat.N2,
+                strat.dTdz,
+                N2_se=strat.N2_se,
+                dTdz_se=strat.dTdz_se,
+                significance=significance,
+            )
+            sig_T = sig_N = ""
+            if significance > 0:
+                sig_T = f" or |dT/dz| < {significance:g} x dTdz_se"
+                sig_N = f" or N2 < {significance:g} x N2_se"
+            sig_attr = {"significance": float(significance)}
+            res_attr = {"sort_resolution": sort_resolution}
+            res_note = (
+                " The sort orders a key averaged to the sensor's noise-limited "
+                "vertical resolution."
+                if sort_resolution == "noise"
+                else " The sort orders the raw samples."
+            )
+            grid_note = (
+                " From the instrument's slow-rate samples."
+                if strat_t is not l1.time
+                else " From the slow channels interpolated onto the fast grid"
+                + (
+                    ", as before 2026-12 (sort_resolution = sample)."
+                    if sort_resolution == "sample"
+                    else " (no slow series available)."
+                )
+            )
             if measured_sal:
                 sal_note = "practical salinity from JAC_C/JAC_T/P (TEOS-10)"
             elif salinity is None:
@@ -769,8 +961,29 @@ def _process_profile(
                             "its parcels by conservative temperature; each keeps "
                             "its own salinity, so N2 is not forced positive "
                             f"(salinity noise makes some windows negative); {sal_note}."
+                            f"{res_note}{grid_note}"
                         ),
                         **kappa_attrs,
+                        **res_attr,
+                        **n2_se_attr,
+                    },
+                ),
+                "N2_se": (
+                    strat.N2_se,
+                    {
+                        "units": "s-2",
+                        "long_name": "standard error of N2 (one sigma)",
+                        **res_attr,
+                        **n2_se_attr,
+                    },
+                ),
+                "dTdz_se": (
+                    strat.dTdz_se,
+                    {
+                        "units": "K m-1",
+                        "long_name": "standard error of dTdz (one sigma)",
+                        **res_attr,
+                        **dtdz_se_attr,
                     },
                 ),
                 "dTdz": (
@@ -783,7 +996,10 @@ def _process_profile(
                             "conservative temperature vs depth over each chi "
                             "window (along the trend of a fit over five "
                             "windows; as measured where that is unresolved)."
+                            f"{res_note}{grid_note}"
                         ),
+                        **res_attr,
+                        **dtdz_se_attr,
                     },
                 ),
                 "K_T": (
@@ -794,8 +1010,9 @@ def _process_profile(
                         "comment": (
                             "K_T = chi / (2*(dT/dz)^2), Osborn & Cox (1972), "
                             "doi:10.1080/03091927208236085. NaN where "
-                            "|dT/dz| < 1e-4 K/m (well-mixed)."
+                            f"|dT/dz| < 1e-4 K/m{sig_T} (well-mixed)."
                         ),
+                        **sig_attr,
                     },
                 ),
                 "Gamma": (
@@ -807,9 +1024,10 @@ def _process_profile(
                             "Gamma = N2*chi / (2*epsilon*(dT/dz)^2), Oakey "
                             "(1982), doi:10.1175/1520-0485(1982)012<0256:DOTROD>"
                             "2.0.CO;2. epsilon paired from the nearest shear-"
-                            "probe window. NaN where N2 < 1e-9 s-2 or "
-                            "|dT/dz| < 1e-4 K/m. Canonical value ~0.2."
+                            f"probe window. NaN where N2 < 1e-9 s-2{sig_N} or "
+                            f"|dT/dz| < 1e-4 K/m{sig_T}. Canonical value ~0.2."
                         ),
+                        **sig_attr,
                     },
                 ),
                 "K_rho": (
@@ -822,11 +1040,12 @@ def _process_profile(
                             "doi:10.1175/1520-0485(1980)010<0083:EOTLRO>2.0.CO;2. "
                             "Compare with K_T: agreement implies the measured "
                             "Gamma is near the canonical 0.2. NaN where "
-                            "N2 < 1e-9 s-2 or K_rho > 10 m2 s-1 (physically "
+                            f"N2 < 1e-9 s-2{sig_N} or K_rho > 10 m2 s-1 (physically "
                             "implausible diffusivity: the unbounded near-floor-N2 "
                             "artifact, or contaminated near-surface windows where "
                             "epsilon is itself spurious)."
                         ),
+                        **sig_attr,
                     },
                 ),
             }
@@ -886,6 +1105,12 @@ def _process_profile(
         binned.attrs["profile_number"] = prof_num
         binned.attrs["source_file"] = p_path.name
         binned.attrs["bin_size"] = bin_size
+        # How the binned chi's noise was subtracted, by the L4 chi file's rule:
+        # absent means clipped (the estimator before the key, issue #284).
+        if chi_primary is not None and have_chi:
+            noise_subtraction = getattr(chi_primary, "noise_subtraction", None)
+            if noise_subtraction is not None and noise_subtraction != "clipped":
+                binned.attrs["noise_subtraction"] = str(noise_subtraction)
 
         stamp_provenance(binned.attrs, "binning (L5)", inherit=False)
         binned.to_netcdf(prof_dir / "L5_binned.nc")
@@ -901,6 +1126,7 @@ def _process_profile(
         temperature_source=temperature_source,
         temperature_qc=temperature_qc,
         provenance=v1_provenance,
+        estimator=eps_conventions,
     )
 
     # Attach the mixing vars to whichever chi product they were computed on
@@ -914,6 +1140,9 @@ def _process_profile(
             temperature_source=temperature_source,
             temperature_qc=temperature_qc,
             provenance=v1_provenance,
+            # Method 1 takes kB from this epsilon: its conventions are part of
+            # this product's lineage (the Method-2 fit uses no epsilon).
+            epsilon_estimator=eps_conventions,
         )
     if l4_chi_fit_result is not None:
         _write_l4_chi(
@@ -937,8 +1166,14 @@ def _write_l4_epsilon(
     temperature_source: str | None = None,
     temperature_qc: str | None = None,
     provenance: dict[str, str] | None = None,
+    estimator: dict[str, Any] | None = None,
 ) -> None:
-    """Write L4 epsilon to NetCDF."""
+    """Write L4 epsilon to NetCDF.
+
+    ``estimator`` is :func:`odas_tpw.scor160.l4.estimator_attrs`: the
+    conventions the epsilon was estimated with (issue #284), the same
+    attributes ``rsi-tpw eps`` and perturb write.
+    """
     n_shear = l4.n_shear
     probe_names = [f"sh{i + 1}" for i in range(n_shear)]
     time_ref = pf.start_time.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -1056,6 +1291,8 @@ def _write_l4_epsilon(
         # Complete v1->v6 translation provenance (issue #141): the
         # setup-file md5 + sens source audit the sens^-2 epsilon scaling.
         ds.attrs.update({k: str(v) for k, v in provenance.items()})
+    if estimator:
+        ds.attrs.update(estimator)
     stamp_provenance(ds.attrs, "epsilon (L4)")
     ds.to_netcdf(path)
 
@@ -1068,8 +1305,13 @@ def _write_l4_chi(
     temperature_source: str | None = None,
     temperature_qc: str | None = None,
     provenance: dict[str, str] | None = None,
+    epsilon_estimator: dict[str, Any] | None = None,
 ) -> None:
     """Write L4 chi to NetCDF.
+
+    ``epsilon_estimator`` (Method 1 only) is the estimator conventions of the
+    epsilon the chi was computed from, written under the same attribute names
+    as on the epsilon product.
 
     ``extra_vars`` maps variable name -> (1-D array on the time dim,
     attrs dict); used for the derived mixing quantities (N2, dTdz, K_T,
@@ -1221,6 +1463,11 @@ def _write_l4_chi(
     first_bin = getattr(l4_chi, "first_bin", None)
     if first_bin is not None and first_bin != 1:
         ds.attrs["first_bin"] = int(first_bin)
+    # How the noise was subtracted (issue #284), as chi_io records it: only a
+    # value other than "clipped", so the attr's absence means clipped.
+    noise_subtraction = getattr(l4_chi, "noise_subtraction", None)
+    if noise_subtraction is not None and noise_subtraction != "clipped":
+        ds.attrs["noise_subtraction"] = str(noise_subtraction)
     if temperature_source is not None:
         ds.attrs["temperature_source"] = temperature_source
     if temperature_qc is not None:
@@ -1228,6 +1475,8 @@ def _write_l4_chi(
     if provenance:
         # Complete v1->v6 translation provenance (issue #141).
         ds.attrs.update({k: str(v) for k, v in provenance.items()})
+    if epsilon_estimator:
+        ds.attrs.update(epsilon_estimator)
     if extra_vars:
         for name, (arr, attrs) in extra_vars.items():
             ds[name] = xr.DataArray(arr, dims=["time"], attrs=attrs)

@@ -13,11 +13,15 @@ Steps:
 from __future__ import annotations
 
 import warnings
+from functools import lru_cache
+from typing import Any
 
 import numpy as np
+from scipy.integrate import quad
+from scipy.special import digamma, gammaln
 
 from odas_tpw.scor160.io import BAD_MAX_INTERP_FRACTION, L3Data, L4Data
-from odas_tpw.scor160.nasmyth import LUECK_A, X_95, nasmyth_grid
+from odas_tpw.scor160.nasmyth import X_95, e10_to_e1, nasmyth_grid
 from odas_tpw.scor160.ocean import visc, visc35
 
 # ---------------------------------------------------------------------------
@@ -39,21 +43,34 @@ ISOTROPY_FACTOR = 7.5
 # from ~+0.02 to +0.05..+0.08), so we keep 0.01.
 # NB: tuned on the same ATOMIX benchmark later used to validate the pipeline,
 # so its benchmark agreement is partly circular (not an independent test); see
-# docs/atomix_benchmark.md.
+# docs/atomix_benchmark.md.  Re-checked with the eq. 19 e/e_10 model (issue
+# #284, reference L3 -> L4): the Haro Strait log10 RMSD is 0.042, 0.014,
+# 0.034 and 0.048 at X_ISR = 0.0075, 0.01, 0.015 and 0.02, and Minas Passage
+# goes from bias +0.029 / RMSD 0.029 at 0.01 to +0.055 / 0.075 at 0.02.  A
+# minimum that sharp says the reference was made with 0.01; it does not say
+# 0.01 is the better estimator.
 X_ISR = 0.01
 
 # Margin applied to the variance->ISR method-switch threshold:
-# use_isr = e_1 >= e_isr_threshold * isr_margin.  ODAS switches at
-# e_isr_threshold (1.5e-5 W/kg) with no margin.  Empirically, this
-# pipeline's preliminary estimate e_1 runs high enough near the
-# threshold that a 1.0 margin overshoots the benchmark ISR fraction
-# (e.g. VMP250 tidal: 37.5% ISR vs 21.9% in the reference, dropping
-# method agreement from 100% to 84%); 1.6 maximizes method agreement
-# with the ATOMIX benchmark references.  Both epsilon estimates are
-# always computed, so the margin only affects which one is reported.
-# NB: like X_ISR above, tuned on the same benchmark used to validate the
-# pipeline — partly circular; see docs/atomix_benchmark.md.
-DEFAULT_ISR_MARGIN = 1.6
+# use_isr = e_1 >= e_isr_threshold * isr_margin.  1.0 is no margin: the
+# switch of Lueck et al. (2024) and of ODAS, at e_isr_threshold (1.5e-5
+# W/kg).  It was 1.6 until 2026-12, a value fitted to the ATOMIX benchmark
+# while e_1 came from the viscosity-independent ODAS constant
+# (``e10_model="odas"``), which reads 1.2-1.9x high at the benchmark's
+# viscosities; the margin absorbed that.  With eq. 19 the method agrees with
+# the reference in 100% of the spectra of the five ODAS-processed records at
+# 1.0, untuned.  Both epsilon estimates are always computed, so the margin
+# only affects which one is reported.  ``isr_margin=LEGACY_ISR_MARGIN`` with
+# ``e10_model="odas"`` reproduces the older products.
+DEFAULT_ISR_MARGIN = 1.0
+LEGACY_ISR_MARGIN = 1.6
+DEFAULT_E10_MODEL = "lueck2024"
+
+# Equivalent degrees of freedom per FFT segment of a cosine-windowed,
+# half-overlapped spectral estimate (Nuttall 1971; ODAS get_diss_odas.m:447).
+# The spectral DOF is DOF_NUTTALL * (num_ffts - n_v): each vibration signal
+# removed by Goodman cleaning costs one segment (Lueck et al. 2024, eq. 17).
+DOF_NUTTALL = 1.9
 
 VARIANCE_TANH_COEFF = 48
 VARIANCE_EXP_COEFF = 2.9
@@ -64,6 +81,85 @@ LOW_K_CORRECTION_FACTOR = 0.25
 
 ISR_FLYER_THRESHOLD = 0.5
 ISR_FLYER_FRAC = 0.2
+
+
+# ---------------------------------------------------------------------------
+# Log bias of the inertial-subrange fit
+# ---------------------------------------------------------------------------
+#
+# The ISR fit moves the Nasmyth level until the MEAN OF THE LOG of
+# observed/model is zero (Lueck et al. 2024, eq. 20; get_diss_odas.m:781,804).
+# A spectral estimate with d degrees of freedom is the true value times
+# X = chi2_d / d, and E[ln X] = psi(d/2) - ln(d/2) < 0 (about -1/d), so the
+# fitted level sits below the true one and epsilon ~ level^(3/2) is low by
+# exp(1.5 (psi(d/2) - ln(d/2))): 0.85 at d = 9.5 (7 segments, 2 vibration
+# signals), 0.89 at d = 13.3.  ODAS has the same line, so the ATOMIX reference
+# values carry the bias too and the benchmark cannot see it.  The correction
+# subtracts that expectation inside the fit.  The flyer rule then keeps only
+# the bins within ISR_FLYER_THRESHOLD decades of the fitted model, which
+# truncates the same distribution, so the refit subtracts the expectation of
+# the truncated one instead -- nothing here is fitted to data.
+
+
+def estimator_attrs(
+    hp_cut: float,
+    hp_correction: bool,
+    e10_model: str,
+    isr_margin: float,
+    isr_log_bias_correction: bool,
+) -> dict[str, Any]:
+    """The estimator's conventions as product attributes (issue #284).
+
+    One builder for every epsilon product (``rsi-tpw eps``, perturb and
+    ``rsi-tpw pipeline``), so none can omit them: a product WITHOUT these
+    attributes predates them, i.e. no high-pass correction, the ODAS e/e_10
+    constant, a 1.6 margin and no ISR log-bias correction.  Booleans are
+    stored as 0/1 (NetCDF has no boolean attribute).
+    """
+    return {
+        "HP_cut": float(hp_cut),
+        "hp_correction": int(bool(hp_correction)),
+        "e10_model": str(e10_model),
+        "isr_margin": float(isr_margin),
+        "isr_log_bias_correction": int(bool(isr_log_bias_correction)),
+    }
+
+
+def spectral_dof(num_ffts: int, n_v: int = 0) -> float:
+    """Degrees of freedom of a spectral estimate: ``1.9 * (num_ffts - n_v)``."""
+    return float(DOF_NUTTALL * max(num_ffts - n_v, 1))
+
+
+@lru_cache(maxsize=256)
+def isr_log_bias(dof: float) -> tuple[float, float]:
+    """Expected ``log10(chi2_dof / dof)``: overall, and inside the flyer band.
+
+    Returns ``(all, kept)``: the expectation over the whole distribution,
+    ``(psi(d/2) - ln(d/2)) / ln 10``, and the conditional expectation for a
+    value within ``ISR_FLYER_THRESHOLD`` decades of the mean.
+    """
+    if not np.isfinite(dof) or dof <= 0:
+        raise ValueError(f"dof must be positive and finite, got {dof!r}")
+    k = dof / 2.0
+    ln10 = np.log(10.0)
+    overall = float((digamma(k) - np.log(k)) / ln10)
+
+    # X = chi2_dof/dof is Gamma(shape k, scale 1/k); integrate in y = ln X,
+    # where the density k^k/Gamma(k) exp(k (y - e^y)) is smooth for every k.
+    log_norm = k * np.log(k) - gammaln(k)
+
+    def pdf(y: float) -> float:
+        with np.errstate(over="ignore"):  # exp(y) -> inf gives density 0
+            return float(np.exp(log_norm + k * (y - np.exp(y))))
+
+    def cond(lo: float, hi: float, fallback: float) -> float:
+        mass = quad(pdf, lo, hi)[0]
+        if not mass > 1e-12:
+            return fallback
+        return float(quad(lambda y: y * pdf(y), lo, hi)[0] / mass / ln10)
+
+    edge = ISR_FLYER_THRESHOLD * ln10
+    return overall, cond(-edge, edge, overall)
 
 FM_SIGMA_COEFF = 1.25
 FM_SIGMA_EXPONENT = -7 / 9
@@ -104,6 +200,9 @@ def process_l4(
     despike_passes_limit: int = DEFAULT_DESPIKE_PASSES_LIMIT,
     diss_ratio_limit: float = DEFAULT_DISS_RATIO_LIMIT,
     mask_bad_buffers: bool = True,
+    isr_margin: float = DEFAULT_ISR_MARGIN,
+    e10_model: str = DEFAULT_E10_MODEL,
+    isr_log_bias_correction: bool = True,
 ) -> L4Data:
     """Compute L4 dissipation estimates from L3 wavenumber spectra.
 
@@ -156,6 +255,11 @@ def process_l4(
         z-factor for the inter-probe consistency test (bit 4):
         ``ln(e_i/e_min) > diss_ratio_limit * mean(sigma_ln)`` flags
         probe i.  The ATOMIX benchmark value is 1.96*sqrt(2).
+    isr_margin, e10_model, isr_log_bias_correction
+        Estimator conventions, passed to :func:`_estimate_epsilon` (see
+        there).  ``isr_log_bias_correction=False`` is the convention of ODAS
+        and of the ATOMIX reference values; ``num_ffts`` must be given for
+        the correction to be applied.
     """
     n_spec = l3.n_spectra
     n_shear = l3.n_shear
@@ -233,6 +337,9 @@ def process_l4(
                 fit_order,
                 num_ffts=num_ffts,
                 n_v=n_v,
+                isr_margin=isr_margin,
+                e10_model=e10_model,
+                isr_log_bias_correction=isr_log_bias_correction,
             )
 
             epsi[i, j] = e
@@ -349,6 +456,8 @@ def _estimate_epsilon(
     num_ffts: int = 0,
     n_v: int = 0,
     isr_margin: float = DEFAULT_ISR_MARGIN,
+    e10_model: str = DEFAULT_E10_MODEL,
+    isr_log_bias_correction: bool = True,
 ) -> tuple[float, float, float, int, float, float, np.ndarray, float, float, float, float]:
     """Estimate epsilon from a single shear wavenumber spectrum.
 
@@ -376,7 +485,18 @@ def _estimate_epsilon(
         Lueck FM statistic). Pass 0 when Goodman was not applied.
     isr_margin : float
         Multiplier on ``e_isr_threshold`` for the method switch (see
-        ``DEFAULT_ISR_MARGIN``).  1.0 reproduces the ODAS convention.
+        ``DEFAULT_ISR_MARGIN``); 1.0 is no margin.
+    e10_model : str
+        ``"lueck2024"`` (Lueck et al. 2024 eq. 19, with this window's
+        viscosity) or ``"odas"`` (the viscosity-independent ODAS constant)
+        for the first estimate ``e_1``.
+    isr_log_bias_correction : bool
+        Remove the log bias of the inertial-subrange fit (see
+        :func:`isr_log_bias`), using the spectral degrees of freedom
+        ``1.9 * (num_ffts - n_v)``.  Without ``num_ffts`` the degrees of
+        freedom are unknown and nothing is corrected.  False is the
+        convention of ODAS and of the ATOMIX reference values, which read
+        low by ``exp(1.5 (psi(d/2) - ln(d/2)))``.
 
     Returns
     -------
@@ -453,13 +573,17 @@ def _estimate_epsilon(
     e_10 = ISOTROPY_FACTOR * nu * np.trapezoid(spec_safe[:n_init], K[:n_init])
     if e_10 <= 0:
         e_10 = EPSILON_FLOOR
-    e_1 = e_10 * np.sqrt(1 + LUECK_A * e_10)
+    e_1 = e10_to_e1(e_10, nu, e10_model)
 
     use_isr = e_1 >= e_isr_threshold * isr_margin
 
+    # Spectral degrees of freedom for the ISR log-bias correction; None
+    # leaves the fit as ODAS has it.
+    dof = spectral_dof(num_ffts, n_v) if isr_log_bias_correction and num_ffts > 0 else None
+
     # Always compute both estimates so viewers can show the alternative
     K_limit = min(K_AA, K_LIMIT_MAX)
-    isr_e, isr_km, isr_range = _inertial_subrange(K, spec_safe, e_1, nu, K_limit)
+    isr_e, isr_km, isr_range = _inertial_subrange(K, spec_safe, e_1, nu, K_limit, dof)
     var_e, var_km, n_var = _variance_method(
         K,
         spec_safe,
@@ -468,6 +592,7 @@ def _estimate_epsilon(
         K_AA,
         fit_order,
         n_freq,
+        dof,
     )
 
     # qc_idx is the wavenumber-bin index set the MAD/FOM/FM statistics
@@ -543,6 +668,7 @@ def _variance_method(
     K_AA: float,
     fit_order: int,
     n_freq: int,
+    dof: float | None = None,
 ) -> tuple[float, float, int]:
     """Variance integration method for epsilon estimation.
 
@@ -554,7 +680,7 @@ def _variance_method(
     # K is monotone nondecreasing — use searchsorted to count points
     # below isr_limit instead of building a bool+index array.
     if int(np.searchsorted(K, isr_limit, side="right")) >= 20:
-        e_2, _, _ = _inertial_subrange(K, spec_safe, e_1, nu, min(K_LIMIT_MAX, K_AA))
+        e_2, _, _ = _inertial_subrange(K, spec_safe, e_1, nu, min(K_LIMIT_MAX, K_AA), dof)
     else:
         e_2 = e_1
 
@@ -695,14 +821,24 @@ def _variance_resolved_fraction(K_upper: float, epsilon: float, nu: float) -> fl
 
 
 def _inertial_subrange(
-    K: np.ndarray, shear_spectrum: np.ndarray, e: float, nu: float, K_limit: float
+    K: np.ndarray,
+    shear_spectrum: np.ndarray,
+    e: float,
+    nu: float,
+    K_limit: float,
+    dof: float | None = None,
 ) -> tuple[float, float, np.ndarray]:
     """Fit to the inertial subrange to estimate epsilon.
+
+    ``dof`` is the spectral degrees of freedom; when given, the expected log
+    of a chi-squared estimate is removed from the fit (see
+    :func:`isr_log_bias`).  ``None`` is the ODAS fit, which reads low.
 
     Returns (epsilon, K_max, fit_range) where ``fit_range`` is the index
     array of wavenumber bins retained after flyer removal (used by the
     caller for the MAD/FOM/FM statistics).
     """
+    bias_all, bias_kept = isr_log_bias(float(dof)) if dof is not None else (0.0, 0.0)
     isr_limit = min(X_ISR * (e / nu**3) ** 0.25, K_limit)
     # K is monotone nondecreasing — searchsorted is equivalent to
     # ``np.where(isr_limit >= K)[0]`` while skipping the bool array.
@@ -730,7 +866,7 @@ def _inertial_subrange(
         ratio = ratio[ratio > 0]
         if len(ratio) == 0:
             break
-        fit_error = float(np.mean(np.log10(ratio)))
+        fit_error = float(np.mean(np.log10(ratio))) - bias_all
         e = e * 10 ** (3 * fit_error / 2)
 
     # Remove flyers.  The error vector keeps full length (non-positive
@@ -755,12 +891,26 @@ def _inertial_subrange(
     # scor160 L2->L4 benchmark is validated against, so it is correct-by-test,
     # not merely asserted.
     nas = nasmyth_grid(max(e, EPSILON_FLOOR), nu, K_inner)
+    # Expected log10 of each bin the refit averages: every bin, until the
+    # flyer rule has sorted them by where they sit about the fitted model.
+    expected = np.full(len(K_inner), bias_all)
     if len(fit_range) > 2:
         with np.errstate(divide="ignore", invalid="ignore"):
             ratio_full = shear_tail / (nas + 1e-30)
             fit_error_vec = np.where(ratio_full > 0, np.log10(ratio_full), np.nan)
         with np.errstate(invalid="ignore"):
             bad = np.where(np.abs(fit_error_vec) > ISR_FLYER_THRESHOLD)[0]
+        # The bins inside the flyer band are draws from the distribution
+        # truncated to it, whether or not any bin fell outside.  A flyer the
+        # 20% cap leaves in the fit keeps the untruncated expectation: giving
+        # it the expectation of the tail it sits in is right for chi-squared
+        # noise at dof < 4 (0.82 of truth at dof 1.9 against 0.58 this way),
+        # but at dof >= 5.7 noise puts < 2% of bins out there, so a spectrum
+        # with more is a misfit, and the tail expectation multiplied such
+        # windows of three real VMP files by up to 2.3 (1.5 this way).
+        expected = np.full(len(fit_error_vec), bias_kept)
+        with np.errstate(invalid="ignore"):
+            expected[np.abs(fit_error_vec) > ISR_FLYER_THRESHOLD] = bias_all
         if len(bad) > 0:
             bad_limit = max(1, int(np.ceil(ISR_FLYER_FRAC * len(fit_range))))
             if len(bad) > bad_limit:
@@ -775,15 +925,16 @@ def _inertial_subrange(
             # fit_range may now be non-contiguous — fancy index.
             K_inner = K[fit_range[1:]] + 1e-30
             shear_tail = shear_spectrum[fit_range[1:]]
+            expected = expected[keep[1:]]
 
     # Re-fit (2 more passes)
     for _ in range(2):
         nas = nasmyth_grid(max(e, EPSILON_FLOOR), nu, K_inner)
         ratio = shear_tail / (nas + 1e-30)
-        ratio = ratio[ratio > 0]
-        if len(ratio) == 0:
+        positive = ratio > 0
+        if not positive.any():
             break
-        fit_error = float(np.mean(np.log10(ratio)))
+        fit_error = float(np.mean(np.log10(ratio[positive]) - expected[positive]))
         e = e * 10 ** (3 * fit_error / 2)
 
     return e, k_max, fit_range

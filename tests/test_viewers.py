@@ -145,6 +145,9 @@ class TestDissLookDraw:
             viewer._draw()
             assert viewer._cached_diss is not None
             assert viewer._cached_spec is not None
+            # The viewer recomputes chi with the default amplitude whatever a
+            # product on disk used; its chi panel says which (#284 review).
+            assert "signed noise subtraction" in viewer.axes[0, 2].get_title()
         finally:
             plt.close(viewer.fig)
 
@@ -217,3 +220,22 @@ class TestWindowedEpsChiTemperature:
         # Temperature reflects the segment's depth (~0.5-0.75 of a 25->10 record).
         assert all(13.0 <= t <= 18.0 for t in seen_T)
         assert np.all(np.isfinite(eps_arr))  # epsilon panel not all-NaN
+
+
+@pytest.mark.skipif(not TEST_P.exists(), reason="SN479_0006.p test data not available")
+def test_quick_look_chi_panel_names_the_noise_subtraction():
+    """quick_look recomputes chi with the default (signed) amplitude whatever a
+    product on disk was made with; the panel says so (#284 review)."""
+    import matplotlib.pyplot as plt
+
+    from odas_tpw.rsi.p_file import PFile
+    from odas_tpw.rsi.quick_look import QuickLookViewer
+
+    viewer = QuickLookViewer(PFile(TEST_P), fft_length=256, f_AA=98.0)
+    viewer.fig, viewer.axes = plt.subplots(viewer._nrows, viewer._ncols, squeeze=False)
+    try:
+        viewer._setup_axes()
+        viewer._draw()
+        assert "signed noise subtraction" in viewer.axes[0, 2].get_title()
+    finally:
+        plt.close(viewer.fig)

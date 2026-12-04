@@ -56,6 +56,10 @@ scor160-tpw l1-l2 /path/to/benchmark/*.nc      # L1 -> computed L2
 scor160-tpw l3-l4 /path/to/benchmark/*.nc      # reference L3 -> computed L4
 scor160-tpw l1-l4 /path/to/benchmark/*.nc      # full pipeline L1 -> L4
 
+# The same with the inertial-subrange log-bias correction on, as in
+# production (the default here is off: the reference values carry that bias):
+scor160-tpw l3-l4 --isr-log-bias-correction /path/to/benchmark/*.nc
+
 # Regenerate the whole L3->L4 comparison report and its plots:
 python scripts/compare_atomix.py --data-dir AtomixData --output-dir AtomixData
 ```
@@ -64,7 +68,81 @@ The benchmark NetCDFs are not in the repository (about 375 MB); download
 them from the DOIs in the table above, or run `compare_atomix.py --download`
 to open the landing pages.
 
+### Re-verification after issue #284 (2026-12)
+
+Three things changed in the estimator
+([issue #284](https://github.com/mousebrains/turbulence/issues/284)): the
+first estimate `e_1` now uses the viscosity-dependent e/e_10 model of
+Lueck et al. (2024, eq. 19) and the method switch has no margin; the shear
+spectra are divided by the response of the L2 high-pass filter (their
+Sec. 3.3.3); and the inertial-subrange fit removes its own log bias
+([epsilon_mathematics.md](epsilon_mathematics.md), Sections 2, 6 and 8). The
+last is a deliberate departure from the reference, whose values come from the
+uncorrected ODAS fit, so the benchmark is run in the **reference convention**
+(correction off) and, separately, as production runs it.
+
+L3 -> L4, log10 bias / log10 RMSD / method agreement, pooled over probes:
+
+| Dataset | Spectra | Before (v0.4.0 estimator) | Reference convention | Production default |
+|---------|---------|-----------|-----------|-----------|
+| Faroe Bank Channel (VMP2000) | 684 | +0.009 / 0.012 / 99.9% | +0.002 / 0.003 / 100% | same (no ISR spectra) |
+| Haro Strait (VMP250) | 64 | +0.009 / 0.025 / 100% | +0.006 / 0.014 / 100% | +0.017 / 0.038 / 100% |
+| Haro Strait, constant speed | 64 | +0.007 / 0.023 / 100% | +0.006 / 0.021 / 100% | +0.016 / 0.038 / 100% |
+| Rockall Trough (Epsilometer) | 362 | +0.096 / 0.104 / 99.4% | +0.087 / 0.095 / 99.4% | same (2 ISR spectra) |
+| Baltic Sea (MSS90-L) | 122 | +0.006 / 0.008 / 100% | +0.002 / 0.003 / 100% | same (no ISR spectra) |
+| Minas Passage (MR1000) | 120 | +0.031 / 0.031 / 100% | +0.029 / 0.029 / 100% | +0.038 / 0.038 / 100% |
+
+r is 0.999 or better and every spectrum is within 0.5 decade in all three
+columns. ("Before" is the estimator as it was, recomputed on the same files;
+the Rockall Trough entry reads 0.007 higher than in the v0.4.0 table below.)
+
+The production column moves only where the reference chose the
+inertial-subrange fit, and by what the correction predicts: Minas Passage
+(all 120 spectra, 70 degrees of freedom) rises by a factor 1.022 against a
+predicted 1.022; the 15 Haro Strait ISR spectra (13.3 degrees of freedom)
+rise from +0.029 to +0.076 in log10, a factor 1.115 against 1.122. That is
+the reference's own low bias, not a disagreement
+([epsilon_mathematics.md](epsilon_mathematics.md), Section 8).
+
+From the benchmark's L2 and L1 (pooled; non-ODAS L1 omitted, their L2 is not
+reproducible):
+
+| Dataset | L2 -> L4 before | L2 -> L4 reference convention | L1 -> L4 before | L1 -> L4 reference convention |
+|---------|-----------|-----------|-----------|-----------|
+| Faroe Bank Channel | +0.003 / 0.014 / 100% | +0.006 / 0.007 / 100% | +0.003 / 0.014 | +0.006 / 0.007 |
+| Haro Strait | +0.016 / 0.026 / 98.4% | +0.019 / 0.025 / 98.4% | +0.016 / 0.027 / 98.4% | +0.020 / 0.031 / 98.4% |
+| Haro Strait, constant speed | +0.007 / 0.047 / 95.3% | +0.018 / 0.029 / 100% | +0.009 / 0.047 / 96.9% | +0.019 / 0.028 / 100% |
+| Minas Passage | +0.022 / 0.023 / 100% | +0.037 / 0.038 / 100% | +0.021 / 0.026 | +0.037 / 0.040 |
+| Baltic Sea | -0.016 / 0.070 / 100% | -0.008 / 0.069 / 100% | | |
+| Rockall Trough | -0.008 / 0.037 | -0.019 / 0.040 | | |
+
+Minas Passage moves away from the reference from L2 (+0.022 to +0.037): its
+bias at L3 -> L4 is +0.029, and before the high-pass correction our own
+spectra were low in the first bins, which hid part of it. Rockall Trough
+declares `HP_cut = 0` and so gets no correction, as its reference has none.
+
+**The L2 -> L3 low bins.** Ours over the reference, cleaned shear spectra,
+median over spectra and probes at the first five non-zero bins:
+
+| Dataset (n spectra) | Before | With the high-pass correction |
+|---------|-----------|-----------|
+| Faroe Bank Channel (684) | 0.640, 0.886, 0.947, 0.970, 0.981 | 1.000, 1.000, 1.000, 1.000, 1.001 |
+| Minas Passage (120) | 0.63, 0.89, 0.948, 0.970, 0.982 | 0.984, 1.005, 1.001, 1.001, 1.001 |
+| Haro Strait (64; both variants alike) | 0.70, 0.908, 0.97, 0.98, 0.988 | 0.943, 0.982, 1.005, 0.999, 1.001 |
+
+"Before" is `[1 + (HP_cut/f)^2]^-2` at f = 2, 4, 6, 8, 10 times `HP_cut`
+(0.640, 0.886, 0.947, 0.970, 0.980): the whole discrepancy was the missing
+correction. Haro Strait's reference was made with a 0.4 Hz cutoff whose
+first bin sits at 2.5 times the cutoff; its interquartile range at the first
+bin is 0.41, at the fourth 0.004. The reference's accelerometer spectra are
+corrected too; this package stores none at L3.
+
 ### Re-verification at v0.4.0
+
+*These are the numbers of the v0.4.0 estimator (ODAS e/e_10 constant,
+method-switch margin 1.6, no high-pass correction); `hp_correction: false`,
+`e10_model: odas`, `isr_margin: 1.6`, `isr_log_bias_correction: false`
+reproduce it. The per-probe tables further down are of the same estimator.*
 
 The L3 -> L4 comparison below was re-run at the v0.4.0 release commit
 (2026-09-10) over all six benchmark variants, 1416 spectra pooled across
@@ -161,9 +239,11 @@ Using reference L2 data as input isolates the spectral estimation stage:
 | Epsifish Rockall Trough | 181/181 | 1.7e-4 | 1.27 | 0.47 | 0.39 | 1.40 |
 
 The five ODAS-processed datasets achieve median ratio 1.0000 (raw and
-cleaned). The small RMS residual (0.02–0.03) comes from the
-discontinuity in the Macoun-Lueck correction at 150 cpm and a single
-frequency bin near the HP filter cutoff.
+cleaned) over all bins. That median hid a deficit in the lowest bins, 0.64 at
+the first, which was the uncorrected response of the high-pass filter and is
+now divided out (see "Re-verification after issue #284" above). The rest of
+the RMS residual comes from the discontinuity in the Macoun-Lueck correction
+at 150 cpm.
 
 The Epsifish uses a charge amplifier transfer function correction
 (`CA_TF` variable) applied to its reference spectra — an
@@ -227,7 +307,8 @@ Using reference L3 spectra isolates the epsilon estimation algorithm:
 
 VMP2000 and VMP250 show excellent agreement with median ratios within
 2% and RMS below 0.031 log10 decades.  VMP250_cs achieves 100% method
-agreement (previously 96.9%) after tuning ISR_MARGIN to 1.6.  Nemo
+agreement with the margin of 1.6 this table was made with (and, since
+issue #284, with no margin under the eq. 19 e/e_10 model).  Nemo
 has a systematic +7% bias (see Discrepancy Analysis below).
 
 ### L1 to L4: Full Pipeline Epsilon
@@ -300,10 +381,9 @@ the ODAS algorithm, giving near-exact agreement:
   ~1.6% bias from minor differences in polynomial spectral-minimum
   detection.
 - **VMP250 Haro Strait**: RMS 0.015--0.031. Mixed variance/ISR.
-  Method agreement 100% for both variants after tuning ISR_MARGIN to
-  1.6 (L3→L4). Full pipeline (L1→L4) retains one borderline spectrum
-  per probe (96.9% agreement) due to L2 speed propagation shifting
-  e_1 slightly.
+  Method agreement 100% for both variants (L3→L4), with the fitted
+  margin of 1.6 then and with no margin since issue #284. From L1 or L2
+  one borderline spectrum of the first variant still differs (98.4%).
 
 ### Epsifish Rockall Trough (+20% bias)
 
@@ -381,12 +461,18 @@ spectra and Nemo data when using X_ISR = 0.02.
 Both `scor160.l4` and `rsi.dissipation` use X_ISR = 0.01 to
 match the benchmark processing.
 
-**Transparency note:** `X_ISR = 0.01` (and `ISR_MARGIN = 1.6` below) were
-selected to maximize agreement with these ATOMIX benchmark datasets, which are
-then used to validate the pipeline. Their benchmark agreement for these two
-constants is therefore partly circular and not an independent confirmation of
-them; an independent check would require a held-out dataset. `X_ISR = 0.01`
-also diverges from ODAS v4.5.1's experimental `0.02`.
+**Transparency note:** `X_ISR = 0.01` was selected to maximize agreement
+with these ATOMIX benchmark datasets, which are then used to validate the
+pipeline. Its benchmark agreement is therefore partly circular and not an
+independent confirmation; an independent check would require a held-out
+dataset. `X_ISR = 0.01` also diverges from ODAS v4.5.1's experimental `0.02`.
+Rechecked under the eq. 19 model (issue #284): Haro Strait's L3 -> L4 log10
+RMSD is 0.042, 0.014, 0.034 and 0.048 at `X_ISR` = 0.0075, 0.01, 0.015 and
+0.02, and Minas Passage goes from +0.029 / 0.029 (bias / RMSD) at 0.01 to
++0.055 / 0.075 at 0.02. The minimum is sharp, which identifies the value the
+reference was made with; it does not show that 0.01 is the better estimator.
+The method-switch margin, which used to share this note, is no longer
+fitted to the benchmark (below).
 
 ### FOM discrepancy
 
@@ -405,21 +491,20 @@ flag assignment.
 
 ### Method selection threshold
 
-The ISR/variance method switch uses `e_1 >= E_ISR_THRESHOLD * ISR_MARGIN`
-where E_ISR_THRESHOLD = 1.5 x 10^-5 W/kg and ISR_MARGIN = 1.6.
-The MATLAB reference code uses the bare threshold (no margin), but our
-pipeline produces e_1 values that are systematically 2--4% higher than
-the MATLAB reference for the same spectra.  The cause is a subtle
-processing difference in the benchmark code version (the stored L3
-spectra are identical, but the internal e_1 computation differs).
-The margin of 1.6 was empirically tuned to maximize method agreement
-across all six benchmark datasets (99.8% overall, 100% for VMP250,
-VMP250_cs, Nemo, and MSS).
+The ISR/variance method switch is `e_1 >= isr_margin * E_ISR_THRESHOLD`,
+with E_ISR_THRESHOLD = 1.5 x 10^-5 W/kg and `isr_margin = 1.0`: no margin,
+as in Lueck et al. (2024) and ODAS.
 
-**Transparency note:** as with `X_ISR` above, `ISR_MARGIN = 1.6` was tuned on
-the same benchmark used to validate the pipeline, so its benchmark agreement is
-partly circular rather than an independent confirmation.
-
+Until 2026-12 the margin was 1.6, a value fitted to this benchmark. It was
+needed because `e_1` came from ODAS's viscosity-independent constant
+(`e_10 sqrt(1 + 1.0774e9 e_10)`), which is eq. 19's `a = 1.25e-9 nu^-3` at
+`nu` = 1.05e-6 m^2/s and reads high in colder water, by 1.2 to 1.9 at the
+benchmark's viscosities; the reference was made with the eq. 19 form. With
+eq. 19 and no margin, the method agrees with the reference in every spectrum
+of the five ODAS-processed L3 records (99.4% on Rockall Trough, 2 of 362,
+unchanged). With the old constant and no margin it was 89.1% and 84.4% on the
+two Haro Strait variants; with eq. 19 and the 1.6 margin, 89.1% and 81.2%.
+The margin is therefore not a tuned constant any more; `X_ISR` still is.
 
 ## L2 Processing Details
 

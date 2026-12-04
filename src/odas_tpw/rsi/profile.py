@@ -54,6 +54,24 @@ _MAX_REPAIR_GAP_S = 1.0
 _FLOAT64_SENSOR_TYPES = frozenset({"therm", "thermistor"})
 
 
+#: Attributes of the per-profile ``bottom_depth`` scalar. Despite its name it
+#: is a PRESSURE: the seabed is detected on the pressure record and stored in
+#: dbar. It therefore carries no CF depth ``standard_name`` (whose canonical
+#: unit is m), and a consumer that wants a height must convert both terms to
+#: meters first -- ``bottom_depth - depth`` mixes dbar and m and reads high by
+#: ~0.7% of the water depth (issue #284 H4).
+BOTTOM_DEPTH_ATTRS: dict[str, str] = {
+    "units": "dbar",
+    "long_name": "sea pressure at the detected seabed for this profile",
+    "comment": (
+        "A pressure in dbar, not a depth in meters: the pressure-port reading "
+        "where perturb's bottom stage detected the seabed, BEFORE the "
+        "bottom.height back-off. Height above bottom = z(bottom_depth) - z(P), "
+        "both converted to meters with the same latitude (gsw.z_from_p)."
+    ),
+}
+
+
 def _storage_dtype(ch_name: str, dim: str, sensor_type: object) -> str:
     """NetCDF type of a channel in a per-profile file: "f8" or "f4" (#278).
 
@@ -367,12 +385,8 @@ def extract_profiles(
             bd_val = float(bottom_depths[pi - 1])
             bd_var = ds.createVariable("bottom_depth", "f8", ())
             bd_var[...] = bd_val
-            bd_var.units = "dbar"
-            bd_var.long_name = "detected seabed depth for this profile"
-            bd_var.comment = (
-                "From perturb's bottom stage, BEFORE the bottom.height back-off. "
-                "Height above bottom = bottom_depth - depth."
-            )
+            for _k, _v in BOTTOM_DEPTH_ATTRS.items():
+                bd_var.setncattr(_k, _v)
             scalars["bottom_depth"] = bd_val
 
         n_fast = e_fast - s_fast
@@ -527,6 +541,10 @@ def _channel_attrs(
     # Background-stratification provenance (sort; dT/dz source) on N2/dTdz.
     if info.get("stratification"):
         attrs["stratification"] = info["stratification"]
+    if info.get("sort_resolution"):
+        attrs["sort_resolution"] = info["sort_resolution"]
+    if info.get("se_void"):
+        attrs["se_void"] = info["se_void"]
     # Hotel merge gap limit [s] (perturb hotel.max_gap), so downstream
     # interp-fills of a merged channel can honour the same gate.
     if info.get("hotel_max_gap") is not None:

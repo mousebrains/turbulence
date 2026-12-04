@@ -295,21 +295,48 @@ class TestChiRecoversTruth:
         # the other probe is untouched, bit for bit
         for name in ("chi", "kB", "K_max", "fom", "K_max_ratio", "epsilon_T", "mad_shape"):
             np.testing.assert_array_equal(getattr(cor, name)[0], getattr(unc, name)[0])
-        # the gates, the band and K_max are unchanged
+        # the gate is unchanged: it counts bins above 2x noise
         np.testing.assert_array_equal(np.isfinite(cor.chi), np.isfinite(unc.chi))
-        np.testing.assert_array_equal(cor.K_max, unc.K_max)
-        np.testing.assert_array_equal(cor.K_max_ratio, unc.K_max_ratio)
+        # The band's upper edge is where the MODEL signal is a quarter of the
+        # noise (issue #284). Uncorrected, the amplitude is low by the band's
+        # mean e; corrected, the noise at the edge is divided by the edge's own
+        # e, which is smaller (e falls 0.85 -> 0.77 with frequency). So K_max
+        # may sit one bin lower corrected, never more. (Identical when the band
+        # was read off the bins above 2x noise: noise_subtraction="clipped",
+        # below.)
+        dK = slow.kcyc[1, 0] - slow.kcyc[0, 0]
+        both = np.isfinite(cor.K_max[1]) & np.isfinite(unc.K_max[1])
+        step = (cor.K_max[1] - unc.K_max[1])[both] / dK
+        assert np.all((step > -1 - 1e-9) & (step < 1e-9))
+        assert np.mean(step > -0.5) > 0.9
         np.testing.assert_array_equal(cor.chi_qc_fallback, unc.chi_qc_fallback)
-        # chi rises by a weighted mean of 1/e over the band: within
-        # [1/e(first bin), 1/e(inf) = (1-beta)^-2]
-        r = cor.chi[1] / unc.chi[1]
+        # Where the band is the same, chi rises by a weighted mean of 1/e over
+        # it: within [1/e(first bin), 1/e(inf) = (1-beta)^-2]
+        same = np.zeros(cor.chi.shape[1], dtype=bool)
+        same[both] = step > -0.5
+        r = (cor.chi[1] / unc.chi[1])[same]
         r = r[np.isfinite(r)]
+        assert r.size > 50
         lo = 1 / _span().factor(slow.freq[1:2])[0]
         assert np.all(r >= lo - 1e-12) and np.all(r <= (1 - BETA) ** -2 + 1e-12)
         # fom moves only because e is not flat in band (0.85 -> 0.77): by < 0.2%
         with np.errstate(invalid="ignore"):
-            fr = cor.fom[1] / unc.fom[1]
+            fr = (cor.fom[1] / unc.fom[1])[same]
         assert np.nanmax(np.abs(fr - 1)) < 2e-3
+
+    def test_method1_clipped_keeps_the_band(self, synth):
+        """With the band read off the bins above 2x noise, dividing S and N by
+        one e leaves the gate, the band, K_max and K_max_ratio untouched."""
+        slow = synth[0]
+
+        def run(l3):
+            return process_l4_chi_epsilon(l3, _l4eps(l3), noise_subtraction="clipped")
+
+        unc, cor = run(slow), run(_corrected(slow))
+        np.testing.assert_array_equal(np.isfinite(cor.chi), np.isfinite(unc.chi))
+        np.testing.assert_array_equal(cor.K_max, unc.K_max)
+        np.testing.assert_array_equal(cor.K_max_ratio, unc.K_max_ratio)
+        np.testing.assert_array_equal(cor.chi_qc_fallback, unc.chi_qc_fallback)
 
     def test_no_factor_is_byte_identical(self, synth):
         slow = synth[0]
