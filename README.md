@@ -194,8 +194,9 @@ This project was developed in collaboration with [Claude Code](https://claude.ai
 **Epsilon** is validated against the [ATOMIX shear-probe
 benchmark](https://doi.org/10.1038/s41597-024-03323-y) (Fer et al. 2024) —
 1416 spectra from six benchmark records spanning 10⁻¹⁰ to 10⁻³ W/kg, with a
-log10 bias below 0.09, log10 RMSD of 0.008–0.096, and 100% of estimates within
-half a decade of the published reference.
+log10 bias below 0.09, log10 RMSD of 0.003–0.095 (0.008–0.096 at the v0.4.0
+release), and 100% of estimates within half a decade of the published
+reference.
 
 **Chi** has no equivalent benchmark and its absolute level is *not* anchored:
 report it as a relative field. Its systematic has no single validated figure;
@@ -204,7 +205,9 @@ low-wavenumber variance, bias near the noise floor) are tens of percent each
 and are itemized, with their provenance, in the validation document. Note also
 that a chi `fom` near 1.0 does not mean the spectral fit is good — it is an
 integrated ratio, and cancellation across the band hides a factor-of-two
-structured residual.
+structured residual. Under Method 1 (kB from the shear epsilon) with the
+default signed noise subtraction it is 1 by construction and says nothing
+about the fit at all.
 
 Before trusting an absolute level on your own data, audit the calibration
 constants (`rsi-tpw sensors --cal-dir`, `--diff-gain`): they, not the
