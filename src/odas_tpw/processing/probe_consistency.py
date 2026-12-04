@@ -52,6 +52,7 @@ from __future__ import annotations
 import logging
 import math
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 import numpy.typing as npt
@@ -103,11 +104,15 @@ def lueck_ln_sigma(
     values: npt.ArrayLike,
     nu: npt.ArrayLike,
     speed: npt.ArrayLike,
-    diss_length: float,
+    diss_length: float | npt.ArrayLike,
     fs: float,
     var_resolved: npt.ArrayLike | None = None,
 ) -> np.ndarray:
     """Per-window, per-probe Lueck (2022) ``sigma_ln`` for ``values(probe, time)``.
+
+    *diss_length* is the window length in samples: one number, or one per
+    window (the diss product's ``diss_length_window``; near-bed windows laid
+    out with ``bbl_diss_length`` are shorter than the file's ``diss_length``).
 
     The same variance model mk_epsilon_mean / mk_chi_mean use:
     ``L_K = (nu^3 / values)^(1/4)``, ``L = speed * diss_length / fs``,
@@ -123,12 +128,31 @@ def lueck_ln_sigma(
     speed_arr = np.asarray(speed, dtype=np.float64)
     with np.errstate(invalid="ignore", divide="ignore"):
         L_K = (nu_arr[np.newaxis, :] ** 3 / vals) ** 0.25
-        L_hat = (speed_arr * diss_length / fs)[np.newaxis, :] / L_K
+        L_hat = (speed_arr * np.asarray(diss_length, dtype=np.float64) / fs)[np.newaxis, :] / L_K
         if var_resolved is not None:
             vf = np.asarray(var_resolved, dtype=np.float64)
             L_hat = L_hat * np.clip(vf, 1e-6, 1.0) ** 0.75
         var_ln = 5.5 / (1.0 + (L_hat / 4.0) ** (7.0 / 9.0))
     return np.asarray(np.sqrt(var_ln))
+
+
+def window_diss_length(ds: Any, default: float | None = None) -> float | np.ndarray:
+    """Window length [samples] for the sigma_ln model of a diss/chi dataset.
+
+    Per window when the product carries ``diss_length_window`` (epsilon and
+    chi products since #284 M3), else the file's one ``diss_length`` (variable
+    or attribute; older products). Raises
+    ``KeyError`` when the dataset has none and *default* is None.
+    """
+    if "diss_length_window" in ds:
+        return np.asarray(ds["diss_length_window"].values, dtype=np.float64)
+    if "diss_length" in ds:
+        return float(ds["diss_length"].values)
+    if "diss_length" in ds.attrs:
+        return float(ds.attrs["diss_length"])
+    if default is None:
+        raise KeyError("diss_length")
+    return float(default)
 
 
 def probe_pair_stats(

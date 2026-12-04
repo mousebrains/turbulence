@@ -273,11 +273,18 @@ A **pre-pipeline** step. An MR clock jumps between `.p` files and runs at the
 wrong rate, so a single per-deployment offset is wrong by construction. When the
 MR is deployed alongside an instrument whose clock is trusted, a shared
 surface-wave signal in pressure recovers the offset and drift **per file** to a
-few tens of milliseconds. Its output feeds perturb's `hotel.time_offset`
-(sign convention in `perturb/config.py`). Runbook: `docs/clocksync/runbook.md`.
+few tens of milliseconds. Nothing in the package consumes `clock_offsets.csv`
+yet: perturb's `hotel.time_offset` is ONE scalar per run and cannot carry a
+per-file offset and rate (for a single file it is `-offset_s`).
+Runbook: `docs/clocksync/runbook.md`.
 
 Facts that are easy to get wrong:
 
+- **A target's time is `PFile.start_time + n/fs`** (the header stamp with its
+  timezone word, MINUS `recsize`): clocksync calls PFile, it does not read the
+  stamp itself (#284 M21; it did, and was `recsize` = 1.0000 s later than
+  perturb's time base). `offset_s` = seconds to ADD to PFile time; each CSV row
+  carries `time_base`. A CSV without that column is on the raw stamp.
 - **`max_lag` is the setting that wastes your afternoon.** Start at 900 s and
   narrow afterwards. On Bank Seaspider the MR clocks were **43 to 149 s** out; a
   60 s search solved 6 of 40 files, a 900 s search solved 40 of 40. A peak
@@ -296,7 +303,8 @@ Facts that are easy to get wrong:
   scatter of the windows. It is deliberately **not** inflated by reduced χ²:
   a clock that did something non-linear inside a file is reported and flagged
   (χ² > 10), not buried in a wider error bar.
-- **Header word 9 is integer milliseconds.** ODAS MATLAB's `Milli` is
+- **Header word 10 is integer milliseconds** (TN-051's 1-based numbering, as
+  in `docs/rsi-tpw/odas_file_format.md`; index 9 in `p_file._H`). ODAS MATLAB's `Milli` is
   *fractional seconds* despite the name (`d.Milli = y(6) - d.Second`). Reading
   one as the other is a factor-of-1000 error in exactly the sub-second term this
   package measures.

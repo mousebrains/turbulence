@@ -2804,10 +2804,11 @@ class TestAdjustProfileBounds:
     def test_residual_window_too_long_for_cast_warns(self, caplog):
         """A residual window that is a large fraction of the cast is flagged.
 
-        Measured on SUNRISE: the 6 m default on an ~20 m cast lets the
-        movmean baseline absorb the prop wash, dropping the peak residual
-        ratio from 6.1x to 2.3x and reading two vessel-years as wash-free.
-        Silent under-trimming is the failure mode, so the caller must warn.
+        It says what is known and no more: the evidence for "the window
+        absorbs the wash" (SUNRISE: "peak residual ratio from 6.1x to 2.3x")
+        was measured with the zero-padded moving mean and mostly carries that
+        artifact (#284 M18), so the warning names no mechanism and gives no
+        advice to shorten the window.
         """
         from odas_tpw.perturb.pipeline import _adjust_profile_bounds
 
@@ -2820,8 +2821,12 @@ class TestAdjustProfileBounds:
         }
         with caplog.at_level("WARNING", logger="odas_tpw.perturb.pipeline"):
             _adjust_profile_bounds([(0, n_slow - 1)], pf, cfg, {"enable": False}, "short.p")
-        assert "residual_smooth_m" in caplog.text
-        assert "under-trim" in caplog.text
+        (record,) = [r for r in caplog.records if "residual_smooth_m" in r.getMessage()]
+        text = record.getMessage()
+        assert "residual_smooth_m=6.0 m is 3" in text and "(more than 30%)" in text
+        assert "has not been re-measured" in text
+        for claim in ("absorbs", "under-trim", "Shorten", "shorten"):
+            assert claim not in text, claim
 
     def test_residual_window_ok_for_long_cast_silent(self, caplog):
         """The same 6 m window on an ASTRAL-length cast must NOT warn."""
@@ -2854,6 +2859,67 @@ class TestAdjustProfileBounds:
         with caplog.at_level("WARNING", logger="odas_tpw.perturb.pipeline"):
             _adjust_profile_bounds(profiles, pf, cfg, {"enable": False}, "short.p")
         assert caplog.text.count("residual_smooth_m") == 1
+
+    # -- #284 M18: the residual voter's moving mean must not be zero-padded --
+
+    @staticmethod
+    def _make_synthetic_cast_pf(seed, wash_amp=0.0, wash_efold_m=3.0, span_m=35.0):
+        """A descent at a steady 0.9 dbar/s from its FIRST sample (0.5 dbar).
+
+        Fall-rate noise is white, 0.007 dbar/s (the SUNRISE interior value),
+        times ``1 + wash_amp * exp(-z / wash_efold_m)``: no launch transient,
+        and no wash at all unless *wash_amp* > 0.
+        """
+        fs_slow, ratio, w0, sb = 64.0, 8, 0.9, 0.007
+        rng = np.random.default_rng(seed)
+        n_slow = int(span_m / w0 * fs_slow)
+        z_nominal = 0.5 + np.arange(n_slow) * w0 / fs_slow
+        sigma = sb * (1.0 + wash_amp * np.exp(-z_nominal / wash_efold_m))
+        P = 0.5 + np.cumsum(w0 + sigma * rng.standard_normal(n_slow)) / fs_slow
+        pf = MagicMock()
+        pf.fs_slow = fs_slow
+        pf.fs_fast = fs_slow * ratio
+        pf.t_slow = np.arange(n_slow) / fs_slow
+        pf.t_fast = np.arange(n_slow * ratio) / pf.fs_fast
+        pf.channels = {"P": P}  # no vibration channels: the residual votes alone
+        pf.is_fast = lambda ch: False
+        return pf, n_slow
+
+    def _residual_trim_depths(self, n_casts, **cast_kwargs):
+        from odas_tpw.perturb.pipeline import _adjust_profile_bounds
+
+        cfg = {"enable": True, "use_fall_rate_residual": True, "residual_smooth_m": 6.0}
+        out = []
+        for seed in range(n_casts):
+            pf, n_slow = self._make_synthetic_cast_pf(seed, **cast_kwargs)
+            ((s, _e),) = _adjust_profile_bounds(
+                [(0, n_slow - 1)], pf, cfg, {"enable": False}, "synthetic.p"
+            )
+            out.append(float(pf.channels["P"][s]))
+        return np.array(out)
+
+    def test_steady_cast_has_no_manufactured_wash(self):
+        """A wash-free cast must not be trimmed by the residual voter.
+
+        The zero-padded moving mean ramped the baseline from ~w/2 at the first
+        sample, a residual whose bin std is w*dz/(window*sqrt(12)) = 3x the
+        background at the 6 m default: every such cast was trimmed to 4.0
+        dbar (cast start + window/2 + a bin). The truth is "no wash", which
+        compute_trim_depth reports as min_depth (1.0 dbar).
+        """
+        depths = self._residual_trim_depths(40)
+        assert np.median(depths) <= 1.01
+        assert np.percentile(depths, 90) <= 1.5
+
+    def test_real_decaying_wash_is_still_found(self):
+        """The corrected mean must not hide a wash that is really there.
+
+        Fall-rate fluctuations 10x the background at the surface, e-folding in
+        3 m, fall to the detector's 2x threshold at 3 ln 9 = 6.6 m.
+        """
+        depths = self._residual_trim_depths(40, wash_amp=9.0)
+        assert 5.5 <= np.median(depths) <= 7.5
+        assert np.percentile(depths, 10) >= 4.5
 
     def _make_towyo_pf(self, vertical_at=4.0, span_m=22.0, start_deg=20.0):
         """A tow-yo VMP cast: launched near-horizontal, pitching down."""

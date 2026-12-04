@@ -23,8 +23,10 @@
 # why this is a per-cast voter and not a flat floor.
 #
 # residual_smooth_m = 6.0 is ~10% of this deployment's 67 m cast. The
-# perturb DEFAULT of 6.0 is tuned on ASTRAL's minutes-long casts and ERASES
-# the wash on a short one (peak ratio 6.1x at a 2 m window, 2.3x at 6 m).
+# value is RETAINED from the earlier tuning. The sensitivity cited for it
+# (peak ratio 6.1x at a 2 m window, 2.3x at 6 m) was measured with the
+# pre-fix zero-padded moving mean, whose edge ramp has that 1/window
+# signature (issue #284 M18; docs/top_trim_and_validation.md section 2).
 # Full detail: ../../../../VMP_README.md.
 
 files:

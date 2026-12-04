@@ -139,10 +139,52 @@ def _merge(base: dict, over: dict) -> dict:
     return out
 
 
+_TARGET_KEYS = ("name", "glob", "channel")
+
+
+def validate_config(raw: dict, where: str = "config") -> None:
+    """Raise ``ValueError`` on a section or key this tool does not know.
+
+    The same rule as perturb's loader (``config_base.validate_config``), and
+    for the same reason: a typo'd ``analysis.max_lag`` or gate otherwise keeps
+    its default and says nothing, on the settings that decide whether a file
+    is solved at all.
+    """
+    unknown = sorted(set(raw) - set(DEFAULTS))
+    if unknown:
+        raise ValueError(
+            f"{where}: Unknown config section: {unknown}. Valid sections: {sorted(DEFAULTS)}"
+        )
+    for section, params in raw.items():
+        default = DEFAULTS[section]
+        if isinstance(default, dict):
+            if params is None:
+                continue
+            if not isinstance(params, dict):
+                raise ValueError(f"{where}: [{section}] must be a mapping")
+            unknown = sorted(set(params) - set(default))
+            if unknown:
+                raise ValueError(
+                    f"{where}: Unknown key(s) in [{section}]: {unknown}. "
+                    f"Valid keys: {sorted(default)}"
+                )
+        elif section == "targets":
+            for i, tgt in enumerate(params or []):
+                if not isinstance(tgt, dict):
+                    raise ValueError(f"{where}: targets[{i}] must be a mapping")
+                unknown = sorted(set(tgt) - set(_TARGET_KEYS))
+                if unknown:
+                    raise ValueError(
+                        f"{where}: Unknown key(s) in targets[{i}]: {unknown}. "
+                        f"Valid keys: {sorted(_TARGET_KEYS)}"
+                    )
+
+
 def load_config(path: str | Path) -> dict:
     path = Path(path)
-    with open(path) as fh:
+    with open(path, encoding="utf-8") as fh:
         raw = _yaml().load(fh) or {}
+    validate_config(dict(raw), str(path))
     cfg = _merge(DEFAULTS, dict(raw))
     cfg["_path"] = str(path)
     cfg["_root"] = str(path.parent)

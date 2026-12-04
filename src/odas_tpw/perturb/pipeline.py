@@ -229,8 +229,9 @@ class PipelineResult:
     The two buckets carry that distinction:
 
     *stage_errors* — a product the config asked for was NOT written (a combo or
-    a merge that raised, or a per-profile stage that produced an EMPTY product
-    directory while profiles existed).  The run did not deliver, so the CLI
+    a merge that raised, a per-profile stage that produced an EMPTY product
+    directory while profiles existed, or a binning stage that had per-profile
+    files and wrote no ``binned.nc``).  The run did not deliver, so the CLI
     exits non-zero.
 
     That second case matters because the two buckets are not as separable as
@@ -392,6 +393,7 @@ def _annotate_probe_pairs(ds, *, quantity: str, floor: float, context: str) -> N
     from odas_tpw.processing.probe_consistency import (
         annotate_probe_consistency,
         lueck_ln_sigma,
+        window_diss_length,
     )
 
     is_chi = quantity == "chi"
@@ -424,9 +426,7 @@ def _annotate_probe_pairs(ds, *, quantity: str, floor: float, context: str) -> N
     speed = np.asarray(ds["speed"].values, dtype=np.float64) if "speed" in ds else np.ones(n_time)
     nu = np.asarray(ds["nu"].values, dtype=np.float64) if "nu" in ds else np.full(n_time, 1e-6)
     try:
-        diss_length = float(
-            ds["diss_length"].values if "diss_length" in ds else ds.attrs["diss_length"]
-        )
+        diss_length = window_diss_length(ds)  # per window where the product has it
         fs = float(ds["fs_fast"].values if "fs_fast" in ds else ds.attrs["fs_fast"])
     except (KeyError, TypeError, ValueError):
         return
@@ -900,6 +900,7 @@ def _adjust_profile_bounds(
         from odas_tpw.processing.top_trim import (
             attitude_trim_depth,
             compute_trim_depth,
+            edge_normalized_mean,
             inclinometer_is_usable,
         )
     if do_bottom:
@@ -991,38 +992,45 @@ def _adjust_profile_bounds(
                         # 12.8 m on Taiwan13, which high-passed the wash away
                         # there and produced a false "no wash" reading.)
                         smooth_m = float(top_trim_cfg.get("residual_smooth_m", 6.0))
-                        # Fixing the units to meters removed the fall-rate
-                        # dependence but NOT the cast-length dependence. The
-                        # residual is w - movmean(w, window), so once the
-                        # window is a large fraction of the cast the "smooth
-                        # descent" baseline absorbs the wash itself and the
-                        # residual loses the signal it exists to detect.
-                        # Measured on SUNRISE (18-24 m casts, ~20 s): the 6.0 m
-                        # default drops the peak residual ratio from 6.1x at a
-                        # 2 m window to 2.3x, and two of five vessel-years read
-                        # as having NO prop wash at all. Warn rather than
-                        # silently under-trim; the caller must shorten the
-                        # window (~10% of cast span worked on ASTRAL and
-                        # SUNRISE both).
+                        # The residual is w - movmean(w, window). A window
+                        # that is a large fraction of the cast was measured to
+                        # lose the wash (SUNRISE: peak residual ratio 6.1x at
+                        # 2 m, 2.3x at 6 m), but with a ZERO-PADDED moving
+                        # mean whose edge ramp has exactly that 1/window
+                        # signature (#284 M18). With the edge-normalized mean
+                        # below, the peak ratio and the trim depth are nearly
+                        # window-independent from 2 to 10 m on 18-230 m casts
+                        # (docs/top_trim_and_validation.md section 2). So the
+                        # warning states only what is known: the ratio, and
+                        # that the trim's sensitivity to the window at that
+                        # ratio has not been re-measured with the corrected
+                        # mean. It no longer says the window "absorbs the
+                        # wash" or advises shortening it: no remaining
+                        # evidence supports either, and the 30% threshold
+                        # itself has not been re-derived.
                         span_m = float(np.nanmax(P_seg_slow) - np.nanmin(P_seg_slow))
                         if span_m > 0 and smooth_m > 0.3 * span_m and not warned_smooth_span:
                             warned_smooth_span = True
                             logger.warning(
                                 "%s: top_trim residual_smooth_m=%.1f m is %.0f%% of a "
-                                "%.1f m cast; the window absorbs the wash and the "
-                                "detector will under-trim. Shorten it to ~%.1f m.",
+                                "%.1f m cast (more than 30%%). How the trim depth "
+                                "depends on the window length at that ratio has not "
+                                "been re-measured with the edge-normalized moving "
+                                "mean (#284 M18).",
                                 file_label,
                                 smooth_m,
                                 100.0 * smooth_m / span_m,
                                 span_m,
-                                max(0.5, 0.1 * span_m),
                             )
                         w_in = w[(P_seg_slow > 5.0) & (w > 0.05)]
                         fall = float(np.median(w_in)) if w_in.size else 0.75
                         k = max(3, round((smooth_m / max(fall, 0.05)) / dt_s))
                         if k < P_seg_slow.size:
-                            ker = np.ones(k) / k
-                            res = w - np.convolve(w, ker, mode="same")
+                            # NOT np.convolve(mode="same"): its zero padding
+                            # drags the baseline toward 0 within k/2 samples of
+                            # both ends of the cast, a manufactured "wash" at
+                            # the surface on a perfectly steady descent.
+                            res = w - edge_normalized_mean(w, k)
                             res_fast = np.repeat(res, ratio)
                             n = len(depth_seg)
                             if len(res_fast) >= n:
@@ -1315,7 +1323,7 @@ def _apply_spectral_qc(
 
     import numpy as np
 
-    from odas_tpw.processing.probe_consistency import lueck_ln_sigma
+    from odas_tpw.processing.probe_consistency import lueck_ln_sigma, window_diss_length
 
     if pair_policy not in PAIR_POLICIES:
         raise ValueError(
@@ -1423,11 +1431,7 @@ def _apply_spectral_qc(
                 if "nu" in ds
                 else np.full(n_time, 1e-6)
             )
-            diss_length = float(
-                ds["diss_length"].values
-                if "diss_length" in ds
-                else ds.attrs.get("diss_length", 512.0)
-            )
+            diss_length = window_diss_length(ds, default=512.0)
             sigma = lueck_ln_sigma(
                 eps, nu, speed, diss_length, fs, _stack_like(ds, "var_resolved", n_probe)
             )
@@ -5676,6 +5680,81 @@ def _slow_response_notices(
     return lines
 
 
+def _time_bin_skipped_notices(skipped: dict[str, list[str]]) -> list[str]:
+    """Run-summary lines for per-profile files time binning left out (#284 M17).
+
+    *skipped* maps a stage (``profiles``/``diss``/``chi``) to the files
+    :func:`odas_tpw.perturb.binning.bin_by_time` could not place: no time
+    coordinate, no finite time, or no variable on the time axis. Before this
+    notice such a file vanished from the binned product and the combo with no
+    message at all.
+    """
+    lines = []
+    for stage, names in skipped.items():
+        if not names:
+            continue
+        shown = ", ".join(names[:5]) + (f", ... ({len(names)} in all)" if len(names) > 5 else "")
+        lines.append(
+            f"binning: {len(names)} {stage} file(s) could not be placed on a time axis "
+            f"(no time coordinate, no finite time, or no variable on it) and "
+            f"are NOT in the time-binned {stage} product: {shown}"
+        )
+    return lines
+
+
+def _recorded_time_bin_skipped(nc_path: Path) -> list[str]:
+    """The inputs a time-binned product says it left out (empty when none).
+
+    :func:`odas_tpw.perturb.binning.bin_by_time` stores them in the product's
+    ``time_bin_skipped_inputs`` attribute. A run that finds the product up to
+    date bins nothing, so this is how its notice recurs: the product was
+    written with the manifest of ALL its inputs, the dropped ones included,
+    and without the record the first run would be the only one to say so.
+    """
+    from odas_tpw.perturb.binning import TIME_BIN_SKIPPED_ATTR
+
+    try:
+        import xarray as xr
+
+        with xr.open_dataset(nc_path) as ds:
+            raw = ds.attrs.get(TIME_BIN_SKIPPED_ATTR)
+        names = json.loads(str(raw)) if raw is not None else []
+    except (OSError, ValueError, KeyError):
+        return []
+    return [str(n) for n in names] if isinstance(names, list) else []
+
+
+def _missing_binned_stage_errors(
+    binned: dict[str, tuple[Path | None, int]], skipped: dict[str, list[str]]
+) -> list[str]:
+    """Stage errors for a binned product that was asked for and NOT written.
+
+    *binned* maps a stage (``profiles``/``diss``/``chi``) to its binned
+    directory and the number of per-profile files it was given. Per-profile
+    files existed, the binning stage ran, and ``binned.nc`` is not there: the
+    run did not deliver that product, which is what ``PipelineResult.ok``
+    reports. Time binning that could place none of its inputs was the case
+    found (#284 M17): every file was logged and noticed, and the run still
+    returned ok with no binned diss or chi product. *skipped* (stage -> the
+    files time binning dropped) names the cause when that is it.
+    """
+    errors = []
+    for stage, (out_dir, n_inputs) in binned.items():
+        if out_dir is None or not n_inputs or (out_dir / "binned.nc").exists():
+            continue
+        n_skipped = len(skipped.get(stage, []))
+        cause = (
+            f"{n_skipped} could not be placed on a time axis (see the notices)"
+            if n_skipped
+            else "the binning produced no data; see the logs in that directory"
+        )
+        errors.append(
+            f"{out_dir.name}: {n_inputs} per-profile {stage} file(s) exist but "
+            f"binned.nc was not written; {cause}"
+        )
+    return errors
+
+
 def _stratification_notices(outcomes: dict[str, dict], sort: str = _DEFAULT_SORT) -> list[str]:
     """Run-summary lines for the background stratification.
 
@@ -6217,11 +6296,14 @@ def run_pipeline(config: dict, p_files: list[Path] | None = None) -> PipelineRes
     # competing for the same cores) and cost more than it saves.
 
     binning_volatile = {"diagnostics": diagnostics} if diagnostics else None
+    # stage -> per-profile files bin_by_time dropped for want of a time axis
+    time_bin_skipped: dict[str, list[str]] = {}
 
     if prof_ncs and prof_binned_dir is not None:
         manifest = _inputs_manifest(prof_ncs, file_cachekeys, volatile_cfg=binning_volatile)
         if not force and _output_is_current(prof_binned_dir / "binned.nc", manifest):
             logger.info("Binning profiles... up to date (skipped)")
+            time_bin_skipped["profiles"] = _recorded_time_bin_skipped(prof_binned_dir / "binned.nc")
         else:
             logger.info("Binning profiles...")
             if bin_method in VERTICAL_BIN_METHODS:
@@ -6236,7 +6318,12 @@ def run_pipeline(config: dict, p_files: list[Path] | None = None) -> PipelineRes
                 )
             else:
                 ds = bin_by_time(
-                    prof_ncs, bin_width, aggregation, diagnostics, log_dir=prof_binned_dir
+                    prof_ncs,
+                    bin_width,
+                    aggregation,
+                    diagnostics,
+                    log_dir=prof_binned_dir,
+                    skipped=time_bin_skipped.setdefault("profiles", []),
                 )
             _write_binned_or_clear(ds, prof_binned_dir, manifest)
 
@@ -6244,6 +6331,7 @@ def run_pipeline(config: dict, p_files: list[Path] | None = None) -> PipelineRes
         manifest = _inputs_manifest(diss_ncs, file_cachekeys, volatile_cfg=binning_volatile)
         if not force and _output_is_current(diss_binned_dir / "binned.nc", manifest):
             logger.info("Binning dissipation... up to date (skipped)")
+            time_bin_skipped["diss"] = _recorded_time_bin_skipped(diss_binned_dir / "binned.nc")
         else:
             logger.info("Binning dissipation...")
             ds = bin_diss(
@@ -6254,6 +6342,7 @@ def run_pipeline(config: dict, p_files: list[Path] | None = None) -> PipelineRes
                 diagnostics,
                 log_dir=diss_binned_dir,
                 jobs=jobs,
+                skipped=time_bin_skipped.setdefault("diss", []),
             )
             _write_binned_or_clear(ds, diss_binned_dir, manifest)
 
@@ -6261,6 +6350,7 @@ def run_pipeline(config: dict, p_files: list[Path] | None = None) -> PipelineRes
         manifest = _inputs_manifest(chi_ncs, file_cachekeys, volatile_cfg=binning_volatile)
         if not force and _output_is_current(chi_binned_dir / "binned.nc", manifest):
             logger.info("Binning chi... up to date (skipped)")
+            time_bin_skipped["chi"] = _recorded_time_bin_skipped(chi_binned_dir / "binned.nc")
         else:
             logger.info("Binning chi...")
             ds = bin_chi(
@@ -6271,8 +6361,24 @@ def run_pipeline(config: dict, p_files: list[Path] | None = None) -> PipelineRes
                 diagnostics,
                 log_dir=chi_binned_dir,
                 jobs=jobs,
+                skipped=time_bin_skipped.setdefault("chi", []),
             )
             _write_binned_or_clear(ds, chi_binned_dir, manifest)
+
+    # A per-profile file that time binning could not place (#284 M17). On a
+    # run that found the product up to date the names come from the product.
+    for line in _time_bin_skipped_notices(time_bin_skipped):
+        logger.error("%s", line)
+        outcome.notices.append(line)
+    # ... and a binned product that was not written at all is a failed stage.
+    outcome.stage_errors += _missing_binned_stage_errors(
+        {
+            "profiles": (prof_binned_dir, len(prof_ncs)),
+            "diss": (diss_binned_dir, len(diss_ncs)),
+            "chi": (chi_binned_dir, len(chi_ncs)),
+        },
+        time_bin_skipped,
+    )
 
     # Combo assembly
     outcome.stage_errors += _run_combo(

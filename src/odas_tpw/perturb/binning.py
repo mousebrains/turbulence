@@ -6,6 +6,7 @@ Reference: Code/bin_by_real.m, Code/profile2binned.m, Code/diss2binned.m,
 """
 
 import functools
+import json
 import logging
 import re
 from collections.abc import Iterable, Mapping
@@ -461,6 +462,14 @@ def _merge_global_attrs(per_input: list[dict], carries_mixing: list[bool] | None
     return out
 
 
+#: Per-window METADATA of the diss and chi products, never binned (depth,
+#: altitude or time) and so never in a combo: each window's own length in
+#: samples and its spectral degrees of freedom (#284 M3). A bin mean of them
+#: (658.3 samples, dof 4.07) describes no window, and their attributes do not
+#: survive binning to say what they were.
+NOT_BINNED: frozenset[str] = frozenset({"diss_length_window", "dof_spec_window"})
+
+
 def _load_profile_snapshot(profile_file: Path) -> dict | None:
     """Read a profile NC once and return a snapshot for binning.
 
@@ -545,7 +554,7 @@ def _load_profile_snapshot(profile_file: Path) -> dict | None:
         data: dict[str, np.ndarray] = {}
         var_attrs: dict[str, dict] = {}
         for vname, var in ds.variables.items():
-            if vname == depth_var or vname in _SCALAR_NAMES:
+            if vname == depth_var or vname in _SCALAR_NAMES or vname in NOT_BINNED:
                 continue
             shape = var.shape
             if len(shape) != 1 or shape[0] != n_depth:
@@ -972,18 +981,76 @@ def bin_by_depth(
     return ds_out
 
 
+# Names a per-profile product gives its time axis, in order of preference:
+# profile files (t_slow before t_fast: the binned variables are the slow ones),
+# a plain ``time`` variable, then the diss/chi layout (``t`` on dim ``time``).
+_TIME_NAMES = ("t_slow", "t_fast", "time", "t")
+
+
+#: Global attribute of a time-binned product: a JSON list of the per-profile
+#: input files :func:`bin_by_time` could not place and left out. It travels
+#: with the product, so a later run that finds the product up to date (and
+#: bins nothing) can still say which inputs are not in it.
+TIME_BIN_SKIPPED_ATTR = "time_bin_skipped_inputs"
+
+
+def _binnable(var) -> bool:
+    """True for a variable :func:`bin_by_time` would bin: 1-D and numeric."""
+    return var.ndim == 1 and var.dtype.kind in ("f", "i", "u")
+
+
+def _find_time_values(ds: xr.Dataset) -> np.ndarray | None:
+    """The time axis of a per-profile product, or None when it has none.
+
+    Candidates, in order of preference: a 1-D variable or coordinate named in
+    :data:`_TIME_NAMES`, then every 1-D variable that xarray decoded from CF
+    time units (``... since ...``), whatever it is called. The first candidate
+    that some other binnable data variable shares (same dimension) wins: a
+    file may carry more than one time-like variable, and the first one found
+    need not be the axis its data sit on. When no candidate is shared the
+    first is returned, and :func:`bin_by_time` reports the file as unplaceable.
+    """
+    names = [n for n in _TIME_NAMES if n in ds.variables and ds[n].ndim == 1]
+    names += [
+        str(n)
+        for n, var in ds.variables.items()
+        if n not in names and var.ndim == 1 and var.dtype.kind == "M"
+    ]
+    if not names:
+        return None
+    for name in names:
+        dim = ds[name].dims[0]
+        if any(
+            str(v) != name and _binnable(ds[v]) and ds[v].dims[0] == dim for v in ds.data_vars
+        ):
+            return np.asarray(ds[name].values)
+    return np.asarray(ds[names[0]].values)
+
+
 def bin_by_time(
     profile_files: list[Path],
     bin_width: float = 1.0,
     aggregation: str = "mean",
     diagnostics: bool = False,
     log_dir: Path | None = None,
+    skipped: list[str] | None = None,
 ) -> xr.Dataset:
     """Bin per-profile NetCDFs by time.
 
     Returns a concatenated dataset along a time dimension.
 
     See :func:`bin_by_depth` for the meaning of *log_dir*.
+
+    The time axis of a file is found by :func:`_find_time_values`: perturb's
+    profile files carry ``t_slow``/``t_fast``, its diss and chi files carry
+    ``t`` on the dimension ``time`` (#284 M17: ``t`` was not looked for, so
+    ``binning.method: time`` wrote no diss or chi product, silently). A file
+    that cannot be placed --- no time coordinate, no finite time, or no
+    variable on the time axis that was found --- is dropped with an ERROR-level
+    log. Its name is appended to *skipped* when a list is given, so the caller
+    can put it in the run summary, and the names are stored (a JSON list) in
+    the result's :data:`TIME_BIN_SKIPPED_ATTR` attribute, so the product itself
+    says which inputs are not in it.
 
     .. note::
        Unlike :func:`bin_by_depth`, the *diagnostics* outputs
@@ -1002,6 +1069,12 @@ def bin_by_time(
         )
     all_binned = []
     inputs: list[dict] = []  # the contributing files' provenance attributes
+    dropped: list[str] = []  # inputs that could not be placed on a time axis
+
+    def _drop(name: str) -> None:
+        dropped.append(name)
+        if skipped is not None:
+            skipped.append(name)
     gate_attrs: list[dict] = []  # ... and their _PRESERVE_GLOBAL_ATTRS
     gate_mixing: list[bool] = []
 
@@ -1011,28 +1084,26 @@ def bin_by_time(
                 provenance = {a: ds.attrs[a] for a in _INPUT_GLOBAL_ATTRS if a in ds.attrs}
                 file_gate = {a: ds.attrs[a] for a in _PRESERVE_GLOBAL_ATTRS if a in ds.attrs}
                 # Use the time coordinate
-                for time_name in ("t_slow", "t_fast", "time"):
-                    if time_name in ds:
-                        t_raw = ds[time_name].values
-                        break
-                else:
-                    if diagnostics:
-                        logger.warning(
-                            "bin_by_time: %s has no time coordinate "
-                            "(t_slow/t_fast/time); dropping it from the binned output",
-                            f.name,
-                        )
+                t_raw = _find_time_values(ds)
+                if t_raw is None:
+                    logger.error(
+                        "bin_by_time: %s has no time coordinate (%s, or a 1-D "
+                        "variable with CF time units); it is NOT in the binned output",
+                        f.name,
+                        "/".join(_TIME_NAMES),
+                    )
+                    _drop(f.name)
                     continue
 
                 t = _time_to_seconds(t_raw)
                 finite_t = np.isfinite(t)
                 if not finite_t.any():
-                    if diagnostics:
-                        logger.warning(
-                            "bin_by_time: %s has no finite times; dropping it from "
-                            "the binned output",
-                            f.name,
-                        )
+                    logger.error(
+                        "bin_by_time: %s has no finite times; it is NOT in the "
+                        "binned output",
+                        f.name,
+                    )
+                    _drop(f.name)
                     continue
                 t_min = float(np.nanmin(t[finite_t]))
                 t_max = float(np.nanmax(t[finite_t]))
@@ -1049,6 +1120,8 @@ def bin_by_time(
 
                 binned_data = {"time": bin_centers}
                 for vname in ds.data_vars:
+                    if str(vname) in NOT_BINNED:
+                        continue  # per-window metadata: a mean of it means nothing
                     arr = ds[vname].values
                     if arr.ndim != 1 or len(arr) != len(t):
                         continue
@@ -1094,11 +1167,24 @@ def bin_by_time(
                 inputs.append(provenance)
                 gate_attrs.append(file_gate)
                 gate_mixing.append(_carries_mixing(binned_data))
+            else:
+                # A time axis was found, but nothing sits on it: the file's
+                # data are on another dimension (or it has none to bin). Until
+                # #284 M17's follow-up this file left no trace at all.
+                logger.error(
+                    "bin_by_time: %s has a time axis of %d sample(s) but no numeric "
+                    "variable of that length; it is NOT in the binned output",
+                    f.name,
+                    len(t),
+                )
+                _drop(f.name)
 
     if not all_binned:
         return xr.Dataset()
     out = xr.concat(all_binned, dim="time")
     out.attrs[INPUTS_ATTR] = input_versions(inputs)
+    if dropped:
+        out.attrs[TIME_BIN_SKIPPED_ATTR] = json.dumps(dropped)
     out.attrs.update(_merge_input_attrs(inputs))
     out.attrs.update(_merge_global_attrs(gate_attrs, gate_mixing))
     return out
@@ -1112,13 +1198,17 @@ def bin_diss(
     diagnostics: bool = False,
     log_dir: Path | None = None,
     jobs: int = 1,
+    skipped: list[str] | None = None,
 ) -> xr.Dataset:
     """Bin dissipation estimates by depth or time.
 
     Handles per-probe (e_1, e_2) and combined (epsilonMean) variables.
+    *skipped* is :func:`bin_by_time`'s (time binning only).
     """
     if method not in VERTICAL_BIN_METHODS:
-        return bin_by_time(diss_files, bin_width, aggregation, diagnostics, log_dir=log_dir)
+        return bin_by_time(
+            diss_files, bin_width, aggregation, diagnostics, log_dir=log_dir, skipped=skipped
+        )
     return bin_by_depth(
         diss_files,
         bin_width,
@@ -1138,10 +1228,13 @@ def bin_chi(
     diagnostics: bool = False,
     log_dir: Path | None = None,
     jobs: int = 1,
+    skipped: list[str] | None = None,
 ) -> xr.Dataset:
-    """Bin chi estimates by depth or time."""
+    """Bin chi estimates by depth or time (*skipped*: see :func:`bin_by_time`)."""
     if method not in VERTICAL_BIN_METHODS:
-        return bin_by_time(chi_files, bin_width, aggregation, diagnostics, log_dir=log_dir)
+        return bin_by_time(
+            chi_files, bin_width, aggregation, diagnostics, log_dir=log_dir, skipped=skipped
+        )
     return bin_by_depth(
         chi_files,
         bin_width,
