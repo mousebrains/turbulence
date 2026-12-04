@@ -175,7 +175,7 @@ sensors:
 Where the conversion happens is not a detail. `scale`/`offset` is affine, so it
 commutes with interpolation and is applied once, on the output. A `transform`
 is **not** affine and runs on the *source* samples, before the range check and
-before projection — because the raw form steps by 40.02 across a whole minute
+before projection — because the raw form steps by 40.0012 across a whole minute
 (`2059.9994` → `2100.0006`) where the vehicle moved 2 × 10⁻⁵ °. Interpolating
 that raw form and converting afterwards puts the midpoint at 21.3333 ° instead
 of 21.0000 °: a 37 km error manufactured once per minute of latitude.

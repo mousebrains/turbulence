@@ -75,7 +75,7 @@ f(alpha) = alpha * [ exp(-alpha^2 / 2)  -  alpha * sqrt(pi/2) * erfc(alpha / sqr
 
 where `alpha = sqrt(2*q) * k / kB` is the non-dimensional wavenumber and `erfc` is the complementary error function. This function:
 
-- Peaks near `alpha ~ 1` (the viscous-convective to viscous-diffusive transition)
+- Peaks at `alpha = 0.61`, i.e. `k = 0.225 kB` at `q = 3.7` (the viscous-convective to viscous-diffusive transition)
 - Rolls off as a **Gaussian** `exp(-alpha^2/2)` at high wavenumbers
 - Integrates to exactly `1/3` over `[0, inf)`
 
@@ -134,7 +134,7 @@ to the three-dimensional Kraichnan scalar spectrum of [Bogucki et al. (1997)](ht
 The rolloff is **exponential** `exp(-sqrt(6*q) * y)` rather than **Gaussian** `exp(-alpha^2/2)`. This means:
 
 - The Kraichnan spectrum falls off more gently at high wavenumbers
-- More variance resides beyond `kB` (6% unresolved at `k*eta_B = 1` vs 2% for Batchelor)
+- More variance resides beyond `kB`: of these one-dimensional gradient spectra, 2.4% lies above `k = kB` for Kraichnan (`q = 5.26`) against 0.6% for Batchelor (`q = 3.7`). (The 6% against 2% of [Bogucki et al. 1997](https://doi.org/10.1017/S0022112097005727) is for their three-dimensional forms, beyond `k*eta_B = 1`.)
 - The shape better matches DNS data at all Prandtl numbers
 
 ### Normalization check
@@ -340,7 +340,7 @@ where `f = k * W`.
 
 **Step 3.** Compute the electronics noise spectrum `Phi_noise(k)` (Section 5).
 
-**Step 4.** Reject a non-detection: fewer bins clear `2 * Phi_noise` between the lowest usable bin (bin `first_bin`, [Section 10](#lowest-usable-bin-first_bin)) and `K_AA = f_AA / W` than the window's detection floor, which grows with the number of bins searched and falls with the spectral degrees of freedom ([`chi.py: detection_floor`](../src/odas_tpw/chi/chi.py)). chi is then NaN.
+**Step 4.** Reject a non-detection: fewer bins clear `2 * Phi_noise` between the lowest usable bin (bin `first_bin`, [Section 10](#lowest-usable-bin-first_bin)) and `K_AA = 0.9 * f_AA / W` than the window's detection floor, which grows with the number of bins searched and falls with the spectral degrees of freedom ([`chi.py: detection_floor`](../src/odas_tpw/chi/chi.py)). chi is then NaN.
 
 **Step 5.** Set the band `[K_min, K_max]` from the **model**, not from which bins of this window came out high ([Section 10](#noise-subtraction-and-the-band-noise_subtraction)). `K_min` is bin `first_bin` (never bin 1 by default and never DC). `K_max` is the last bin, no higher than `K_AA`, where the model signal `chi_0 * Phi_model(k; kB, chi=1) * |H(k)|^2` is at least one quarter of `Phi_noise(k)`; the band never has fewer than 3 bins. `chi_0` is a matched-filter amplitude over all the bins from `first_bin` to `K_AA`,
 
@@ -383,7 +383,7 @@ chi = 6 * kappa_T * V_obs * C       [K^2/s]
 
 If `V_obs <= 0` in a window that passed Step 4, chi is NaN (warning `Noise-subtracted variance <= 0 ...`), not a small positive number.
 
-This linear-space (method-of-moments) estimator is unbiased for chi-squared Welch spectra and is the same amplitude form both Method-2 fits use. It replaced a log-space least-squares fit of the model to the observed spectrum, which is biased low by `exp(psi(d/2) - ln(d/2))`, about 6% at `d ~ 13` (issue #104 U3-C1).
+This linear-space (method-of-moments) estimator is unbiased for chi-squared Welch spectra and is the same amplitude form both Method-2 fits use. It replaced a log-space least-squares fit of the model to the observed spectrum, which is biased low by `exp(psi(d/2) - ln(d/2))`: a factor 0.924 (7.6% low) at `d = 13`, 0.938 at `d = 16` (issue #104 U3-C1).
 
 
 ## 7. Method 2a: Maximum Likelihood Estimation
@@ -421,7 +421,7 @@ Total: 200 function evaluations.
 ### Fitting range
 
 - **Low-k cutoff:** first wavenumber bin above the `2 * Phi_noise` criterion, at or above bin `first_bin` (fallback to every bin from `first_bin` to `K_AA` when fewer than 6 bins qualify; [Section 10](#lowest-usable-bin-first_bin))
-- **High-k cutoff:** highest `k` where `Phi_obs(k) > 2 * Phi_noise(k)` and `k <= f_AA / W`
+- **High-k cutoff:** highest `k` where `Phi_obs(k) > 2 * Phi_noise(k)` and `k <= K_AA = 0.9 * f_AA / W`
 - Minimum 6 wavenumber points required in the fit range
 
 ### Recovering epsilon and chi
@@ -457,7 +457,9 @@ V_resolved = integral_{K_min}^{K_max} of  Phi_model(k; kB_fit, chi=1) * |H(k)|^2
 
 ## 8. Method 2b: Iterative Integration
 
-[Peterson & Fer (2014)](https://doi.org/10.1016/j.mio.2014.05.002) extended the MLE approach with iterative refinement of the integration limits and correction for unresolved variance at both low and high wavenumbers.
+This is an iterative variant of the chi-constrained MLE of [Peterson & Fer (2014)](https://doi.org/10.1016/j.mio.2014.05.002), sections 5.2-5.3. Theirs is one pass: chi is the integral of the response-corrected observed spectrum up to an upper wavenumber `k_u`, corrected for the unresolved variance above `k_u` (following Peters et al. 1988), and `kB` is then fitted by MLE with chi held at that value. Their `k_u` is the lowest wavenumber where the measured spectrum equals 1.5 times an empirical noise spectrum (averaged over quiescent segments), 200 cpm at most, and they require at least 5 points.
+
+What follows differs from that, and the differences are this package's own: the iteration (up to three passes), the lower limit `k_l` and the correction for the variance below it, an upper limit set against the electronics noise *model* rather than at 1.5 times a measured noise spectrum (by default the last bin where the model signal is at least a quarter of the noise model, step 4 below; 2 times the noise model is the detection gate, selects the bins of the `kB` likelihood and, under `noise_subtraction: clipped`, is the upper limit), and a minimum of 6 points.
 
 ([`chi.py: _iterative_fit`](../src/odas_tpw/chi/chi.py))
 
@@ -510,18 +512,18 @@ V_resolved = integral_{k_l}^{k_u}  of  Phi_model(k; kB, chi=1) * |H(k)|^2
 chi_obs = chi_band * (V_total / V_resolved)
 ```
 
-The observed spectrum is never divided by `|H|^2`, so `V_resolved` carries the `|H|^2` factor instead. [Peterson & Fer (2014)](https://doi.org/10.1016/j.mio.2014.05.002) equivalently boost the measured spectrum by the response function before integrating.
+The observed spectrum is never divided by `|H|^2`, so `V_resolved` carries the `|H|^2` factor instead. [Peterson & Fer (2014)](https://doi.org/10.1016/j.mio.2014.05.002) instead correct the measured spectra by the response function before integrating (their section 5.2); for a model-consistent spectrum the two are the same correction.
 
 6. Re-fit `kB` by MLE with the updated `chi_obs` (a `chi_obs <= 0` is replaced by `1e-14` for that fit only). The loop stops early when `kB` changes by less than 1% between iterations. The reported chi is step 4-5 evaluated at the final `kB`; if that is `<= 0`, chi is NaN.
 
-### Quality control ([Peterson & Fer 2014](https://doi.org/10.1016/j.mio.2014.05.002))
+### Quality control
 
 The following checks are not enforced as hard filters in the code; they are available for post-processing. What the code does enforce by default is a different, soft selection on `fom` and `K_max_ratio` when probes are combined: see [Probe selection in `chiMean` / `chi_final`](#probe-selection-in-chimean--chi_final) in Section 9.
 
-- At least 6 wavenumber points in the fit range
-- The model-based correction should not dominate the observed variance: the variance restored by the correction should not exceed the directly observed band-limited variance (correction factor `V_total / V_resolved <~ 2`; Peterson & Fer express this as `chi_low + chi_high <= chi_obs` for their additive out-of-band tail corrections)
-- Mean absolute deviation `MAD < 2 * sqrt(2/d)` where `d` is the spectral degrees of freedom (goodness of fit). This is the [Ruddick et al. (2000)](https://doi.org/10.1175/1520-0426(2000)017%3C1541:MLSFTB%3E2.0.CO;2) MAD of the *linear* ratio `Phi_obs/Phi_th` about its mean, and it is **not** computed. What the products store is its log10 analog `mad_shape` ([Section 9](#spectral-shape-mad_shape)), whose perfect-fit floor is tabulated there; `2 * sqrt(2/d)` does not apply to it
-- For FP07 thermistors: `epsilon <= ~2e-7 W/kg` for reliable estimates (at higher dissipation rates the Batchelor rolloff moves beyond the sensor's resolved bandwidth)
+- At least 6 wavenumber points in the fit range (this package's number: `_iterative_fit` returns NaN when fewer than 6 bins are available; [Peterson & Fer 2014](https://doi.org/10.1016/j.mio.2014.05.002) require at least 5)
+- The model-based correction should not dominate the observed variance: the variance restored by the correction should not exceed the directly observed band-limited variance (correction factor `V_total / V_resolved <~ 2`). This rule is this package's suggestion, not Peterson & Fer's: their text has a high-wavenumber correction only and states no such limit
+- Mean absolute deviation `MAD < 2 * sqrt(2/d)` where `d` is the spectral degrees of freedom (goodness of fit; Ruddick et al. 2000, as applied by Peterson & Fer 2014). This is the [Ruddick et al. (2000)](https://doi.org/10.1175/1520-0426(2000)017%3C1541:MLSFTB%3E2.0.CO;2) MAD of the *linear* ratio `Phi_obs/Phi_th` about its mean, and it is **not** computed. What the products store is its log10 analog `mad_shape` ([Section 9](#spectral-shape-mad_shape)), whose perfect-fit floor is tabulated there; `2 * sqrt(2/d)` does not apply to it
+- For FP07 thermistors: `epsilon <= ~2e-7 W/kg` for reliable estimates (Peterson & Fer 2014; at higher dissipation rates the Batchelor rolloff moves beyond the sensor's resolved bandwidth)
 
 
 ## 9. Quality Control Metrics
@@ -574,7 +576,7 @@ On real data the structure is pervasive rather than confined to a few bad window
 | ARCTERX-2025 Wake SN479, repo `VMP/` (28 files) | 22 393 / probe | 0.999-1.000 | T1 0.230 (0.189-0.309), T2 0.225 (0.184-0.306) | 0.163 (0.189) |
 | CASPER-West SN194, `K_max_ratio > 1.2` (348 of 2311 production profile files) | 4023 / 4859 | 0.985-1.002 | T1 0.270 (0.192-0.422), T2 0.275 (0.196-0.438) | 0.161 (0.202) |
 
-Of the CASPER-West windows above with `fom` in [0.98, 1.02], 87% exceed the null's p99. Their top third by `mad_shape` carries the issue #191 residual coherently: median `r - median(r)` of +1.5 dex at `k/kB = 0.02`, -0.35 to -0.44 between 0.27 and 0.61 and +0.3 at 1.3, with a lag-8 residual autocorrelation of 0.26 against -0.03 for the null, i.e. smooth structure rather than scatter. The CASPER-West values were rebuilt from the stored spectra of products that predate the variable; the same rebuild reproduces the stored `mad_shape` exactly (44 786 SN479 windows).
+Of the CASPER-West windows above with `fom` in [0.98, 1.02], 87% exceed the null's p99. Their top third by `mad_shape` carries the issue #191 residual coherently: median `r - median(r)` of +1.5 dex at `k/kB = 0.02`, -0.35 to -0.44 between 0.27 and 0.61 and +0.3 at 1.3, with a lag-8 residual autocorrelation of 0.26 against -0.03 for the null, i.e. smooth structure rather than scatter. The CASPER-West values were rebuilt from the stored spectra of products that predate the variable; the same rebuild reproduces the stored `mad_shape` exactly (44 786 SN479 windows). That CASPER-West row is a sample of an earlier product (348 of its 2311 profile files, FFT bin 1 still in the band), which is why its counts differ from the 2504 windows of issue #191. The current product (rebuilt 2026-11-08 at commit 92938ae, so with the clipped noise subtraction; `first_bin` 2, 2086 profile files, all read 2026-12-03) stores `mad_shape` and holds 18 985 (T1) and 19 229 (T2) windows with `K_max_ratio > 1.2`: `fom` p10-p90 0.984-1.001 and 0.978-1.001, `mad_shape` median 0.257 (0.187-0.379) and 0.256 (0.188-0.384).
 
 Two published treatments of the low-wavenumber end bear on issue #191; they are context, not a decision. [Luketina & Imberger (2001)](https://doi.org/10.1175/1520-0426(2001)018%3C0100:DTKEDF%3E2.0.CO;2) start the band from the data: its lower edge is the lowest wavenumber where the observed spectrum meets the best-fit model, iterated, and the model supplies the variance below it. A candidate band `[k1, k2]` must contain the model's peak and reach well past it: `k1 < k_peak`, `k2 > 3 k_peak` and `log10(k2/k1) > 0.8` (their eq. 16). For the Kraichnan peak at `kB / sqrt(6*q)`, with `k2` the band's top, the second condition amounts to `K_max_ratio > 0.53` at `q = 5.26`. Under that rule a window that cannot meet all three has no admissible band, so it is refused rather than fitted. [Ijichi & St. Laurent (2025)](https://doi.org/10.1175/JTECH-D-24-0087.1) find temperature-gradient spectra at `Re_b > 40` following Kraichnan, while at lower `Re_b` their low-wavenumber part flattens or even falls, below the Ozmidov wavenumber `k_O = (N^3/epsilon)^(1/2) / (2*pi)`; they read it as stable finestructure contaminating the microstructure. Relative to `kB` that wavenumber is `k_O / kB = Re_b^(-3/4) * Pr^(-1/2)`, e.g. 0.07 at `Re_b = 10` and `Pr = 7`, above the `k/kB = 0.02` where the CASPER-West residual above is +1.5 dex (the `Re_b` of those windows is not checked here).
 

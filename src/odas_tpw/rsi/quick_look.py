@@ -48,7 +48,7 @@ def _compute_chi_spectra(
     """Compute temperature gradient spectra and all three chi methods for one profile segment.
 
     Uses shared ``compute_chi_window`` from ``window.py`` for Method 1 (chi
-    from epsilon) and Method 2 Iterative (Peterson & Fer 2014).  Method 2 MLE
+    from epsilon) and Method 2 Iterative (after Peterson & Fer 2014).  Method 2 MLE
     uses ``_mle_fit_kB`` directly with the correct gradient spectrum from the
     shared function.
 

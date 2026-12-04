@@ -68,8 +68,14 @@ See also [Best Practices](best_practices.md) and
   [doi:10.1016/j.mio.2014.05.002](https://doi.org/10.1016/j.mio.2014.05.002)
 
 - **Osborn, T. R., & Cox, C. S. (1972).** Oceanic fine structure.
-  *Geophys. Fluid Dyn.*, 3(1), 321--345.
+  *Geophys. Fluid Dyn.*, 3(4), 321--345.
   [doi:10.1080/03091927208236085](https://doi.org/10.1080/03091927208236085)
+
+- **Peters, H., Gregg, M. C., & Toole, J. M. (1988).** On the
+  parameterization of equatorial turbulence. *J. Geophys. Res.*, 93(C2),
+  1199--1218.
+  The unresolved-variance correction Peterson & Fer (2014) apply above
+  their upper wavenumber (its appendix; cited through them, not read here).
 
 - **Ijichi, T., & St. Laurent, L. (2025).** Revisiting issues in
   estimating spectra of ocean temperature microstructure.
@@ -141,6 +147,17 @@ See also [Best Practices](best_practices.md) and
   *J. Atmos. Ocean. Technol.*, 33(10), 2065--2078.
   [doi:10.1175/JTECH-D-15-0220.1](https://doi.org/10.1175/JTECH-D-15-0220.1)
 
+- **Sommer, T., Carpenter, J. R., Schmid, M., Lueck, R. G., & Wüest, A.
+  (2013).** Revisiting microstructure sensor responses with implications
+  for double-diffusive fluxes. *J. Atmos. Ocean. Technol.*, 30(8),
+  1907--1923.
+  [doi:10.1175/JTECH-D-12-00272.1](https://doi.org/10.1175/JTECH-D-12-00272.1)
+  The source of the 10 ms in this package's default FP07 time constant
+  (`lueck`: `10 ms * W^(-1/2)`, single pole), which sets the FP07
+  correction of nearly every chi product. In the paper the 10 ms is a
+  speed-INDEPENDENT DOUBLE pole, so the package's form is not theirs
+  (see [chi_mathematics.md](chi_mathematics.md#speed-dependent-time-constant)).
+
 - **Vachon, P., & Lueck, R. G. (1984).** A small combined
   temperature-conductivity probe. *Proceedings of the 1984 STD
   Conference and Workshop*, San Diego, Marine Technology Society.
@@ -193,6 +210,10 @@ See also [Best Practices](best_practices.md) and
   10(1), 83--89.
   [doi:10.1175/1520-0485(1980)010<0083:EOTLRO>2.0.CO;2](https://doi.org/10.1175/1520-0485(1980)010%3C0083:EOTLRO%3E2.0.CO;2)
 
+- **Winters, K. B., & D'Asaro, E. A. (1996).** Diascalar flux and the
+  rate of fluid mixing. *J. Fluid Mech.*, 317, 179--193.
+  [doi:10.1017/S0022112096000717](https://doi.org/10.1017/S0022112096000717)
+
 - **Gregg, M. C., D'Asaro, E. A., Riley, J. J., & Kunze, E. (2018).**
   Mixing efficiency in the ocean. *Annu. Rev. Mar. Sci.*, 10,
   443--473.
@@ -224,7 +245,7 @@ See also [Best Practices](best_practices.md) and
 
 ## Best practices and measurement comparison
 
-- **Lueck, R. G., and 27 coauthors (2024).** Best practices recommendations
+- **Lueck, R. G., Fer, I., Bluteau, C., Dengler, M., Holtermann, P., Inoue, R., LeBoyer, A., Nicholson, S.-A., Schulz, K., & Stevens, C. (2024).** Best practices recommendations
   for estimating dissipation rates from shear probes. *Front. Mar. Sci.*,
   11, 1334327.
   [doi:10.3389/fmars.2024.1334327](https://doi.org/10.3389/fmars.2024.1334327)

@@ -18,14 +18,21 @@
 ### Spectral Quality Assessment
 
 - **Lueck, R. G. (2022).** The statistics of oceanic turbulence
-  measurements. Part 1: Shear variance and dissipation rates.
-  *J. Atmos. Ocean. Technol.*, 39(9), 1259--1271.
-  [doi:10.1175/JTECH-D-21-0051.1](https://doi.org/10.1175/JTECH-D-21-0051.1)
+  measurements. Part 2: Shear spectra and a new spectral model.
+  *J. Atmos. Ocean. Technol.*, 39(9), 1273--1282.
+  [doi:10.1175/JTECH-D-21-0050.1](https://doi.org/10.1175/JTECH-D-21-0050.1)
 
-  Introduces the figure of merit (FM) for assessing shear spectral
-  quality.  FM < 1.0 indicates the observed spectrum is consistent with
-  the Nasmyth model; FM > 1.15 suggests contamination (vibration,
-  collision, or other non-turbulent variance).
+  Introduces the MAD-based figure of merit (`Q_M`, its eq. 25; `FM` in
+  this package) for assessing shear spectral quality: the mean absolute
+  deviation of the log spectrum from the model, scaled so that 97.5% of
+  spectra that follow the model fall below 1. The paper suggests
+  rejecting above about 1.1. The 1.15 this package defaults to is the
+  minimum of Lueck et al. (2024, section 3.4.5.1), which allows for the
+  ~15% spread among spectral models and names 1.4 as a possible limit
+  (its Table 2). Part 1 of the pair
+  ([doi:10.1175/JTECH-D-21-0051.1](https://doi.org/10.1175/JTECH-D-21-0051.1))
+  gives the statistical uncertainty of an epsilon estimate
+  (`sigma_ln_epsilon`), not the figure of merit.
 
 ### Turbulent Diffusivity and Mixing Efficiency
 
@@ -38,7 +45,7 @@
   diffusivity via the mixing efficiency parameter Gamma = 0.2.
 
 - **Osborn, T. R., & Cox, C. S. (1972).** Oceanic fine structure.
-  *Geophys. Fluid Dyn.*, 3(1), 321--345.
+  *Geophys. Fluid Dyn.*, 3(4), 321--345.
   [doi:10.1080/03091927208236085](https://doi.org/10.1080/03091927208236085)
 
   Establishes the relationship between thermal variance dissipation

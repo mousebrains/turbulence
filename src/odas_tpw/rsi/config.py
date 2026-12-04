@@ -230,7 +230,7 @@ epsilon:
                         # free-fall, 0.05 glide/horizontal)
   goodman: true         # Goodman coherent noise removal
   f_AA: 98.0            # anti-aliasing filter cutoff [Hz]
-  f_limit: null         # upper frequency limit [Hz] (null = f_AA)
+  f_limit: null         # upper frequency limit [Hz] (null = 0.9 * f_AA)
   fit_order: 3          # polynomial fit order for Nasmyth integration
   despike_thresh: 8     # despike threshold (rectified-HP / LP-envelope ratio, not MAD)
   despike_smooth: 0.5   # despike envelope low-pass cutoff [Hz]

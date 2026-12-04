@@ -179,8 +179,10 @@ parallel:
 instruments:
   # KEY GOTCHA: perturb looks this up as `p_path.parent.name` when no explicit
   # instrument_key is passed -- for this tree that is the RAW DIRECTORY NAME,
-  # `corrected_headers`, not the serial. An unmatched instrument key is
-  # SILENTLY IGNORED (only unmatched probe names warn), so `SN134:` ran clean
-  # and changed nothing: chi came out bit-identical over 40,090 windows.
+  # `corrected_headers`, not the serial. An unmatched instrument key WAS
+  # silently ignored when this was written, so `SN134:` ran clean and changed
+  # nothing: chi came out bit-identical over 40,090 windows. Since #233 it is
+  # a run-start WARNING and a run-summary notice (its settings still do not
+  # apply).
   corrected_headers:
     fp07_tau_scale: {T1_dT1: 2.0, T2_dT2: 2.0}

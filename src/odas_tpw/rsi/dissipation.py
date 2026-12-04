@@ -17,9 +17,10 @@ Lueck, R.G., 2022a: The statistics of oceanic turbulence measurements.
 Lueck, R.G., 2022b: The statistics of oceanic turbulence measurements.
     Part 2: Shear spectra and a new spectral model. J. Atmos. Oceanic
     Technol., 39, 1273-1282.
-Lueck, R.G., and 27 coauthors, 2024: Best practices recommendations for
-    estimating dissipation rates from shear probes. Front. Mar. Sci.,
-    11, 1334327.
+Lueck, R.G., I. Fer, C. Bluteau, M. Dengler, P. Holtermann, R. Inoue,
+    A. LeBoyer, S.-A. Nicholson, K. Schulz, and C. Stevens, 2024: Best
+    practices recommendations for estimating dissipation rates from shear
+    probes. Front. Mar. Sci., 11, 1334327.
 """
 
 import warnings

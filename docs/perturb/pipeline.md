@@ -42,15 +42,15 @@ Each `.p` file is processed through several sub-stages:
 
 4. **Profile detection + CT alignment** — Detects down-cast (or up-cast) segments from pressure and fall rate, then cross-correlation-aligns conductivity to temperature. Alignment runs **here**, before any product that consumes salinity — the CTD and stratification steps use the aligned C/T, not raw conductivity.
 
-5. **Background stratification** — Computes N² and dT·dz⁻¹ per window on the slow grid (TEOS-10), to be written into every per-profile NetCDF.
+5. **CTD time-binning** — Bins the slow channels (T, C, P) by time and computes seawater properties (SP, SA, CT, sigma0, rho, depth via TEOS-10) from the aligned C/T; interpolates GPS. This fork covers the whole file, up and down. The per-file `ctd_NN/<file>.nc` it writes carries **no `units` or `long_name` on its data variables** (only `time` has them); the values are `JAC_T` and `CT` in °C, `JAC_C` in mS/cm, `P` in dbar, `SP` unitless (practical salinity), `SA` in g/kg, `sigma0` and `rho` in kg/m³ with **`rho` the in-situ density minus 1000**, `depth` in m, `lat`/`lon` in degrees. The `ctd_combo_NN` product carries the attributes.
 
-6. **CTD time-binning** — Bins the slow channels (T, C, P) by time and computes seawater properties (SP, SA, CT, sigma0, rho, depth via TEOS-10) from the aligned C/T; interpolates GPS.
+6. **Profile-bound adjustment** — Trims each profile's start (prop-wash `top_trim`) and, if enabled, its end (bottom-crash detection).
 
-7. **Profile-bound adjustment** — Trims each profile's start (prop-wash `top_trim`) and, if enabled, its end (bottom-crash detection).
+7. **FP07 calibration** — In-situ calibration of the FP07 thermistors against a reference sensor (JAC_T), using cross-correlation lag estimation. Runs **before** extraction, so the per-profile NetCDFs carry the in-situ calibration rather than factory coefficients: in the data, and in the `T_0`/`beta_1`/`beta_2` (and, for order 3, `beta_3`) attributes of each fitted channel's `T*_dT*` variable, which the chi noise model reads and inverts exactly (`bead_coefficients_source` names the fit; a channel the fit refused keeps the embedded values on both).
 
-8. **FP07 calibration** — In-situ calibration of the FP07 thermistors against a reference sensor (JAC_T), using cross-correlation lag estimation. Runs **before** extraction, so the per-profile NetCDFs carry the in-situ calibration rather than factory coefficients: in the data, and in the `T_0`/`beta_1`/`beta_2` (and, for order 3, `beta_3`) attributes of each fitted channel's `T*_dT*` variable, which the chi noise model reads and inverts exactly (`bead_coefficients_source` names the fit; a channel the fit refused keeps the embedded values on both).
+8. **Background stratification** — Computes N² and dT·dz⁻¹ per window on the slow grid (TEOS-10), to be written into every per-profile NetCDF. It runs after the FP07 calibration and before extraction (in the code: CTD fork, then the profile fork of steps 6-9).
 
-9. **Profile extraction** — Writes the per-profile NetCDF files (with the aligned/calibrated channels and the stratification fields).
+9. **Profile extraction** — Writes the per-profile NetCDF files (with the aligned/calibrated channels and the stratification fields). Two labels in these files are wrong and are not yet corrected in the metadata ([issue #284](https://github.com/mousebrains/turbulence/issues/284)): `P_dP` is described as a "pressure offset" but holds the deconvolved pressure itself, identical to `P`; and `sh1`/`sh2` carry `units = "s-1"` while holding the un-normalized shear intermediate, which is a shear in s⁻¹ only after division by speed² (their own `comment` says so).
 
 10. **Dissipation (epsilon)** — Computes TKE dissipation rate per profile via `rsi.dissipation._compute_epsilon`, which drives the scor160 epsilon estimator (`scor160.l4._estimate_epsilon`). Combines multi-probe estimates via `mk_epsilon_mean` (geometric mean with 95% CI filtering). Probes named by `instruments.<key>.exclude_shear_probes`, and shear entries of `instruments.<key>.exclude` inside their pressure/time windows, are masked first.
 
@@ -119,6 +119,10 @@ results/
     binned.nc
   chi_binned_00/              depth-binned chi (if enabled)
     binned.nc
+  combo_00/                   combined profiles product (combo.nc)
+  diss_combo_00/              combined dissipation product
+  chi_combo_00/               combined chi product (if enabled)
+  ctd_combo_00/               combined time-binned CTD
 ```
 
 Output directories use a sequential, hash-tracked naming scheme (`_00`, `_01`, ...) that automatically deduplicates runs with identical parameters. See [Output Directories](../rsi-tpw/output_directories.md) for the hashing mechanism.

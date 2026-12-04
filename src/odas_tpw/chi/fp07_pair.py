@@ -139,7 +139,9 @@ class ResponseCorrection:
 
         Below f_lo the factor is held at its f_lo value (~1 by construction:
         the reference level is taken there); above f_hi it is HELD at its
-        f_hi value — the ratio is monotone in every pair measured, so tapering
+        f_hi value — the measured ratios keep their trend up to f_hi (not
+        strictly: the three ARCTERX-2022 SN428 records reverse by at most
+        0.02 in ln e between adjacent bins, of a 0.22-0.49 range), so tapering
         to 1 would invent a reversal.
         """
         x = reduced_frequency(F, W, self.W_ref, self.tau_model)

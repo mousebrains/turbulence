@@ -73,7 +73,7 @@ Computes thermal variance dissipation rate from FP07 thermistor spectra:
 rsi-tpw chi VMP/*.p --epsilon-dir epsilon/ -o chi/
 
 # Method 2: chi without epsilon (spectral fitting; defaults are the
-# iterative Peterson & Fer 2014 fit with the Kraichnan spectrum model)
+# iterative fit, after Peterson & Fer 2014, with the Kraichnan spectrum model)
 rsi-tpw chi VMP/*.p -o chi/
 
 # Method 2 with the Batchelor spectrum model (Kraichnan is the default)

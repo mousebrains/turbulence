@@ -405,7 +405,8 @@ def process_l4_chi_fit(
     spectrum_model : str
         'batchelor' or 'kraichnan'.
     fit_method : str
-        'iterative' (Peterson & Fer 2014) or 'mle' (Ruddick et al. 2000).
+        'iterative' (after Peterson & Fer 2014; the iteration is this
+        package's, see ``chi._iterative_fit``) or 'mle' (Ruddick et al. 2000).
     f_AA : float
         Anti-aliasing filter cutoff [Hz].
     first_bin : int
@@ -566,11 +567,17 @@ def _compute_chi_final(
     its chiMean/K_T/Gamma are filtered identically — via a different code path,
     not via ``chi_final``.  Both read the shared ``_CHI_FOM_LIMIT`` /
     ``_CHI_K_MAX_RATIO_MIN`` constants below, so one definition governs every
-    path.  CAUTION: those constants are NOT part of the perturb config signature
-    (only the ``chi.spectral_qc`` toggle is), so editing them changes chi numbers
-    WITHOUT re-versioning cached ``chi_NN`` directories — bump a config value or
-    clear the cache if you change them.  The raw per-probe ``chi`` array is
-    retained separately for traceability.  (2026-07-03 review; 2026-07 #104.)
+    path.  Those constants are not keys of the perturb config signature (only
+    the ``chi.spectral_qc`` toggle is), but editing them is a source edit, and
+    every stage signature folds in
+    :func:`odas_tpw.perturb.config.engine_fingerprint`, a hash of every non-plot
+    ``.py`` under ``odas_tpw``: perturb therefore re-versions EVERY stage
+    directory, ``chi_NN`` included, and recomputes (#284: an edit of
+    ``_CHI_FOM_LIMIT`` re-versioned all 11 stages of a test run).  The cache is
+    blind to such an edit only when ``$ODAS_TPW_ENGINE_FINGERPRINT`` pins the
+    fingerprint or the install carries no ``.py`` source.  The raw per-probe
+    ``chi`` array is retained separately for traceability.  (2026-07-03 review;
+    2026-07 #104.)
     """
     return chi_final_and_fallback(chi, fom, k_max_ratio, fom_limit, k_max_ratio_min).chi_final
 

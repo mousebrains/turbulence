@@ -365,7 +365,7 @@ not v6.0 acquisitions.)*
 
 ## Header fields
 
-All 20 fields we read match TN-051 Table 3. Deliberate choices:
+All 26 fields we read (`p_file.py: _H`) match TN-051 Table 3. Deliberate choices:
 
 - **Words 2 and 20 (record number, records written)** are running counters in
   practice, not file totals: record 0 carries 0 and data record *k* carries

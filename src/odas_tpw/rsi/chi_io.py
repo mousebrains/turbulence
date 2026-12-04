@@ -718,7 +718,7 @@ def get_chi(
         Anti-aliasing filter cutoff [Hz].
     fit_method : str
         Method 2 only: 'mle' (Ruddick et al. 2000) or 'iterative'
-        (Peterson & Fer 2014).
+        (after Peterson & Fer 2014; see ``chi._iterative_fit``).
     spectrum_model : str
         'batchelor' or 'kraichnan'.
     salinity : float or array_like or None

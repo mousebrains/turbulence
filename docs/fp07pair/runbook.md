@@ -101,8 +101,11 @@ instruments:
   the file's wins.
 - The key is `p_path.parent.name`, **not** the serial: the osu684 files live
   in `fp07cal/patched/`, so the key there is `patched`. An unmatched
-  instrument key is silently ignored by perturb (a pre-existing behavior), so
-  verify the result (§5).
+  instrument key is not an error, but it is no longer silent: a key that
+  matches no input file of the run gives a run-start WARNING and a `notice:`
+  line in the run summary, and a non-string key (`465:`) is refused at load
+  ([configuration reference](../perturb/configuration.md#instruments--per-instrument-overrides)).
+  Look for that notice, and verify the result (§5).
 - Paths follow perturb's convention: `<CONFIG_DIR>/...` resolves against the
   config's directory, a plain relative path against the working directory.
   `fp07-pair fit` prints absolute paths. Each file is hashed by **content**:
@@ -142,8 +145,9 @@ correction keep the default response. Two details matter:
   noise-model error, which the bead did not shape. Scaling it by `1/e`
   inflated the slow bead's chi in the low-S/N half of the osu684 windows.
 
-Per file, before applying it, the file's own mid-band ratio is compared with
-the correction's. A difference > 0.3 in ln (a swap or drift since the fit)
+Per chi computation, before applying it, the input's own mid-band ratio is
+compared with the correction's. In perturb that is per PROFILE, with no
+pooling over a `.p` file's profiles (unlike the slow-response guard of §7). A difference > 0.3 in ln (a swap or drift since the fit)
 computes that file **without** it. Every chi product records what happened:
 
 | attribute | meaning |
@@ -269,8 +273,18 @@ a `.txt` report.
   double pole fits the ratio as well and moves the 3-dB point 30-40% lower.
 - **Not an absolute measurement.** The level depends on the response family
   and the band, and no external reference anchors it; the in-situ anchor
-  failed its synthetic check (`docs/fp07_tau_prefactor_PLAN.md`). Compare beads
-  and deployments with it. The 10 and 20 Hz power ratios are the robust part.
+  failed its synthetic check (`docs/fp07_tau_prefactor_PLAN.md`). The 10 and
+  20 Hz power ratios are the robust part.
+- **Not a property of the bead alone.** The fit recovers both taus only if
+  both beads really are single poles. Otherwise a bead's value depends on its
+  partner: a double-pole bead whose 3-dB point is that of a 13 ms single pole
+  fits 10.6, 9.7, 6.5 and 4.9 ms against double-pole partners of 6.5, 9, 19.5
+  and 26 ms (noise-free ln R at 1-25 Hz into `fit_single_pole`; with
+  single-pole truth all four return 13.0 ms). In the sheet, T1592 is 10.67 ms
+  beside T1593 (SUNRISE 2019) and 15.24 ms beside T2005 (SUNRISE 2021
+  Pelican); how much of that is the bead changing is not known. Compare the
+  two beads of one pair, or beads measured against the same partner, not
+  values across partners.
 - **Not consumed by chi.** Nothing reads the sheet's tau yet. Using it is the
   follow-up: a per-bead tau in perturb (a generalization of
   `instruments.<dir>.fp07_tau_scale`) or a patch step. `fp07_tau_scale` and
@@ -476,7 +490,13 @@ A response component slower than ~1 Hz is invisible here: the chi products'
 FFTs start at 2 Hz, where it is a flat gain, so `fp07-pair` reports it as
 `ln G` and never corrects it. T2005 has one (issue #252). It is corrected by a
 separate key, measured from long-segment spectra of the time series, not from
-chi products:
+chi products. This corrects the slow path only, and it does not reconcile the
+pair: because the key excludes `fp07_response` (below), SN194's fast-response
+difference is left in. In the ARCTERX-2022 Interior product (chi_01, built on
+92938ae) SN194's median ln(chi_T2/chi_T1) is still -0.33 with the slow path
+divided out (n = 7663 windows where both probes pass QC, every fourth profile
+file; MAD-sd 0.24; quartile medians -0.40 (lowest) to -0.26 (highest), the
+windows ranked by the smaller of the two probes' K_max_ratio). The key:
 
 ```yaml
 instruments:

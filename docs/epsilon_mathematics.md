@@ -77,7 +77,7 @@ Phi_nasmyth(k) = epsilon^(3/4) * nu^(-1/4) * G2(k / k_s)
 ### Key properties
 
 - At low wavenumbers (inertial subrange, `x << 1`): `G2 ~ 8.05 * x^(1/3)`, giving the `k^(1/3)` spectral slope
-- At high wavenumbers (viscous subrange, `x >> 1`): exponential rolloff as `x^(1/3) / x^3.715`
+- At high wavenumbers (viscous subrange, `20.6 x >> 1`, i.e. from `x ~ 0.05` up): a power-law rolloff, `x^(1/3) / x^3.715 = x^-3.38` (not an exponential)
 - The spectrum contains 95% of total variance below `x = X_95 = 0.1205`, i.e., at wavenumber `K_95 = 0.1205 * k_s`
 
 ### The e/e_10 model ([Lueck et al. 2024](https://doi.org/10.3389/fmars.2024.1334327), eq. 19)
@@ -497,7 +497,7 @@ fit_error_vec = log_10(Phi_observed / Phi_nasmyth)
 flyers = {i : |fit_error_vec[i]| > 0.5}
 ```
 
-At most 20% of flagged points are removed from the fit range. Two additional fitting passes are performed on the cleaned spectrum.
+The number of points removed is at most 20% of the fit range (`max(1, ceil(0.2 * N))` of its `N` points; when more are flagged, those with the largest signed `log10(observed/Nasmyth)` go first), not 20% of the flagged points. Two additional fitting passes are performed on the cleaned spectrum.
 
 ### Log bias of the fit
 
@@ -661,8 +661,16 @@ where `K_95 = X_95 * (epsilon / nu^3)^(1/4)` is the wavenumber containing 95% of
 ### QC flags (EPSI_FLAGS)
 
 The per-estimate flag variable follows the ATOMIX shear-probes
-convention (bit values, additive; verified against the benchmark files'
-`EPSI_FLAGS`):
+convention for the bit values (additive; verified against the benchmark
+files' `EPSI_FLAGS`). The default thresholds are this package's and are
+not all the paper's: [Lueck et al. (2024)](https://doi.org/10.3389/fmars.2024.1334327),
+Table 2, lists FOM > 1.4 for bit 1 (its text: at least 1.15) and
+variance resolved < 0.6 for bit 16, where this package defaults to 1.15
+and 0.5. The six benchmark files carry 1.15 for the figure of merit and
+their own variance limit: 0.6 in three (both Haro Strait files and Minas
+Passage) and 0.5 in three (Faroe Bank Channel, Baltic Sea, Rockall
+Trough). The benchmark comparison uses each file's limits; set
+`var_resolved_min: 0.6` (perturb) for the paper's recommendation.
 
 | Bit | Meaning | Default threshold |
 |-----|---------|-------------------|
@@ -701,7 +709,7 @@ p_3 = -1.131311019739306e-11
 
 ([`ocean.py: visc35`](../src/odas_tpw/scor160/ocean.py))
 
-Valid for 0 <= T <= 20 degrees C. Typical values: ~1.3e-6 m^2/s at 10 degrees C, ~1.0e-6 m^2/s at 20 degrees C.
+The polynomial is ODAS's fit for 0 <= T <= 20 degrees C. Against this package's other branch (Sharqawy et al. 2010, at S = 35, P = 0) it reads 0.6-1.4% low over 0-20 degrees C (1.4% at 0) and within 0.2% from 25 to 32 degrees C, so it does not degrade in the warm water above its stated range. Typical values: ~1.3e-6 m^2/s at 10 degrees C, ~1.0e-6 m^2/s at 20 degrees C.
 
 
 ## 12. Constants and Parameters
@@ -757,7 +765,7 @@ These are the `rsi-tpw` defaults ([`rsi/dissipation.py`](../src/odas_tpw/rsi/dis
 
 - Lueck, R.G., 2022a: [The statistics of oceanic turbulence measurements. Part 1: Shear variance and dissipation rates.](https://doi.org/10.1175/JTECH-D-21-0051.1) *J. Atmos. Oceanic Technol.*, 39(9), 1259-1271.
 - Lueck, R.G., 2022b: [The statistics of oceanic turbulence measurements. Part 2: Shear spectra and a new spectral model.](https://doi.org/10.1175/JTECH-D-21-0050.1) *J. Atmos. Oceanic Technol.*, 39(9), 1273-1282.
-- Lueck, R.G., and 27 coauthors, 2024: [Best practices recommendations for estimating dissipation rates from shear probes.](https://doi.org/10.3389/fmars.2024.1334327) *Front. Mar. Sci.*, 11, 1334327.
+- Lueck, R.G., I. Fer, C. Bluteau, M. Dengler, P. Holtermann, R. Inoue, A. LeBoyer, S.-A. Nicholson, K. Schulz, and C. Stevens, 2024: [Best practices recommendations for estimating dissipation rates from shear probes.](https://doi.org/10.3389/fmars.2024.1334327) *Front. Mar. Sci.*, 11, 1334327.
 - McMillan, J.M., A.E. Hay, R.G. Lueck, and F. Wolk, 2016: [Rates of dissipation of turbulent kinetic energy in a high Reynolds number tidal channel.](https://doi.org/10.1175/JTECH-D-15-0167.1) *J. Atmos. Oceanic Technol.*, 33, 817-837.
 - Oakey, N.S., 1982: [Determination of the rate of dissipation of turbulent energy from simultaneous temperature and velocity shear microstructure measurements.](https://doi.org/10.1175/1520-0485(1982)012%3C0256:DOTROD%3E2.0.CO;2) *J. Phys. Oceanogr.*, 12, 256-271.
 

@@ -188,7 +188,7 @@ estimating χ and the Batchelor wavenumber (MLE or iterative method).
 | fom | (probe, time) | Figure of merit |
 | mad_shape | (probe, time) | Spread of log10(observed/model) across the fom band [dex]; a shape diagnostic, not a gate |
 | K_max_ratio | (probe, time) | K_max / kB ratio |
-| var_resolved | (probe, time) | Batchelor gradient-variance resolved fraction (chi-side V_f; feeds the eq (18) chiLnSigma truncation, no FP07 &#124;H&#124;²) |
+| var_resolved | (probe, time) | Batchelor gradient-variance resolved fraction (chi-side V_f; feeds the eq (18) chiLnSigma truncation, no FP07 &#124;H&#124;²). Written by `rsi-tpw chi` and perturb's `chi_NN`; the `L4_chi_*.nc` files of `rsi-tpw pipeline` do not carry it |
 | sea_water_pressure | (time,) | Mean pressure per window |
 | pspd_rel | (time,) | Profiling speed |
 
@@ -239,9 +239,10 @@ per-profile .nc, and refuse a full-record `rsi-tpw nc` file with a pointer to
 
 Copies the original header/config block and a contiguous range of complete
 data records. This is useful for small debugging fixtures and reproductions,
-not for pressure- or profile-aware science processing. Header metadata is
-preserved unchanged, so absolute time is correct only for `--start 0`; for
-`--start N>0`, data is shifted relative to the copied timestamp. The header
+not for pressure- or profile-aware science processing. For `--start N>0` the
+record-0 header timestamp is advanced by N true record durations
+(`data_words / f_clock`), so the extract's absolute time is already correct:
+do not shift it again. Every other header field is copied unchanged. The header
 record count is not authoritative because local readers derive the count from
 file size.
 

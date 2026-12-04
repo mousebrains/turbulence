@@ -31,6 +31,8 @@ Controls where `.p` files are found and where output goes.
 | `output_root` | string | `"results/"` | Base output directory |
 | `trim` | bool | `true` | Enable trimming of corrupt final records (complete files are referenced in place, not copied) |
 | `force_trim` | bool | `false` | Re-trim even when an up-to-date trimmed output already exists |
+| `force` | bool | `false` | Reprocess every file, ignoring the per-file cache (bin and combo stages included). `perturb run --force` sets this and `force_trim`. Not part of the output-directory hash |
+| `config_dir` | string | `null` | **Not a setting.** The directory of the loaded YAML, stamped at load so `<CONFIG_DIR>` can be resolved (below); a value written in the file is overwritten. Not part of the output-directory hash |
 | `merge` | bool | `false` | Enable merging of split .p files |
 
 #### Config-relative paths (`<CONFIG_DIR>`)
@@ -72,7 +74,7 @@ Controls how GPS positions are assigned to measurements.
 | `lat` | float | `null` | Fixed latitude (for source="fixed") |
 | `lon` | float | `null` | Fixed longitude (for source="fixed") |
 | `file` | string | `null` | Path to CSV or NetCDF GPS file |
-| `time_col` | string | `"t"` | Time column/variable name |
+| `time_col` | string | `null` | Time column/variable name. `null` = the source's default: `"t"` for `csv`, `"time"` for `netcdf` |
 | `lat_col` | string | `"lat"` | Latitude column/variable name |
 | `lon_col` | string | `"lon"` | Longitude column/variable name |
 | `max_time_diff` | float | `60` | Warn when positions are extrapolated more than this [s] outside GPS coverage |
@@ -150,12 +152,17 @@ Controls detection and removal of bottom-crash contaminated data.
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `enable` | bool | `false` | Enable bottom crash detection |
+| `method` | string | `"vibration"` | `vibration` = the binned-vibration detector (the keys below). `fallrate` = the depth at which free fall ends, from the pressure record. `both` = fall-rate for the datum, vibration as a cross-check (a disagreement larger than `depth_window` is logged and fall-rate is used). The vibration detector reports the mean depth of a `depth_window`-wide bin, so its datum sits above the stop; the comments beside this key in `perturb/config.py` give the measured comparison on SUNRISE 2022 Point Sur |
 | `depth_window` | float | `4.0` | Depth window for detection [m] |
 | `depth_minimum` | float | `10.0` | Minimum depth for detection [m] |
 | `speed_factor` | float | `0.3` | Currently unused (reserved; tuning has no effect) |
 | `median_factor` | float | `1.0` | Currently unused (reserved; tuning has no effect) |
 | `vibration_frequency` | int | `16` | Currently unused (reserved; tuning has no effect) |
 | `vibration_factor` | float | `4.0` | Vibration standard-deviation acceptance factor |
+| `proximity_bins` | int | `2` | Vibration detector: a crash is accepted only within this many `depth_window` bins of the deepest sampled bin (>= 0); a spike higher up is mid-column vibration, not a strike |
+| `height` | float | `0.15` | Clearance above the detected bottom [m]: the profile ends at `bottom - height`, above the deceleration and before the impact. The per-profile `bottom_depth` (the altitude datum, a pressure in dbar) is the detected bottom, before this back-off |
+| `fallrate_fraction` | float | `0.9` | Fall-rate detector: free fall ends where the fall rate drops below this fraction of its terminal value |
+| `fallrate_smooth_s` | float | `0.05` | Fall-rate detector: boxcar [s] applied before differencing the pressure |
 
 ---
 
@@ -171,8 +178,17 @@ Controls removal of initial surface instabilities from profiles.
 | `max_depth` | float | `50.0` | Maximum trim depth [m] |
 | `quantile` | float | `0.6` | Quantile of per-bin std taken as the settled background; trimming is robust while the prop wash spans less than `1 − quantile` of the search range |
 | `noise_factor` | float | `2.0` | A bin is still in the prop wash when its std exceeds `noise_factor` × background; trimming clears the deepest such bin |
+| `combine` | string | `"max"` | How the voters' trim depths are combined: `max` (the deepest) or `median`. Under `median` the two vibration channels outvote the fall-rate residual |
+| `use_fall_rate_residual` | bool | `true` | Add a third voter beside Ax and Ay: the fall rate from the slow pressure, minus its own running mean over `residual_smooth_m`. **On by default** once `enable` is true |
+| `residual_smooth_m` | float | `6.0` | Running-mean window [m of descent] the residual is taken about, converted to samples with the cast's median fall rate. A run warns once per file when it exceeds 30% of a cast's pressure span: how the trim depth depends on the window at that ratio has not been re-measured with the edge-normalized moving mean (issue #284). With that mean, 2-10 m windows trimmed alike on 18-230 m casts ([top_trim_and_validation.md](../top_trim_and_validation.md)); the earlier advice to keep the window near 10% of the span came from the zero-padded mean |
+| `use_inclinometer` | bool | `false` | Add an attitude voter for tow-yo casts, which start near-horizontal: trim until the instrument is vertical. **VMP only**: it relies on `Incl_Y` = +90° for nose down, which is not a MicroRider convention. Always combined as the deeper of it and the other voters' result |
+| `incl_channel` | string | `"Incl_Y"` | Inclinometer channel the attitude voter reads (slow rate) |
+| `incl_threshold_deg` | float | `85.0` | The instrument counts as vertical once the channel reaches this [deg] |
+| `incl_relax_deg` | float | `5.0` | During the hold the channel may dip this far below the threshold [deg] |
+| `incl_hold_m` | float | `1.0` | The channel must stay vertical over this much further descent [m] |
+| `incl_margin_m` | float | `2.0` | Added below the depth at which the instrument came vertical [m] |
 
-> Top trim is driven by the **accelerometers** (Ax, Ay) only — they mark the instrument's mechanical settling. Shear probes, inclinometers, and fall rate respond to the ocean turbulence the instrument falls through and would over-trim. VMP only; MicroRiders use a separate operation.
+> Ax and Ay are vibration sensors: they mark the instrument's mechanical settling, which damps out within a few meters, and do not see prop wash. That is why the fall-rate residual votes by default and why the default `combine` is `max`. The residual is about a smooth descent, not the raw fall rate, which stays elevated at depth in ocean turbulence. Shear probes are not voters. VMP only; MicroRiders use a separate operation. Measurements and tuning: [top_trim_and_validation.md](../top_trim_and_validation.md).
 
 ---
 
@@ -190,12 +206,19 @@ Note that perturb and `rsi-tpw` use different spectral defaults (perturb: `fft_s
 | `fft_length` | int | `null` | EXPERT override [samples]; wins over `fft_sec` (legacy configs keep bit-identical behavior and signatures) |
 | `diss_length` | int | `null` | EXPERT override [samples]; wins over `diss_sec` (null = 4 x fft) |
 | `overlap` | int | `null` | Window overlap [samples] (null = diss_length // 2) |
+| `anchor` | string | `"top"` | Window layout. `top` = the first window starts at the top of the section and windows march down, discarding the remainder at the bottom. `bottom` = the deepest window's lower edge is pinned to the end of the section and windows march up, so the remainder is at the top |
+| `bbl_diss_sec` | float | `null` | A shorter dissipation window [s] for the zone nearest the seabed (null = none). At least two FFT segments, at most `diss_sec`; `fft_sec` is shared. Takes effect only with `anchor: bottom` (a warning otherwise) |
+| `bbl_overlap_sec` | float | `null` | Overlap of those windows [s] (null = half the BBL window) |
+| `bbl_extent_sec` | float | `null` | How far above the end of the section the short windows apply [s of record] (null = one BBL window) |
+| `bbl_diss_length` | int | `null` | EXPERT override [samples]; wins over `bbl_diss_sec` |
+| `bbl_overlap` | int | `null` | EXPERT override [samples]; wins over `bbl_overlap_sec` |
+| `bbl_extent` | int | `null` | EXPERT override [samples]; wins over `bbl_extent_sec` |
 | `goodman` | bool | `true` | Enable Goodman coherent noise removal |
 | `f_AA` | float | `98.0` | Anti-aliasing filter cutoff [Hz] |
-| `f_limit` | float | `null` | Upper frequency limit [Hz] (null = f_AA) |
+| `f_limit` | float | `null` | Upper frequency limit [Hz]. The limit used is the smaller of `f_limit` and `0.9 * f_AA`, so `null` means `0.9 * f_AA` and a value between that and `f_AA` changes nothing |
 | `fit_order` | int | `3` | Polynomial fit order for Nasmyth integration |
 | `hp_correction` | bool | `true` | Divide the shear spectra by the response of the high-pass filter (Lueck et al. 2024, Sec. 3.3.3); `false` reproduces products made before 2026-12 |
-| `e10_model` | str | `lueck2024` | First estimate from the variance to 10 cpm: `lueck2024` (eq. 19, with the window's viscosity) or `odas` (one constant, before 2026-12) |
+| `e10_model` | str | `"lueck2024"` | First estimate from the variance to 10 cpm: `lueck2024` (eq. 19, with the window's viscosity) or `odas` (one constant, before 2026-12) |
 | `isr_margin` | float | `1.0` | Inertial-subrange fit reported when the first estimate >= `isr_margin` x 1.5e-5 W/kg (`1.6` before 2026-12) |
 | `isr_log_bias_correction` | bool | `true` | Remove the log bias of the inertial-subrange fit (reads 15% low at 9.5 degrees of freedom otherwise); `false` is the ODAS fit |
 | `despike_thresh` | float | `8` | Despike threshold: ratio of the rectified high-passed signal to its low-passed envelope |
@@ -296,6 +319,13 @@ serves both stages (there is no `chi.T_source`).
 | `fft_length` | int | `null` | EXPERT override [samples]; wins over `fft_sec` |
 | `diss_length` | int | `null` | EXPERT override [samples]; wins over `diss_sec` (null = 4 x fft) |
 | `overlap` | int | `null` | Window overlap [samples] (null = diss_length // 2) |
+| `anchor` | string | `"top"` | Window layout, `top` or `bottom`, as `epsilon.anchor`. Chi lays out its own windows, so a bottom-up product needs both set |
+| `bbl_diss_sec` | float | `null` | Shorter near-bottom chi window [s], as `epsilon.bbl_diss_sec` (only with `anchor: bottom`) |
+| `bbl_overlap_sec` | float | `null` | As `epsilon.bbl_overlap_sec` |
+| `bbl_extent_sec` | float | `null` | As `epsilon.bbl_extent_sec` |
+| `bbl_diss_length` | int | `null` | EXPERT override [samples]; wins over `bbl_diss_sec` |
+| `bbl_overlap` | int | `null` | EXPERT override [samples]; wins over `bbl_overlap_sec` |
+| `bbl_extent` | int | `null` | EXPERT override [samples]; wins over `bbl_extent_sec` |
 | `fp07_model` | string | `"single_pole"` | FP07 transfer function: `single_pole` or `double_pole` |
 | `goodman` | bool | `true` | Enable Goodman coherent noise removal |
 | `f_AA` | float | `98.0` | Anti-aliasing filter cutoff [Hz] |
@@ -303,12 +333,12 @@ serves both stages (there is no `chi.T_source`).
 | `fit_method` | string | `"iterative"` | Method 2 fitting: `iterative` or `mle` (ignored when `use_epsilon: true`) |
 | `spectrum_model` | string | `"kraichnan"` | Theoretical spectrum: `batchelor` or `kraichnan` |
 | `first_bin` | int | `2` | Lowest FFT bin any chi estimate uses (DC = 0; must be >= 1). The per-segment linear detrend leaves bin 1 off the spectrum at its own wavenumber, ~30% low on the red spectra real data carry (issue #191; [chi_mathematics.md](../chi_mathematics.md#lowest-usable-bin-first_bin)). `1` reproduces a chi product made before bin 1 was dropped, and is left out of the stage signature; any other value is hashed and recorded in the chi file's `first_bin` attribute |
-| `noise_subtraction` | str | `signed` | How the noise model is subtracted in the chi amplitude (issue #284; [chi_mathematics.md](../chi_mathematics.md#noise-subtraction-and-the-band-noise_subtraction)). `signed`: with its sign, over a band the model sets, so the estimate is unbiased near the noise floor and a window whose result is <= 0 is NaN. `clipped`: negative differences set to zero over the bins of each window above 2x noise, which reads high near the floor (1.2-2.2x at chi = 1e-10 K^2/s on a glider, 1.02-1.15x on a VMP); it reproduces a chi product made before the change, and the key is left out of the configuration part of the stage signature, as before it existed (the other part, the engine fingerprint, changes with any edit to the engine's source, this one included, so a `clipped` rerun still lands in a new `chi_NN` unless `$ODAS_TPW_ENGINE_FINGERPRINT` is pinned). `signed` is hashed and recorded in the `noise_subtraction` attribute of the chi files and of `chi_binned` / `chi_combo` (`mixed` where signed and clipped inputs were aggregated; no attribute means clipped). Under `signed` the `K_max_ratio >= 0.5` gate on `K_T` / `Gamma` becomes a cut on chi at a given epsilon ([chi_mathematics.md](../chi_mathematics.md#what-the-k_max_ratio-floor-selects)). |
+| `noise_subtraction` | str | `"signed"` | How the noise model is subtracted in the chi amplitude (issue #284; [chi_mathematics.md](../chi_mathematics.md#noise-subtraction-and-the-band-noise_subtraction)). `signed`: with its sign, over a band the model sets, so the estimate is unbiased near the noise floor and a window whose result is <= 0 is NaN. `clipped`: negative differences set to zero over the bins of each window above 2x noise, which reads high near the floor (1.2-2.2x at chi = 1e-10 K^2/s on a glider, 1.02-1.15x on a VMP); it reproduces a chi product made before the change, and the key is left out of the configuration part of the stage signature, as before it existed (the other part, the engine fingerprint, changes with any edit to the engine's source, this one included, so a `clipped` rerun still lands in a new `chi_NN` unless `$ODAS_TPW_ENGINE_FINGERPRINT` is pinned). `signed` is hashed and recorded in the `noise_subtraction` attribute of the chi files and of `chi_binned` / `chi_combo` (`mixed` where signed and clipped inputs were aggregated; no attribute means clipped). Under `signed` the `K_max_ratio >= 0.5` gate on `K_T` / `Gamma` becomes a cut on chi at a given epsilon ([chi_mathematics.md](../chi_mathematics.md#what-the-k_max_ratio-floor-selects)). |
 | `salinity` | float \| `"measured"` \| `"hotel"` \| `null` | `null` | Salinity [PSU] for the viscosity in the chi spectral fit. `null` = fixed 35; a number = that fixed value; `"measured"` = per-profile practical salinity from the profile's own `JAC_C`/`JAC_T`/`P` (TEOS-10); `"hotel"` (or `"hotel:<var>"`) = a [hotel](#hotel--hotel-file-external-telemetry)-injected salinity channel |
 | `mixing` | bool | `true` | Append derived mixing quantities (`N2`, `dTdz`, `K_T`, `Gamma`, `K_rho`, plus the paired `epsilon_paired` for traceability) to the chi NetCDFs, on the chi window grid. The `N2` salinity follows the `stratification.salinity` setting (conductivity by default, or a hotel channel); see [mixing_efficiency.md](../mixing_efficiency.md) for definitions and masking |
 | `chi_minimum` | float | `1e-13` | Floor for `mk_chi_mean`: values <= this go to NaN |
 | `spectral_qc` | bool | `true` | Soft spectral QC on `chiMean`: a probe enters only with `fom` in `[1/1.15, 1.15]` **and** `K_max_ratio >= 0.5` (limits fixed in code, `chi/l4_chi.py`, the ones `rsi-tpw`'s `chi_final` uses; written to the products as `chi_spectral_qc_fom_limit` / `chi_spectral_qc_K_max_ratio_min`). Where no probe passes, all are kept and the window is marked `chiQCFallback = 1`, with `chiQCFallbackReason` naming the limit. Under Method 1 the `K_max_ratio` limit is an upper limit on epsilon: see [the conditioning of `K_T` and `Gamma`](../mixing_efficiency.md#k_t-and-gamma-are-conditioned-on-low-epsilon). `false` = unfiltered `chiMean`, and nothing is withheld from `K_T` / `Gamma` |
-| `mixing_use_qc_fallback` | bool | `false` | May a window with `chiQCFallback = 1` feed `K_T` and `Gamma`? `false`: `chiMean` is still reported there, `K_T` and `Gamma` are NaN, and `mixing_flag` says why. `K_rho` is not gated either way, so with `false` one bin's `K_T` and `K_rho` average different windows (`K_T_n`, `K_rho_n`, `n_samples` in the depth- and altitude-binned products and their combos, with or without `binning.diagnostics`; a time-binned chi product does not exist until the time-binning fix of issue #284, M17). `true` builds them from every window (the behavior before issue #180 F04) |
+| `mixing_use_qc_fallback` | bool | `false` | May a window with `chiQCFallback = 1` feed `K_T` and `Gamma`? `false`: `chiMean` is still reported there, `K_T` and `Gamma` are NaN, and `mixing_flag` says why. `K_rho` is not gated either way, so with `false` one bin's `K_T` and `K_rho` average different windows (`K_T_n`, `K_rho_n`, `n_samples` in the depth- and altitude-binned products and their combos, with or without `binning.diagnostics`, and in the time-binned chi product, which `binning.method: time` writes since the time-binning fix of issue #284). `true` builds them from every window (the behavior before issue #180 F04) |
 | `fom_max` | float | `null` | Per-probe figure-of-merit cut (null = no cut). Same mechanism as `epsilon.fom_max` but on the chi NetCDFs: NaNs `chi[probe,seg]` / `chi_N` where `fom[probe,seg]` >= `fom_max` |
 | `diagnostics` | bool | `false` | Include diagnostic variables |
 
@@ -354,7 +384,7 @@ Controls how the through-water (profiling) speed is computed. Speed is computed 
 A MicroRider's AEM1-G flowmeter has been found to read high on gliders. The published factors that multiply U_EM are:
 
 - **0.93**: Merckelbach et al. (2019, [doi:10.1175/JTECH-D-18-0168.1](https://doi.org/10.1175/JTECH-D-18-0168.1)), from pressure and pitch with a modeled angle of attack.
-- **0.85**: Tanaka et al. (2022, [doi:10.1175/JTECH-D-21-0074.1](https://doi.org/10.1175/JTECH-D-21-0074.1)), measured against an ADCP on Slocum descents. The same paper gives 0.90 on a SeaExplorer, and 0.90 again on the Slocum descents when Merckelbach's recipe is used.
+- **0.85**: Tanaka et al. (2022, [doi:10.1175/JTECH-D-21-0074.1](https://doi.org/10.1175/JTECH-D-21-0074.1)), measured against an ADCP on Slocum descents. The same paper gives 0.90 on a SeaExplorer, and 0.90 again on the Slocum descents when Merckelbach's recipe is used. Its Appendix E adds that the Slocum's factor on ascents was about 0.91 against about 0.85 on descents, cause not identified: a climb-only product is not covered by the descent value.
 
 Each factor was measured on another unit and another glider. A factor from pressure and pitch depends on the angle of attack assumed, and Tanaka et al. state that the scale and the flight coefficients "cannot be determined uniquely without having another source of velocity measurement". So `em_correction_note` is required: say where the number came from.
 
@@ -415,7 +445,7 @@ Controls binning of per-profile and per-diss NetCDFs.
 
 ### `netcdf` — NetCDF Global Attributes
 
-CF-1.13 / ACDD-1.3 global attributes applied to combo output files. All default to `null` (not set) unless specified.
+CF-1.13 / ACDD-1.3 global attributes applied to combo output files. All default to `null` (not set) except the three defaults given below.
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
@@ -426,6 +456,20 @@ CF-1.13 / ACDD-1.3 global attributes applied to combo output files. All default 
 | `creator_email` | string | Creator email |
 | `project` | string | Project name |
 | `Conventions` | string | Default: `"CF-1.13, ACDD-1.3"` |
+| `creator_url`, `creator_type`, `creator_institution` | string | ACDD creator attributes |
+| `contributor_name`, `contributor_role` | string | ACDD contributor attributes |
+| `publisher_name`, `publisher_email`, `publisher_url`, `publisher_type`, `publisher_institution` | string | ACDD publisher attributes |
+| `program`, `id`, `naming_authority`, `source`, `processing_level`, `license`, `references`, `comment`, `acknowledgement` | string | ACDD attributes of the same names |
+| `platform`, `platform_vocabulary`, `instrument`, `instrument_vocabulary` | string | ACDD platform and instrument attributes |
+| `keywords`, `keywords_vocabulary` | string | ACDD keyword attributes |
+| `standard_name_vocabulary` | string | Default: `"CF Standard Name Table v89"` |
+| `date_created`, `date_modified`, `date_issued` | string | ACDD dates. `date_created` left `null` is the time the combo was written |
+| `geospatial_lat_min`, `geospatial_lat_max`, `geospatial_lon_min`, `geospatial_lon_max`, `geospatial_vertical_min`, `geospatial_vertical_max` | float | Left `null`, each is filled from the combo's own data where the data allow |
+| `geospatial_vertical_positive` | string | Default: `"down"` |
+| `time_coverage_start`, `time_coverage_end`, `time_coverage_duration`, `time_coverage_resolution` | string | Left `null`, each is filled from the combo's own data where the data allow |
+| `history` | string | A configured value is kept, and the combo step is appended to it |
+
+Every key of the section is written as a global attribute of the same name when it is not `null`.
 
 See [CF Conventions](https://cfconventions.org/) and [ACDD](https://wiki.esipfed.org/Attribute_Convention_for_Data_Discovery_1-3) for the full attribute list.
 
@@ -892,8 +936,10 @@ instruments:
   Method 1 the detection gate is unchanged, K_max is unchanged or one bin
   lower (the band's edge is set by the model against the divided noise,
   issue #284), and where the band is the same chi rises by a weighted mean
-  of 1/e over it (1.18-1.30x for T2005); under Method 2 the fitted kB moves
-  too. The stored spectra stay raw.
+  of 1/e over it (1.18-1.30x for T2005); under Method 2 chi rises by about
+  the same factor and the fitted kB hardly moves (1/e is nearly flat in band;
+  on synthetics under the clipped estimator the kB ratio was 1.000-1.015).
+  The stored spectra stay raw.
 - **Calibrated temperature only** (`fp07.calibrate: true`, or `fp07-cal`
   patched files): `|H_slow(0)| = 1` is relative to the DC level that
   calibration fixes.

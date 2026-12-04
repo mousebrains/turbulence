@@ -323,7 +323,9 @@ def select_order(
     extrapolation two- to five-fold.  ``beta_3`` gains 0.013 mK in sample while
     making extrapolation four times worse, which is precisely the overfit this
     test exists to catch (its t-statistic of 10 would have called it
-    "significant").
+    "significant").  Those are that first analysis's numbers: later fits of
+    the same deployment have order 3 within 1.15-1.22x of order 2 on T1 and
+    better on T2 (docs/fp07cal/osu685_stability.md).
     """
     folds = temperature_folds(pairs, exclude)
     if folds is None:

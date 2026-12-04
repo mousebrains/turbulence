@@ -62,7 +62,7 @@ Controls computation of the turbulent kinetic energy dissipation rate (epsilon) 
 | `W_min` | float | `null` | Profile-detection fall-rate floor [dbar/s]. `null` = auto (0.3 free-fall, 0.05 glide/horizontal). |
 | `goodman` | bool | `true` | Enable Goodman coherent noise removal using accelerometer cross-spectra. Removes vibration-coherent contamination from shear spectra. Disable with `--no-goodman` on the CLI. |
 | `f_AA` | float | `98.0` | Anti-aliasing filter cutoff frequency [Hz]. Spectral estimates above this frequency are excluded from variance integration. |
-| `f_limit` | float | `null` | Upper frequency limit [Hz] for spectral integration. If `null`, uses `f_AA`. Set lower to exclude high-frequency noise. |
+| `f_limit` | float | `null` | Upper frequency limit [Hz] for spectral integration. The limit used is the smaller of `f_limit` and `0.9 * f_AA`, so `null` means `0.9 * f_AA` (88.2 Hz at the default) and a value between that and `f_AA` changes nothing. Set lower to exclude high-frequency noise. |
 | `fit_order` | int | `3` | Polynomial order for the log-log fit used to determine the upper integration limit in the Nasmyth spectrum fitting. |
 | `hp_correction` | bool | `true` | Divide the shear spectra by the response of the high-pass filter (Lueck et al. 2024, Sec. 3.3.3). `false` reproduces products made before 2026-12. |
 | `e10_model` | string | `lueck2024` | Model for the first estimate from the variance to 10 cpm: `lueck2024` (eq. 19, with the window's viscosity) or `odas` (one constant at every viscosity, before 2026-12). Decides which method a window is reported with. |
@@ -98,13 +98,15 @@ Controls computation of the thermal variance dissipation rate (chi) from FP07 th
 | `fp07_model` | string | `"single_pole"` | FP07 thermistor transfer function model. `"single_pole"`: Lueck et al. 1977. `"double_pole"`: Gregg & Meagher 1980 (accounts for thermal boundary layer). |
 | `goodman` | bool | `true` | Enable Goodman coherent noise removal for temperature spectra. Disable with `--no-goodman` on the CLI. |
 | `f_AA` | float | `98.0` | Anti-aliasing filter cutoff frequency [Hz]. |
-| `fit_method` | string | `"iterative"` | Method 2 spectral fitting algorithm. `"iterative"`: Iterative integration (Peterson & Fer 2014). `"mle"`: Maximum Likelihood Estimation (Ruddick et al. 2000). Only used when epsilon is not provided. |
+| `fit_method` | string | `"iterative"` | Method 2 spectral fitting algorithm. `"iterative"`: an iterative variant of the chi-constrained MLE of Peterson & Fer (2014); the iteration and the lower integration limit are this package's ([chi_mathematics.md](../chi_mathematics.md#8-method-2b-iterative-integration)). `"mle"`: Maximum Likelihood Estimation (Ruddick et al. 2000). Only used when epsilon is not provided. |
 | `spectrum_model` | string | `"kraichnan"` | Theoretical temperature gradient spectrum model. `"batchelor"`: Gaussian rolloff (Batchelor 1959). `"kraichnan"`: Exponential rolloff (Bogucki et al. 1997). |
 | `first_bin` | int | `2` | Lowest FFT bin any chi estimate uses (DC = 0; must be >= 1). The per-segment linear detrend leaves bin 1 off the spectrum at its own wavenumber, ~30% low on the red spectra real data carry (issue #191; [chi_mathematics.md](../chi_mathematics.md#lowest-usable-bin-first_bin)). `1` reproduces a chi product made before bin 1 was dropped and keeps that run's output-directory hash; any other value is hashed and recorded in the chi file's `first_bin` attribute. Also honored by `rsi-tpw pipeline`. |
 | `noise_subtraction` | str | `signed` | How the noise model is subtracted in the chi amplitude (issue #284; [chi_mathematics.md](../chi_mathematics.md#noise-subtraction-and-the-band-noise_subtraction)). `signed`: with its sign, over a band the model sets, so the estimate is unbiased near the noise floor and a window whose result is <= 0 is NaN. `clipped`: negative differences set to zero over the bins of each window above 2x noise, which reads high near the floor (1.2-2.2x at chi = 1e-10 K^2/s on a glider, 1.02-1.15x on a VMP); it reproduces a chi product made before the change and keeps that run's output-directory hash. `signed` is hashed and recorded in the chi file's `noise_subtraction` attribute; no attribute means clipped. Also honored by `rsi-tpw pipeline`, whose L4 chi, L5 and L6 files carry the attribute (L6: `mixed` if its profiles differ). Under `signed` the `K_max_ratio >= 0.5` gate on `K_T` / `Gamma` becomes a cut on chi at a given epsilon ([chi_mathematics.md](../chi_mathematics.md#what-the-k_max_ratio-floor-selects)). The viewers (`ql`, `dl`) always show `signed`. |
 | `salinity` | float \| `"measured"` | `null` | Salinity for computing kinematic viscosity: a fixed PSU value, or `"measured"` (see the `epsilon` section). If `null`, uses simplified S = 35 formula. |
 | `temperature` | string \| float | `"auto"` | Reference-temperature source for viscosity/κ_T and `T_mean` (same semantics as the `epsilon` section). |
 | `conductivity` | string | `"auto"` | Conductivity channel behind `salinity: "measured"` (same semantics as the `epsilon` section). |
+| `fp07_response` | list of paths | `null` | Per-bead FP07 response corrections written by `fp07-pair fit` ([runbook](../fp07pair/runbook.md)); the CLI form is `--fp07-response FILE`, repeatable. `rsi-tpw chi` only: `rsi-tpw pipeline` refuses it. Left unset it is dropped from the output-directory hash. |
+| `fp07_slow_response` | mapping | `null` | A bead's slow parallel response path, divided out of its spectra: keyed by bead serial, each entry `{beta, tau_s_ms, first, last}` (or a list of such spans) with a mandatory UTC span, as in the example block below. Calibrated temperature only; never with `fp07_response`; `rsi-tpw chi` only (`rsi-tpw pipeline` refuses it). See [the fp07-pair runbook](../fp07pair/runbook.md) and `chi/fp07_slow.py`. |
 
 ---
 
@@ -164,9 +166,9 @@ epsilon:
                         # free-fall, 0.05 glide/horizontal)
   goodman: true         # Goodman coherent noise removal
   f_AA: 98.0            # anti-aliasing filter cutoff [Hz]
-  f_limit: null         # upper frequency limit [Hz] (null = f_AA)
+  f_limit: null         # upper frequency limit [Hz] (null = 0.9 * f_AA)
   fit_order: 3          # polynomial fit order for Nasmyth integration
-  despike_thresh: 8     # despike threshold: ratio of rectified HP signal to its LP envelope
+  despike_thresh: 8     # despike threshold (rectified-HP / LP-envelope ratio, not MAD)
   despike_smooth: 0.5   # despike envelope low-pass cutoff [Hz]
   despike_half_width: 0.04  # despike removal half-width [s]: blanks half of it
                         # before each spike and all of it after (0.04 = ~60 ms
@@ -177,6 +179,17 @@ epsilon:
                         # corrects only samples where the per-profile record
                         # mean is significant. Needs a .p file or a profile
                         # NetCDF from rsi-tpw prof
+  hp_correction: true   # divide the shear spectra by the response of the
+                        # shear high-pass (Lueck et al. 2024, Sec. 3.3.3);
+                        # false = before 2026-12, and ODAS
+  e10_model: lueck2024  # first estimate e_1: lueck2024 = Lueck et al. 2024
+                        # eq. 19 with each window's viscosity; odas = one
+                        # constant for every viscosity (before 2026-12)
+  isr_margin: 1.0       # e_1 >= isr_margin * 1.5e-5 W/kg selects the
+                        # inertial-subrange fit (1.6 before 2026-12)
+  isr_log_bias_correction: true  # remove the log bias of the inertial-subrange
+                        # fit, exp(1.5 (psi(d/2) - ln(d/2))) for d = dof_spec
+                        # (0.85 at 9.5); false = ODAS and the ATOMIX reference
   salinity: null        # PSU value, or "measured" (JAC/selected C+T) (null = 35, fixed S)
   temperature: auto     # reference temperature for viscosity: auto = first
                         # plausible of T1..Tn, T, JAC_T; a channel name (QC
@@ -219,6 +232,16 @@ chi:
                         # constant reference temperature [degC]
   conductivity: auto    # conductivity channel for salinity "measured"
                         # (auto = JAC_C when present)
+  fp07_response: null   # per-bead FP07 corrections from `fp07-pair fit` (a
+                        # list of files; rsi-tpw chi only -- pipeline refuses
+                        # it). See docs/fp07pair/runbook.md
+  fp07_slow_response: null  # a bead's slow response path divided out of its
+                        # spectra, keyed by bead serial with a mandatory UTC
+                        # span (rsi-tpw chi only; never with fp07_response):
+                        #   T2005: {beta: 0.124, tau_s_ms: 110,
+                        #           first: "2021-06-29T18:00:00Z",
+                        #           last: "2022-06-20T08:30:00Z"}
+                        # Calibrated temperature only. See chi/fp07_slow.py
 
 stratification:         # rsi-tpw pipeline only
   sort_resolution: noise  # noise = sort a key averaged to the sensor's
@@ -236,14 +259,14 @@ In YAML, `null` means "not set." When a parameter is `null`:
 - **`speed`**: Derived per `speed_method` (default: the pressure time series, dP/dt).
 - **`speed_method`**: The pressure method (\|dP/dt\|).
 - **`W_min`**: Resolved from the vehicle direction: 0.3 dbar/s for a free-falling profiler, 0.05 for glide/horizontal platforms.
-- **`f_limit`**: Uses `f_AA` as the upper frequency limit.
+- **`f_limit`**: No extra limit: the upper frequency is `0.9 * f_AA` (88.2 Hz at the default).
 - **`salinity`**: Uses a simplified viscosity formula assuming S = 35 PSU (visc35). Set an explicit salinity — or `"measured"` to derive it per sample from the conductivity/temperature channels — to use the full TEOS-10 equation of state via gsw.
 
 ## Chi Computation Methods
 
 The chi command supports two methods, selected automatically based on whether epsilon data is provided:
 
-**Method 1** (with `--epsilon-dir`): Uses shear-probe epsilon to compute the Batchelor wavenumber kB, then integrates the corrected temperature gradient spectrum up to kB to obtain chi. This is the preferred method when shear probe data is available.
+**Method 1** (with `--epsilon-dir`): Uses shear-probe epsilon to compute the Batchelor wavenumber kB. Chi is then the noise-subtracted temperature gradient spectrum integrated over the measured band only, `[K_min, K_max]`: from bin `first_bin` up to the last bin, at or below `0.9 f_AA / W`, where the model signal at that kB is at least a quarter of the noise model (`noise_subtraction: signed`, the default; under `clipped` the band is the contiguous span of the bins where the spectrum exceeds twice the noise model). That integral is multiplied by a model ratio (total variance of the Batchelor or Kraichnan spectrum at that kB over its variance inside the band after FP07 attenuation), which restores the variance outside the band and the sensor's in-band attenuation. Nothing is integrated to kB; `K_max / kB` is reported as `K_max_ratio`. This is the preferred method when shear probe data is available.
 
 > **Note:** `rsi-tpw eps -o epsilon/` writes into a hash-tracked
 > subdirectory (`epsilon/eps_00/`); `--epsilon-dir` searches the given
@@ -254,7 +277,7 @@ The chi command supports two methods, selected automatically based on whether ep
 > warning.
 
 **Method 2** (without `--epsilon-dir`): Fits a theoretical spectrum (Batchelor or Kraichnan) to the observed temperature gradient spectrum to simultaneously estimate kB and chi. Two fitting algorithms are available:
-- `iterative` (default): Iterative integration with progressive refinement of integration limits (Peterson & Fer 2014).
+- `iterative` (default): an iterative variant of the chi-constrained MLE of Peterson & Fer (2014). Chi is the noise-subtracted integral over the fitted band times a model correction, `kB` is fitted by MLE with chi held, and the lower integration limit is refined over up to three passes. The iteration and the lower limit are this package's, not the paper's ([chi_mathematics.md](../chi_mathematics.md#8-method-2b-iterative-integration)).
 - `mle`: Maximum Likelihood Estimation grid search over kB (Ruddick et al. 2000).
 
 ## Output Directory Management
