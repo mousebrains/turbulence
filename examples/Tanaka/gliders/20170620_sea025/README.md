@@ -5,10 +5,10 @@ doi:10.1175/JTECH-D-21-0074.1). It flew mission 24 along the Kuroshio southeast
 of Japan, 2017-06-20 01:14 → 06-26 22:17 UTC, with dives to 700 m. It carried
 a Rockland MR-SE SN 240 in the nose: two shear probes, one FP07, RSI's JAC-CT,
 an AEM1-G EM sensor and an optode. A Nortek AD2CP looked up from the top.
-**Rebuilt 2026-11-08 on main 92938ae** (`microstructure-tpw 0.4.0 (git
-v0.4.0-66-g92938ae9b492)`, stamped in every product); before that on 8748b90
-(2026-11-05) and 98b4206 (2026-10-17); first processed 2026-10-13 on branch
-`feat/rsijac-ct`, merged as b1270b5 (#213).
+**Rebuilt 2026-12-04 on main 98108a0** (`microstructure-tpw 0.4.0 (git
+v0.4.0-82-g98108a073a4f)`, stamped in every product); before that on 92938ae
+(2026-11-08), 8748b90 (2026-11-05) and 98b4206 (2026-10-17); first processed
+2026-10-13 on branch `feat/rsijac-ct`, merged as b1270b5 (#213).
 
 ## Verdict
 
@@ -45,6 +45,38 @@ untested. Climbs also fail the FM shape test about twice as often as dives.
 Neither probe has a calibration sheet in `microstructure_sensors/`. The config
 header says RSI first wrote nominal values (2017-03-30), and it was patched
 2017-06-07, 06-27 and 2021-02-06. **Absolute ε is unverified.**
+
+## What changed from the 92938ae set (2026-12-04)
+
+Rebuilt for #284 and its follow-ups (#286–#296), with the same config. Every
+product changes, by design. The same 143 profiles. Paired per window, the
+92938ae tree against the rebuild, every window:
+- **ε ×1.077** (`epsilonMean`, 127,192 windows; 5–95% 1.00–1.27): the shear
+  spectra are now divided by the power response of the L2 high-pass. That
+  response is weakest at the lowest frequencies, so the correction grows as
+  the speed and ε fall; alone, it gives ×1.162 on Tanaka unit095 and ×1.051
+  on a VMP.
+- **χ ×0.991** (T1, 121,515 windows; 5–95% 0.28–1.03; 1,337 windows gain a
+  χ, none lose one), the combined median ×0.951 (2.388e-9 → 2.271e-9 K²/s).
+  χ is Method 2, and its noise is now subtracted with its sign, so it no
+  longer reads high near the noise floor.
+- **N² and dT/dz ×1.000** (5–95% 0.93–1.03 and 0.99–1.00).
+- **K_T, Γ and K_ρ are gone from every window** (combined medians 6.382e-06
+  m²/s, 0.102 and 9.195e-06 m²/s before). They now need a gradient of at
+  least 3 standard errors, and here there are no standard errors: the
+  stratification is the JAC_T's, whose samples repeat the one before too
+  often (held, or quantized more coarsely than its noise) to measure a noise
+  from. The products say so in the `se_void` attribute of `N2_se` and
+  `dTdz_se`, in all 143 profiles, and a void error fails the gate.
+  `stratification.significance: 0` gives the ungated coefficients; not run.
+- The medians quoted above are still the 92938ae set's; Γ, K_ρ and K_T have
+  none in the new set.
+
+With every new default switched back and the old top-trim mean, the new
+engine reproduced the 92938ae products bit for bit on seven test sets
+(ARCTERX-2025 Wake VMP, SUNRISE 2022 Point Sur top-down and bottom-up,
+osu685, RIOT sl685, CASPER-West doug, Tanaka unit095), apart from two
+documented details (#290, #295). These differences are the intended changes.
 
 ## What changed from the 8748b90 set (2026-11-08)
 
@@ -131,7 +163,7 @@ The same 143 profiles, 1-m bins.
    - Modeled AOA −6.8° on dives and +4.4° on climbs. The paper's ADCP means
      are −7.7° and +5.1°, over different selections.
 4. **`perturb run -c perturb.yaml -j 8`** (~4.5 min; these files were made on
-   main 92938ae).
+   main 98108a0).
 
 ## The EM sensor (`U_EMC`): not used
 

@@ -6,9 +6,10 @@ The glider record runs 2017-07-24 → 08-30; the MicroRider record runs
 07-24 23:34 → 08-14 (158 files, 16.9 GB). The MR (SN 247, top-mounted)
 carried two shear probes, two FP07s and AEM1-G EM sensor 010. A 600 kHz RDI
 DVL looked down and recorded descents only, 07-24 → 07-31.
-**Rebuilt 2026-11-08 on main 92938ae** (`microstructure-tpw 0.4.0 (git
-v0.4.0-66-g92938ae9b492)`, stamped in every product); before that on 8748b90
-(2026-11-05) and 98b4206 (2026-10-17); first processed 2026-10-13.
+**Rebuilt 2026-12-04 on main 98108a0** (`microstructure-tpw 0.4.0 (git
+v0.4.0-82-g98108a073a4f)`, stamped in every product); before that on 92938ae
+(2026-11-08), 8748b90 (2026-11-05) and 98b4206 (2026-10-17); first processed
+2026-10-13.
 
 ## Verdict
 
@@ -104,6 +105,40 @@ it too.
 ε here is near the shear-probe floor (above). A floor-limited ε reads high,
 which would bias Γ low (reasoning, not separately tested).
 
+## What changed from the 92938ae set (2026-12-04)
+
+Rebuilt for #284 and its follow-ups (#286–#296), with the same configs.
+Every product changes, by design. Paired per window, the 92938ae trees
+against the rebuild, every window:
+- `Processed/`: the same 345 profiles, still no χ. **ε ×1.161**
+  (`epsilonMean`, 398,170 windows; 5–95% 1.02–1.25), the combined median
+  ×1.176 (1.196e-10 → 1.407e-10 W/kg).
+  - Almost all of it is the high-pass correction of the shear spectra: alone,
+    ×1.162 (17,892 probe-windows; ×1.051 on a VMP). The correction grows as
+    the speed and ε fall, and this record is slow and quiet. The e/e₁₀ model
+    alone is 1.000 below 1e-9 W/kg, 0.79 at 1e-6 and 0.52 at 1e-5.
+  - 0.30% of probe-windows move beyond ×2 either way, at slower speeds than
+    typical (median 0.25 against 0.31 m/s). One was traced: at 0.12 m/s, on a
+    vibration-dominated spectrum, raising one low bin by 1.56 flips the method
+    (variance to inertial-subrange fit, K_max 146 → 16 cpm), and ε goes
+    0.0195 → 3.7e-6 W/kg. Neither value is a measurement; glider QC does not
+    yet remove such low-speed windows.
+- `Processed_chi_T1/`: ε ×1.162 (3,407 windows). **χ from T1 ×0.794**
+  (`chi_1`, 2,851 windows; 5–95% 0.04–1.00; 505 windows gain a χ), the
+  combined `chiMean` median ×0.403 (2.55e-10 → 1.027e-10 K²/s): χ is Method 2,
+  and its noise is now subtracted with its sign, so it no longer reads high
+  near the floor. K_T, Γ and K_ρ lose 80.8%, 88.7% and 84.9% of their windows,
+  which now need a gradient of at least 3 standard errors (not split by
+  cause); combined Γ 0.4175 → 0.0457.
+- The tables above are still the 92938ae set's.
+
+With every new default switched back and the old top-trim mean, the new
+engine reproduced the 92938ae products bit for bit on seven test sets, 6
+profiles of `Processed/` among them (the others: ARCTERX-2025 Wake VMP,
+SUNRISE 2022 Point Sur top-down and bottom-up, osu685, RIOT sl685,
+CASPER-West doug), apart from two documented details (#290, #295). These
+differences are the intended changes.
+
 ## What changed from the 8748b90 set (2026-11-08)
 
 Rebuilt for #278 (PR #279): the per-profile files now store the fast FP07
@@ -175,7 +210,7 @@ The same 345 profiles, 1-m bins.
    - Per-day dynamic C_D0: 0.188–0.198 over 22 days (median 0.192).
    - Modeled AOA: −4.8° on dives at −22.5° pitch, +3.9° on climbs.
 4. **`perturb run -c perturb.yaml -j 8`** (~8.5 min; these files were made on
-   main 92938ae).
+   main 98108a0).
 5. **`perturb run -c perturb_chi_T1.yaml -j 3`** → `Processed_chi_T1/` (~1.5 min).
 
 ## The speed is checked against the paper's DVL

@@ -3,10 +3,10 @@
 Microstructure from the Rockland MicroRider carried by Slocum glider `doug`
 during the CASPER-West field program (R/V *Sally Ride* **SR1715**), off Point
 Mugu / Santa Cruz Island, California. **1,416 profiles from 181 of 188 files**,
-2017-09-29 18:34 → 2017-10-23 15:43, 2.5–192.5 m. **Rebuilt 2026-11-08 on
-main 92938ae** (`microstructure-tpw 0.4.0 (git v0.4.0-66-g92938ae9b492)`,
-stamped in every product); before that on 8748b90 (2026-11-05) and 98b4206
-(2026-10-17); first processed 2026-09-20.
+2017-09-29 18:34 → 2017-10-23 15:43, 2.5–192.5 m. **Rebuilt 2026-12-04 on
+main 98108a0** (`microstructure-tpw 0.4.0 (git v0.4.0-82-g98108a073a4f)`,
+stamped in every product); before that on 92938ae (2026-11-08), 8748b90
+(2026-11-05) and 98b4206 (2026-10-17); first processed 2026-09-20.
 
 Recipe copied from `Taiwan17/gliders/doug/` — the **same glider and the same
 MicroRider**, eight months earlier.
@@ -274,6 +274,40 @@ order of magnitude and must not be used as absolute values.** ε is unaffected
 (shear probes, agreeing to 6%, and the co-located ε test is consistent).
 Relative structure in χ — vertical and temporal patterns — is probably still
 informative, since the attenuation looks multiplicative, but that is untested.
+
+## What changed from the 92938ae set (2026-12-04)
+
+Rebuilt for #284 and its follow-ups (#286–#296), with the same config. Every
+product changes, by design. The same 1,416 profiles and 7 file errors.
+Paired per window, the 92938ae tree against the rebuild, every window:
+- **ε ×1.103** (`epsilonMean`, 423,015 windows; 5–95% 1.01–1.26): the shear
+  spectra are now divided by the power response of the L2 high-pass. That
+  response is weakest at the lowest frequencies, so the correction grows as
+  the speed and ε fall; alone, it gives ×1.23 on the osu685 glider and ×1.05
+  on a VMP.
+- **χ ×0.891** (`chiMean`, 398,567 windows; 5–95% 0.06–1.02); T2, the product
+  here, ×0.893 (0.06–1.02; 16,944 windows gain a χ). The combined `chiMean`
+  median is ×0.703 (4.467e-10 → 3.139e-10 K²/s). χ is Method 2, and its noise
+  is now subtracted with its sign, so it no longer reads high near the noise
+  floor. On three gliders carrying one MicroRider, at the same old χ the drop
+  is larger on the slower glider: consistent with a lower S/N at lower speed,
+  not proven.
+- **N² and dT/dz ×1.000** (5–95% 1.00–1.00).
+- **K_T, Γ and K_ρ lose 65.4%, 78.0% and 75.8%** of the windows that had them
+  (8,607, 4,734 and 163 gain one); ×0.940, ×0.814 and ×1.112 where present in
+  both. They now need a gradient of at least 3 standard errors, taken from
+  the hotel CTD's real samples. `mixing_flag` puts the losses on that gate;
+  17.8, 17.9 and 17.6 points of them are windows with no standard error at
+  all (fewer than 2 hotel CTD samples in the window). Combined medians: K_T
+  ×0.106, Γ 0.02088 → 0.008445, K_ρ ×0.271.
+- The results table and Γ = 0.021 above are still the 92938ae set's.
+
+With every new default switched back and the old top-trim mean, the new
+engine reproduced the 92938ae products bit for bit on seven test sets, 37
+profiles of this deployment among them (the others: ARCTERX-2025 Wake VMP,
+SUNRISE 2022 Point Sur top-down and bottom-up, osu685, RIOT sl685, Tanaka
+unit095), apart from two documented details (#290, #295). These differences
+are the intended changes.
 
 ## What changed from the 8748b90 set (2026-11-08)
 

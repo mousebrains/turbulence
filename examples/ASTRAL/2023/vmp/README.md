@@ -2,10 +2,10 @@
 
 **183 profiles from 13 deployments (D2–D14), no errors.** 2023-06-17 15:08 →
 06-24 13:55, 11.77–12.26 N / 66.58–67.80 E, casts to 263 m. **Rebuilt
-2026-11-08 on main 92938ae** (`microstructure-tpw 0.4.0 (git
-v0.4.0-66-g92938ae9b492)`, stamped in every product); before that on 8748b90
-(2026-11-05) and 98b4206 (2026-10-17); rebuilt and reorganized 2026-09-20,
-when the earlier `Processed/` had been deleted.
+2026-12-04 on main 98108a0** (`microstructure-tpw 0.4.0 (git
+v0.4.0-82-g98108a073a4f)`, stamped in every product); before that on 92938ae
+(2026-11-08), 8748b90 (2026-11-05) and 98b4206 (2026-10-17); rebuilt and
+reorganized 2026-09-20, when the earlier `Processed/` had been deleted.
 
 **This is not our deployment** — everything below was measured from the files,
 not taken from a cruise document.
@@ -14,7 +14,7 @@ not taken from a cruise document.
 ASTRAL/2023/
   vmp/raw/                 13 astral_VMP_D*.p   (they used to sit in the analysis dir)
   vmp/analysis/            perturb.yaml, calibration/, sections.yaml, this README
-    VMP_results/           profiles / diss / chi / ctd (+ _binned, _combo), generation _00 (2026-11-08)
+    VMP_results/           profiles / diss / chi / ctd (+ _binned, _combo), generation _00 (2026-12-04)
   gps/                     gps.mat (v7.3 HDF5 table), gps.nc, make_gps.py
   FOREIGN_RR2202_met/      NOT ASTRAL -- see below
   REORG_MANIFEST.csv       every move of the 2026-09-20 reorganization
@@ -38,6 +38,31 @@ longer forced positive; salinity scrambles the density order in 6 of 13 files
 (run notice). Γ and K_ρ are masked where N² < N2_min. The shallowest data sit
 at a median 12.5 m: the 2026-09-20 trim (fall-rate residual voter,
 `max_depth: 80`, no floor) is described in `perturb.yaml`.
+
+### What changed from the 92938ae set (2026-12-04)
+
+Rebuilt for #284 and its follow-ups (#286–#296), with the same config. Every
+product changes, by design. ε: the shear spectra are now divided by the
+power response of the L2 high-pass, which is almost all of the change. χ is
+Method 1, so it follows ε through k_B. N² and dT/dz: the temperature sort no
+longer orders sensor noise. K_T, Γ and K_ρ need a gradient of at least 3
+standard errors, and Method 1 χ now passes QC on its resolved-variance
+fraction, not `K_max_ratio`. The top-trim mean is no longer zero-padded, so 7
+of the 183 profiles are on a new window grid and are left out below. Paired
+per window, the 92938ae tree against the rebuild:
+- **ε ×1.085** (`epsilonMean`, 22,863 windows; 5–95% 1.01–1.14), **χ ×1.013**
+  (`chiMean`; 0.91–1.03), **N² and dT/dz ×1.000** (0.88–1.00, 0.95–1.00).
+- **K_T ×1.016, Γ ×0.927, K_ρ ×1.095** where present in both. Lost / gained:
+  269 (1.3%) / 1,318, 621 (3.2%) / 895 and 1,384 (6.4%) / 0 windows.
+- **Combined medians:** ε ×1.090 (2.204e-9 → 2.403e-9 W/kg), `chiMean` ×1.014
+  (5.948e-9 → 6.031e-9 K²/s), K_T ×1.138, Γ ×0.965 (0.05027 → 0.04852), K_ρ
+  ×0.998. The table above is still the 92938ae set's.
+
+With every new default switched back and the old top-trim mean, the new
+engine reproduced the 92938ae products bit for bit on seven test sets
+(ARCTERX-2025 Wake VMP, SUNRISE 2022 Point Sur top-down and bottom-up,
+osu685, RIOT sl685, CASPER-West doug, Tanaka unit095), apart from two
+documented details (#290, #295). These differences are the intended changes.
 
 ### What changed from the 8748b90 set (2026-11-08)
 

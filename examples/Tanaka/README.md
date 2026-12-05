@@ -33,10 +33,19 @@ everywhere). `20170620_sea025`, `20170724_unit095` (both trees) and
 `20220224_unit211` were rebuilt on main 92938ae on 2026-11-08 for #278 (the
 per-profile files now store the fast FP07 channels as float64): ε identical
 in every window, and N², dT/dz and K_ρ wherever χ is computed; per-window χ
-5–95% within 0.9947–1.0035; combined `chiMean` medians ×1.000. They carry
-that set, and their READMEs give what changed.
+5–95% within 0.9947–1.0035; combined `chiMean` medians ×1.000. The same four
+trees were rebuilt on main 98108a0 on 2026-12-04 for #284 and its follow-ups
+(#286–#296), with the same configs; they carry that set, and their READMEs
+give what changed. Every product changes, by design: per-window ε ×1.077 to
+×1.165 (median), mostly the high-pass correction of the shear spectra, which
+grows as the speed and ε fall; combined `chiMean` medians ×0.951
+(`20170620_sea025`) and ×0.953 (`20220224_unit211`), and ×0.403 on
+`20170724_unit095`'s six-profile T1 set, where Method 2 χ near the noise floor
+no longer reads high; K_T, Γ and K_ρ lose 68.0–88.7% of their windows, which
+now need a gradient of 3 standard errors, and on `20170620_sea025` all of
+them (its JAC_T gives no standard error; see its README).
 **The three 2015 unit211 deployments stay on their 98b4206 set as the product
-of record** and were not rebuilt on 92938ae. Since #245, χ's noise model
+of record** and were not rebuilt on 92938ae or 98108a0. Since #245, χ's noise model
 uses the in-situ fitted FP07 coefficients. On SN 058 that puts the model
 floor below the floor actually observed over 60–100 Hz (×1.19–1.41 of the
 new model, ×1.00–1.15 of the old). The 8748b90 sets are held beside them on

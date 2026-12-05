@@ -19,7 +19,10 @@ rerun on 2aa9caf on 2026-11-03 (#257), and CASPER-West doug and the VMP on
 8748b90 on 2026-11-05. All three were rebuilt on main 92938ae on 2026-11-08
 (`git v0.4.0-66-g92938ae9b492`, stamped in every product) for #278: the
 per-profile files now store the fast FP07 channels as float64, not float32.
-Each glider README says what changed. The VMP's
+All three were rebuilt again on main 98108a0 on 2026-12-04 (`git
+v0.4.0-82-g98108a073a4f`), with the same configs, for #284 and its follow-ups
+(#286–#296); every product changes, by design. Each glider README says what
+changed. The VMP's
 SeaChest config had been truncated on 2026-09-21 and is restored from
 `2017_West/vmp/perturb.yaml` (see its header).
 
@@ -35,6 +38,23 @@ more than 1%. The extremes, ×0.51 and ×2.03, lie outside either probe's own
 range (×0.59–×1.32), so they are QC selection flips (`chiMean` changed which
 probes it combines). The combined `chiMean` median is unchanged (9.1e-9
 K²/s), and so is Γ (0.102).
+
+The VMP, 98108a0 against 92938ae: the top-trim mean is no longer
+zero-padded, so 1,415 of the 2,086 profiles are on a new window grid and are
+left out of the paired numbers. Per window over the rest: ε ×1.108
+(`epsilonMean`, 39,562 windows; 5–95% 1.01–1.22), from the high-pass
+correction of the shear spectra; χ ×1.014 (0.96–1.03), Method 1 following ε
+through k_B; N² and dT/dz ×1.000; K_T ×1.018, Γ ×0.910 and K_ρ ×1.117 where
+present in both, losing 207 (0.6%), 1,116 (3.2%) and 1,325 (3.4%) windows
+and gaining 3,049, 2,879 and 1 (on another VMP `mixing_flag` puts the losses
+on the new 3-standard-error gate; the gains are Method 1's resolved-variance
+QC). Combined medians: ε ×1.138 (2.388e-9 → 2.718e-9 W/kg), `chiMean` ×1.050
+(9.093e-9 → 9.544e-9 K²/s), K_T ×1.163, Γ 0.1018 → 0.09093, K_ρ ×1.058.
+
+The two gliders, per window: ε ×1.090 (East) and ×1.103 (West); combined
+`chiMean` ×0.922 and ×0.703, Method 2 χ near the noise floor no longer
+reading high; K_T, Γ and K_ρ lose 65.4–87.0% of their windows, which now need
+a gradient of 3 standard errors.
 
 The recipe is the one proven on this same glider and MicroRider at
 `Taiwan/Taiwan17/gliders/doug/`; read that README and Taiwan13's husker

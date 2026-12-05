@@ -3,12 +3,12 @@
 Microstructure from the Rockland MicroRider carried by Slocum glider `doug`
 during CASPER-East (R/V *Atlantic Explorer*), on the 50 m shelf off Duck,
 North Carolina. **4,653 profiles from 137 of 173 files**, 2015-10-12 13:13 →
-2015-11-05 18:22, 2.5–45.5 m. **Rebuilt 2026-11-08 on main 92938ae**
-(`microstructure-tpw 0.4.0 (git v0.4.0-66-g92938ae9b492)`, stamped in every
-product) for #278; before that 2026-11-03 on 2aa9caf for #257 (that set is
-kept on SeaChest as `Processed_prev_2aa9caf/`) and 2026-10-17 on 98b4206 (that
-set, `Processed_prev_20261017/`, was deleted 2026-11-03); first processed
-2026-09-20.
+2015-11-05 18:22, 2.5–45.5 m. **Rebuilt 2026-12-04 on main 98108a0**
+(`microstructure-tpw 0.4.0 (git v0.4.0-82-g98108a073a4f)`, stamped in every
+product) for #284; before that 2026-11-08 on 92938ae for #278, 2026-11-03 on
+2aa9caf for #257 (that set is kept on SeaChest as `Processed_prev_2aa9caf/`)
+and 2026-10-17 on 98b4206 (that set, `Processed_prev_20261017/`, was deleted
+2026-11-03); first processed 2026-09-20.
 
 Twin of `../../../../2017_West/gliders/20170929_doug_CASPER/analysis/` — same
 glider, same MicroRider, same recipe. Read that README too; this one records
@@ -159,6 +159,38 @@ record itself has 37 h / 17 h / 14 h gaps, so no speed exists), `CAS_066` (the
 glider sat on the surface — 0.43 dbar for a 49-minute record, against 33–39
 dbar either side), `CAS_170` (header dated 2016-08-08) and `DAT_001`–`003`
 (bench). All correct refusals.
+
+## What changed from the 92938ae set (rebuild 2026-12-04)
+
+Rebuilt for #284 and its follow-ups (#286–#296), with the same config. Every
+product changes, by design. The same 4,653 profiles and 35 file errors.
+Paired per window, the 92938ae tree against the rebuild, every window:
+- **ε ×1.090** (`epsilonMean`, 229,336 windows; 5–95% 1.00–1.31): the shear
+  spectra are now divided by the power response of the L2 high-pass. That
+  response is weakest at the lowest frequencies, so the correction grows as
+  the speed and ε fall; alone, it gives ×1.23 on the osu685 glider and ×1.05
+  on a VMP.
+- **χ ×0.991** (`chiMean`; 5–95% 0.34–1.03; 8,011 windows gain a χ, 15 lose
+  one), the combined median ×0.922 (9.829e-9 → 9.063e-9 K²/s). χ is Method 2
+  here, and its noise is now subtracted with its sign, so it no longer reads
+  high near the noise floor. On three gliders carrying one MicroRider, at the
+  same old χ the drop is larger on the slower glider: consistent with a lower
+  S/N at lower speed, not proven.
+- **N² and dT/dz ×1.000** (5–95% 1.00–1.00 and 0.99–1.00).
+- **K_T, Γ and K_ρ lose 82.4%, 87.0% and 72.9%** of the windows that had them
+  (816, 560 and 301 gain one); ×1.001, ×0.888 and ×1.104 where present in
+  both. They now need a gradient of at least 3 standard errors, taken from
+  the hotel CTD's real samples. On CASPER-West doug, the same recipe, the
+  losses are that gate, and 17.6–17.9 points of them are windows with no
+  standard error (fewer than 2 CTD samples); not split here. Combined
+  medians: K_T ×0.025, Γ ×0.152, K_ρ ×0.354.
+- The results table above is still the 92938ae set's.
+
+With every new default switched back and the old top-trim mean, the new
+engine reproduced the 92938ae products bit for bit on seven test sets
+(ARCTERX-2025 Wake VMP, SUNRISE 2022 Point Sur top-down and bottom-up,
+osu685, RIOT sl685, CASPER-West doug, Tanaka unit095), apart from two
+documented details (#290, #295). These differences are the intended changes.
 
 ## What changed from the 2aa9caf set (rebuild 2026-11-08)
 
