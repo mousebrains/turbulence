@@ -93,6 +93,62 @@ so one could charge), verified against SN 412's own working casts to within
   (SeaChest `Data/UNDERWAY_README.md`), and every 2021 profile now has a
   position.
 
+## Rebuilt 2026-12-04 on main 98108a0
+
+All 54 runs were rebuilt with `microstructure-tpw 0.4.0 (git
+v0.4.0-82-g98108a073a4f)`, stamped in every product, with the same configs as
+the 92938ae set, for #284 and its follow-ups (#286–#296). Every product
+changes, by design: ε by the high-pass correction of the shear spectra, χ
+(Method 1) through k_B with it, N² and dT/dz by the temperature sort, which no
+longer orders sensor noise, and K_T, Γ and K_ρ by a 3-standard-error gate on
+the gradient (losses) and Method 1's resolved-variance QC (gains). The
+top-trim mean is no longer zero-padded, so trim depths change. The file
+errors are the same two. Paired per window against the 92938ae set (top-down
+trees every 5th profile file, the others every 50th), leaving out the
+profiles on a new window grid (64–1,072 per SN412 tree, e.g. 1,072 of 1,837
+in 2021 Pelican's top-down tree; elsewhere at most 38, of 1,516 in 2022 Point
+Sur's):
+
+* **ε:** `epsilonMean` ×1.061–×1.125 (median per run), 5–95% within
+  1.01–1.22.
+* **χ:** `chiMean` ×1.011–×1.023, 5–95% within 0.66–1.14.
+* **N², dT/dz:** ×1.000 (dT/dz ×0.998–×1.000); the 5–95% reaches down to 0.61
+  and 0.75 (2021 Pelican SN412).
+* **K_T, Γ, K_ρ:** ×1.023–×1.032, ×0.897–×0.935 and ×1.080–×1.133 where
+  present in both. They lose 0.8–6.3%, 2.4–15.0% and 2.6–21.3% of their
+  windows and gain 65–16,426, 59–14,917 and 0–21.
+* **Combined medians:** ε ×1.064–×1.155, `chiMean` ×0.952–×1.062, K_T
+  ×1.171–×2.829, Γ ×0.814–×1.319, K_ρ ×0.607–×1.059.
+
+With every new default switched back and the old top-trim mean, the new
+engine reproduced the 92938ae products of 2022 Point Sur's top-down and
+bottom-up trees (385 profiles each) bit for bit, as on five other test sets
+(ARCTERX-2025 Wake VMP, osu685, RIOT sl685, CASPER-West doug, Tanaka
+unit095), apart from two documented details (#290, #295). These differences
+are the intended changes.
+
+The campaign table (`./summarize.py VMP_results`, top-down tree, medians over
+each set's own bins), 92938ae → 98108a0:
+
+| deployment | ε | χ, all | χ, QC-pass | fallback | Γ |
+|---|---|---|---|---|---|
+| 2019 Pelican SN142 | 3.129e-09 → 3.523e-09 | 1.014e-08 → 9.659e-09 | 7.584e-09 → 9.083e-09 | 20% → 2% | 0.068 → 0.055 |
+| 2019 Pelican SN194 | 5.001e-09 → 5.558e-09 | 1.647e-08 → 1.665e-08 | 1.267e-08 → 1.534e-08 | 22% → 3% | 0.048 → 0.048 |
+| 2021 Pelican SN194 | 2.514e-08 → 2.691e-08 | 2.464e-08 → 2.500e-08 | 8.107e-09 → 1.582e-08 | 53% → 20% | 0.077 → 0.102 |
+| 2021 Pelican SN412 | 1.015e-08 → 1.119e-08 | 6.465e-09 → 6.749e-09 | 3.840e-09 → 5.920e-09 | 30% → 8% | 0.086 → 0.095 |
+| 2021 Walton Smith SN142 | 1.438e-08 → 1.555e-08 | 1.476e-08 → 1.500e-08 | 5.617e-09 → 1.068e-08 | 51% → 17% | 0.108 → 0.129 |
+| 2021 Walton Smith SN194 | 1.626e-08 → 1.786e-08 | 6.445e-09 → 6.419e-09 | 4.060e-09 → 5.810e-09 | 47% → 9% | 0.046 → 0.056 |
+| 2022 Pelican SN142 | 1.118e-08 → 1.245e-08 | 4.318e-08 → 4.412e-08 | 2.196e-08 → 3.809e-08 | 28% → 6% | 0.080 → 0.084 |
+| 2022 Pelican SN412 | 8.040e-09 → 9.194e-09 | 3.479e-08 → 3.643e-08 | 2.127e-08 → 3.323e-08 | 22% → 4% | 0.084 → 0.090 |
+| 2022 Point Sur SN194 | 1.308e-08 → 1.463e-08 | 1.413e-08 → 1.418e-08 | 1.033e-08 → 1.237e-08 | 53% → 6% | 0.028 → 0.025 |
+
+ε rises ×1.07–1.14 in every deployment, and χ over all windows moves
+×0.95–1.05. The QC-pass χ rises by up to ×1.95 because the fallback share
+(windows where no probe passes QC) falls from 20–53% to 2–20%: Method 1 χ now
+passes on its resolved-variance fraction, not `K_max_ratio >= 0.5`. Γ moves
+both ways. SN412's ε window counts rise with its regridded profiles (2021:
+102,573 → 108,075; 2022: 107,758 → 111,310).
+
 ## Rebuilt 2026-11-08 on main 92938ae
 
 All 54 runs were rebuilt with `microstructure-tpw 0.4.0 (git

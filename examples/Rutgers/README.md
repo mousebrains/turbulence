@@ -115,6 +115,38 @@ within-leg settling drift (~1°/100 s) looks like downstream.
 unrelated platforms. Worth a look. **Most of it was the density sort** (below):
 reprocessed, Γ here is 0.24.
 
+## Rebuilt 2026-12-04 on main 98108a0
+
+All three product sets were rebuilt with `microstructure-tpw 0.4.0 (git
+v0.4.0-82-g98108a073a4f)`, stamped in every product, with the same configs,
+for #284 and its follow-ups (#286–#296). Every product changes, by design.
+Paired per window against the 92938ae sets, every window, the same 199
+profiles (`em` arm; `flight` the same at the digits shown unless given):
+
+- **ε ×1.019** (`epsilonMean`, 10,327 windows; 5–95% 1.01–1.06): the shear
+  spectra are now divided by the power response of the L2 high-pass. That is
+  less than on the other gliders (×1.077–×1.270), consistent with this
+  record's higher ε, where the correction is smaller (on osu685 it falls from
+  ×1.292 at 1e-12 W/kg to ×1.095 at 1e-8); not tested here.
+- **χ ×1.012** (`chiMean`; 5–95% 0.79–1.03): Method 2, its noise now
+  subtracted with its sign. Combined median ×0.990 (`em`) and ×0.996
+  (`flight`).
+- **N² and dT/dz ×1.000.**
+- **K_T, Γ and K_ρ lose 73.6%, 96.3% and 96.2%** of the windows that had them
+  (`flight`: 73.5%, 96.3%, 96.2%): they now need |dT/dz| or N² of at least 3
+  standard errors, which in water this well mixed few windows have (not split
+  by cause). 105 windows keep a Γ in each arm. Combined Γ 0.2406 → 0.2019
+  (`em`) and 0.2177 → 0.1708 (`flight`); K_T ×0.152 and ×0.154; K_ρ ×0.116
+  and ×0.092.
+- `dat_0377`: ε ×1.022 and χ ×0.969 over its 49 and 40 windows; combined
+  `chiMean` ×0.662.
+
+With every new default switched back and the old top-trim mean, the new
+engine reproduced the 92938ae products bit for bit on seven test sets
+(ARCTERX-2025 Wake VMP, SUNRISE 2022 Point Sur top-down and bottom-up,
+osu685, RIOT sl685, CASPER-West doug, Tanaka unit095), apart from two
+documented details (#290, #295). These differences are the intended changes.
+
 ## Rebuilt 2026-11-08 on main 92938ae
 
 All three product sets were rebuilt with `microstructure-tpw 0.4.0 (git

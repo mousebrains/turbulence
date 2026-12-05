@@ -3,11 +3,12 @@
 OSU's Rockland **VMP-250 SN 142** on R/V Roger Revelle cruise **RR1704**
 (project SK-II), Luzon Strait / northeastern South China Sea, **22–26 Feb
 2017**. 18 raw `.P` files; **12 are profiling casts → 100 profiles**,
-rebuilt with `microstructure-tpw` main `92938ae` on 2026-11-08
-(`git v0.4.0-66-g92938ae9b492`, stamped in every product). It replaces the
-2026-11-05 set made on `8748b90`, which replaced the 2026-10-16 set made on
-`98b4206`, which replaced the 2026-09-15 set made on `7736082`; see
-[What changed](#what-changed-from-the-8748b90-set-2026-11-08).
+rebuilt with `microstructure-tpw` main `98108a0` on 2026-12-04
+(`git v0.4.0-82-g98108a073a4f`, stamped in every product). It replaces the
+2026-11-08 set made on `92938ae`, which replaced the 2026-11-05 set made on
+`8748b90`, which replaced the 2026-10-16 set made on `98b4206`, which
+replaced the 2026-09-15 set made on `7736082`; see
+[What changed](#what-changed-from-the-92938ae-set-2026-12-04).
 
 Reorganized 2026-09-15 — see `../README.md`, `../REORG_MANIFEST.csv` and
 `/Volumes/SeaChest/REORG_PLAN_Taiwan17.md` for the evidence behind every
@@ -85,6 +86,32 @@ Water depth under the casts (ship multibeam, `../ship_data/met/met.mat` field
 `MB`) is **1,500–3,000 m**, shoaling toward the NE end of the line; casts reach
 ~120–220 m, so **every cast ends ≥ 1,150 m above the seafloor** — no bottom
 boundary layer and no bottom strikes. `bottom.enable` stays false.
+
+## What changed from the 92938ae set (2026-12-04)
+
+Rebuilt for #284 and its follow-ups (#286–#296), with the same config. Every
+product changes, by design. ε: the shear spectra are now divided by the
+power response of the L2 high-pass, which is almost all of the change. χ is
+Method 1, so it follows ε through k_B. N² and dT/dz: the temperature sort no
+longer orders sensor noise. K_T, Γ and K_ρ need a gradient of at least 3
+standard errors, and Method 1 χ now passes QC on its resolved-variance
+fraction, not `K_max_ratio`. The top-trim mean is no longer zero-padded, so
+14 of the 100 profiles are on a new window grid and are left out below.
+Paired per window, the 92938ae tree against the rebuild:
+- **ε ×1.121** (`epsilonMean`, 19,168 windows; 5–95% 1.03–1.27), **χ ×1.019**
+  (`chiMean`; 0.96–1.04), **N² ×0.998** (0.62–1.01), **dT/dz ×0.997**
+  (0.87–1.00).
+- **K_T ×1.031, Γ ×0.889, K_ρ ×1.161** where present in both. Lost / gained:
+  449 (2.8%) / 1,474, 2,443 (15.8%) / 939 and 3,505 (19.7%) / 1 windows.
+- **Combined medians:** ε ×1.121 (4.313e-9 → 4.836e-9 W/kg), `chiMean` ×1.021
+  (1.295e-8 → 1.322e-8 K²/s), K_T ×1.387, Γ ×0.925 (0.1535 → 0.1419), K_ρ
+  ×0.700. The results table above is still the 92938ae set's.
+
+With every new default switched back and the old top-trim mean, the new
+engine reproduced the 92938ae products bit for bit on seven test sets
+(ARCTERX-2025 Wake VMP, SUNRISE 2022 Point Sur top-down and bottom-up,
+osu685, RIOT sl685, CASPER-West doug, Tanaka unit095), apart from two
+documented details (#290, #295). These differences are the intended changes.
 
 ## What changed from the 8748b90 set (2026-11-08)
 

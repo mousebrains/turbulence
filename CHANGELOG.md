@@ -685,7 +685,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     `tests/data/SN479_0006.p` (99 chi windows): 30 -> 54 with a `K_T` (84 at
     0.3), 24 gained between 1e-8 and 3e-7 W/kg, none lost, `K_rho` identical.
     **The epsilon ceiling moves; it does not disappear**
-    (`docs/mixing_efficiency.md`).
+    (`docs/mixing_efficiency.md`). On the 2026-12-04 rebuild (see the epsilon
+    entry) the VMPs' combined `K_T` medians rise x1.1 to x3.0 (ARCTERX-2025
+    Wake x2.99, 2023 Wake x2.02, 2022 Wake x1.94).
   - **On a slow platform the default also withholds the quietest Method 1
     windows.** The band's low edge (the lowest usable bin) caps
     `var_resolved` from above, below 0.5 when kB is small: near epsilon 1e-11
@@ -796,6 +798,43 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   step used to be (synthetic, n = 600 per cell); and a 3-segment near-bed
   window with two accelerometers (`d` = 1.9), whose inertial-subrange estimate
   is still 35-40% low (0.30 of the truth uncorrected).
+  **Campaign-wide, measured on the 2026-12-04 rebuild.** The example
+  campaigns were rebuilt on 98108a0 (2026-12-04/05) with the same configs
+  (not the two sets of record kept on 98b4206, Taiwan 2013 husker and Tanaka
+  unit211 2015), and
+  each old product was paired with its rebuild window by window; the example
+  READMEs give each tree's numbers. With every #284 default switched back
+  (the four keys above, `chi.noise_subtraction: clipped`,
+  `chi.spectral_qc_criterion: k_max_ratio`, `stratification.sort_resolution:
+  sample`, `significance: 0`) and the old zero-padded top-trim mean, the new
+  engine reproduces the 92938ae per-profile and binned products bit for bit
+  in every shared variable on seven sets: ARCTERX-2025 Wake VMP (43
+  profiles), SUNRISE 2022 Point Sur top-down and bottom-up (385 each), osu685
+  glider (10), RIOT sl685 glider (3), CASPER-West doug (37) and Tanaka unit095
+  (6). The only differences are documented ones (#295: `fom` and `mad_shape`
+  NaN where clipped Method 2 chi was already NaN; #290 M3: near-bed windows'
+  `epsilonLnSigma`, `chiLnSigma` and `FM`), so the measured changes are the
+  intended ones. One switch at a time on the same files (median new/old per
+  probe-window), the high-pass correction is almost all of the epsilon change:
+  x1.051 on that VMP (16,770; x1.143 at 1e-10 W/kg, x1.013 at 1e-6), x1.232
+  on osu685 (5,896; x1.292 at 1e-12, x1.095 at 1e-8) and x1.162 on Tanaka
+  unit095 (17,892). It is larger on the gliders and at low epsilon (the
+  decades above), because both put the integration range at low frequencies,
+  where the correction is largest. Per tree it does not order strictly by
+  platform: the per-window `epsilonMean` medians, all four switches together,
+  are x1.121 on the Taiwan 2017 VMP and x1.090 on its doug glider. The e/e_10
+  model and margin move the median
+  only at high epsilon
+  (VMP: 1.000 except above 1e-5; unit095: 1.000 below 1e-9, 0.79 at 1e-6,
+  0.52 at 1e-5), and the log-bias correction leaves all three at 1.000; all
+  four together give x1.053, x1.232 and x1.155. Beyond x2 either way: 0.09%
+  (ARCTERX-2025 Interior VMP) to 0.30% (Tanaka unit095) of probe-windows, at
+  slower speeds than typical (Tanaka: median 0.25 against 0.31 m/s). One was
+  traced: a glider window at 0.12 m/s with a vibration-dominated (non-Nasmyth)
+  spectrum, where raising one low bin by 1.56 flips the method (variance to
+  inertial subrange, K_max 146 -> 16 cpm) and epsilon goes 0.0195 -> 3.7e-6
+  W/kg. Neither value is a measurement: these are low-speed and maneuvering
+  windows that glider QC does not yet remove.
 - **The temperature sort no longer orders sensor noise, and `K_T`, `Gamma`
   and `K_rho` need a gradient distinguishable from zero (issue #284).** A sort
   turns white noise into a monotonic ramp: sorting the raw 64 Hz samples of a
@@ -830,6 +869,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   windows per row; table in `docs/mixing_efficiency.md`). A bin mean in weakly
   stratified water is a mean over the windows that passed: compare `K_T_n`
   with `n_samples` (`binning.diagnostics: true`).
+  **Measured on the 2026-12-04 rebuild** (see the epsilon entry; from the new
+  products' `mixing_flag`, the windows that lost a coefficient as a share of
+  those that had it): the losses are this gate's. ARCTERX-2025 Interior VMP
+  `K_T` 5.9%, `Gamma` 19.3%, `K_rho` 29.8%, against the 4, 18 and 27%
+  predicted above from 17 of its casts; osu685 glider (every 4th profile)
+  24.9, 59.6 and 61.2%; CASPER-West doug 65.4, 78.0 and 75.8%, of which 17.8,
+  17.9 and 17.6 points are windows with no standard error at all (fewer than
+  2 hotel CTD samples in the window). On the Tanaka sea025 glider, whose
+  stratification is the MicroRider's own JAC_T, the standard errors are void
+  in every profile (`se_void`: its samples repeat the one before; see
+  `processing.mixing.sample_independence` above), so no window keeps a `K_T`,
+  `Gamma` or `K_rho`.
 - **`rsi-tpw pipeline` computes its background stratification from the
   instrument's slow-rate samples (issue #284).** It used the slow temperature,
   salinity and pressure as interpolated onto the 512 Hz grid, on which the new
@@ -978,7 +1029,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   constant, not for a trend). On 1,074 real casts (SUNRISE 2019/2021/2022,
   ARCTERX 2025) the residual voter's trim depth at the 6 m default changes in
   26% (median 0.00 dbar, 5-95% -1.0 to +1.5; both signs); the combined effect
-  with a recipe's floor and attitude voter has not been measured. The
+  with a recipe's floor and attitude voter has not been measured. On the
+  2026-12-04 rebuild (see the epsilon entry) the window grid changed in 7 of
+  183 ASTRAL profiles, 14 of 100 Taiwan 2017 VMP profiles and 1,415 of 2,086
+  CASPER-West VMP profiles; on SUNRISE in 64-1,072 of the profiles compared in
+  each SN412 tree (1,072 of 1,837 in 2021 Pelican's top-down tree) and at most
+  38 in any other; in no ARCTERX tree and no glider's. The
   documented window sensitivity ("6.1x at a 2 m window, 2.3x at 6 m", "~10% of
   the cast span") carried the artifact's 1/window signature and is withdrawn
   (`docs/top_trim_and_validation.md` section 2). The warning for a window
@@ -1082,6 +1138,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the unrounded `k_l`; clipped is as it was). The viewers (`rsi-tpw ql`,
   `dl`) recompute chi with the default whatever a product was made with, and
   now say so in the chi panel's title.
+  **Campaign-wide, measured on the 2026-12-04 rebuild** (see the epsilon
+  entry): on the gliders (Method 2) chi drops near the noise floor. Combined
+  `chiMean` medians: x0.21 (RIOT sl684), x0.33 (RIOT sl685), x0.47-0.53
+  (osu684), x0.59 (osu685), x0.70 (CASPER-West doug), x0.92 (CASPER-East doug,
+  Taiwan 2017 doug), x0.95 (Tanaka sea025 and unit211; x0.40 on unit095's
+  6-profile T1 set) and x0.99 (Rutgers RU33). At the same old chi (1e-10 to
+  1e-9) the drop is larger on the slower glider: RIOT sl684 at 0.33 m/s x0.42,
+  sl685 at 0.38 m/s x0.71, osu685 at 0.41 m/s x0.79, all three with the same
+  MicroRider. That is consistent with a lower S/N at a lower speed (gradient
+  noise ~ 1/U^2), with moderate confidence; it is not proven. The noise model
+  is within ~10% of the floor measured at 40-100 Hz in the quietest 10% of
+  windows on all three (RIOT 0.87-1.09, osu685 0.96-1.06), which rules out a
+  grossly wrong model; a 5-13% model excess at 70-100 Hz on RIOT could bias
+  signed chi low near the floor (not quantified). On VMPs (Method 1) the
+  per-window `chiMean` medians are x1.006-x1.023: chi follows epsilon through
+  kB.
 - **Altitude-binned heights were high by ~0.7% of the water depth (perturb,
   `binning.method: altitude`; issue #284 H4).** The per-profile `bottom_depth`
   is a pressure in dbar and the bin coordinate a depth in meters; the height

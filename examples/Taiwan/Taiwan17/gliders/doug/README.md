@@ -2,11 +2,12 @@
 
 Microstructure from the MicroRider carried by Slocum glider `doug` during
 R/V Roger Revelle cruise RR1704 (project SK-II), Luzon Strait. **530 profiles
-from 72 of 80 files**, 2017-02-19 – 02-28, rebuilt 2026-11-08 on `main`
-92938ae (`git v0.4.0-66-g92938ae9b492`, stamped in every product). It
-replaces the 2026-11-05 set made on 8748b90, which replaced the 2026-10-16
-set made on 98b4206, which replaced the 2026-09-15 set; see
-[What changed](#what-changed-from-the-8748b90-set-2026-11-08).
+from 72 of 80 files**, 2017-02-19 – 02-28, rebuilt 2026-12-04 on `main`
+98108a0 (`git v0.4.0-82-g98108a073a4f`, stamped in every product). It
+replaces the 2026-11-08 set made on 92938ae, which replaced the 2026-11-05
+set made on 8748b90, which replaced the 2026-10-16 set made on 98b4206, which
+replaced the 2026-09-15 set; see
+[What changed](#what-changed-from-the-92938ae-set-2026-12-04).
 
 | | |
 |---|---|
@@ -58,6 +59,39 @@ Median and MAD (×1.4826) of log10 over the bins of `chi_combo_00/combo.nc`
 holding a finite, positive value. **14.5% of bins have N² ≤ 0** under the
 temperature sort, and the N² row leaves them out. Γ and K_ρ are masked per
 window where N² < N2_min and only then binned.
+
+## What changed from the 92938ae set (2026-12-04)
+
+Rebuilt for #284 and its follow-ups (#286–#296), with the same config. Every
+product changes, by design. The same 530 profiles and 8 refused files.
+Paired per window, the 92938ae tree against the rebuild, every window:
+- **ε ×1.090** (`epsilonMean`, 155,616 windows; 5–95% 1.02–1.25): the shear
+  spectra are now divided by the power response of the L2 high-pass. That
+  response is weakest at the lowest frequencies, so the correction grows as
+  the speed and ε fall; alone, it gives ×1.23 on the osu685 glider and ×1.05
+  on a VMP.
+- **χ ×0.972** (`chiMean`, 152,271 windows; 5–95% 0.16–1.02; 3,282 windows
+  gain a χ, none lose one); T1 ×0.971, T2 ×0.989. The combined median is
+  ×0.923 (3.13e-9 → 2.89e-9 K²/s). χ is Method 2, and its noise is now
+  subtracted with its sign, so it no longer reads high near the noise floor.
+  On three gliders carrying one MicroRider, at the same old χ the drop is
+  larger on the slower glider: consistent with a lower S/N at lower speed,
+  not proven.
+- **N² and dT/dz ×1.000** (5–95% 1.00–1.00).
+- **K_T, Γ and K_ρ lose 63.6%, 74.5% and 73.7%** of the windows that had them
+  (765, 380 and 6 gain one); ×0.975, ×0.858 and ×1.110 where present in
+  both. They now need a gradient of at least 3 standard errors, taken from
+  the hotel CTD's real samples. On CASPER-West doug, the same recipe, the
+  losses are that gate, and 17.6–17.9 points of them are windows with no
+  standard error (fewer than 2 CTD samples); not split here. Combined
+  medians: K_T ×0.122, Γ 0.09279 → 0.06571, K_ρ ×0.222.
+- The results table above is still the 92938ae set's.
+
+With every new default switched back and the old top-trim mean, the new
+engine reproduced the 92938ae products bit for bit on seven test sets
+(ARCTERX-2025 Wake VMP, SUNRISE 2022 Point Sur top-down and bottom-up,
+osu685, RIOT sl685, CASPER-West doug, Tanaka unit095), apart from two
+documented details (#290, #295). These differences are the intended changes.
 
 ## What changed from the 8748b90 set (2026-11-08)
 
@@ -159,5 +193,5 @@ and do not treat `epsilonMean` as calibrated.
 
 ```bash
 cd /Volumes/SeaChest/Taiwan/Taiwan17/gliders/doug
-perturb run -c perturb.yaml -j 8        # ~8 min; these files were made on main 92938ae
+perturb run -c perturb.yaml -j 8        # ~8 min; these files were made on main 98108a0
 ```

@@ -4,9 +4,9 @@ T. Tanaka's 2022 glider deployment, west of Okinawa: 25.60-25.77 N,
 126.93-127.00 E, in water 2022-02-24 23:37 .. 02-27 22:48 UTC. Dives to about
 1000 m, then four 300-m dives at the end. The data arrived on 2026-10-18 (see
 "Intake 2026-10-18" in the SeaChest `Tanaka/README.md`). **Rebuilt
-2026-11-08 on main 92938ae** (`microstructure-tpw 0.4.0 (git v0.4.0-66-g92938ae9b492)`, stamped in
-every product); before that on 8748b90 (2026-11-05); first processed
-2026-10-19 (UTC) on main 98b4206.
+2026-12-04 on main 98108a0** (`microstructure-tpw 0.4.0 (git v0.4.0-82-g98108a073a4f)`, stamped in
+every product); before that on 92938ae (2026-11-08) and 8748b90 (2026-11-05);
+first processed 2026-10-19 (UTC) on main 98b4206.
 
 ## Verdict
 
@@ -195,6 +195,34 @@ diagnostic run; nothing was applied.
   - No product is affected: the first profile starts 02-25 00:32, and product
     latitudes span 25.60-25.77 N.
 
+## What changed from the 92938ae set (2026-12-04)
+
+Rebuilt for #284 and its follow-ups (#286–#296), with the same config. Every
+product changes, by design. The same 54 profiles and 4 file errors. Paired
+per window, the 92938ae tree against the rebuild, every window:
+- **ε ×1.165** (`epsilonMean`, 55,163 windows; 5–95% 1.01–1.35): the shear
+  spectra are now divided by the power response of the L2 high-pass. That
+  response is weakest at the lowest frequencies, so the correction grows as
+  the speed and ε fall; alone, it gives ×1.162 on Tanaka unit095 and ×1.051
+  on a VMP.
+- **χ ×0.994** (`chiMean`, 49,601 windows; 5–95% 0.34–1.02; 463 windows gain
+  a χ, 1 loses one); T1 ×0.995, T2 ×0.997. The combined median is ×0.953
+  (2.459e-9 → 2.343e-9 K²/s). χ is Method 2, and its noise is now subtracted
+  with its sign, so it no longer reads high near the noise floor.
+- **N² and dT/dz ×1.000** (5–95% 1.00–1.00 and 0.99–1.00).
+- **K_T, Γ and K_ρ lose 68.0%, 81.4% and 81.8%** of the windows that had them
+  (480, 178 and 1 gain one); ×0.997, ×0.851 and ×1.162 where present in both.
+  They now need a gradient of at least 3 standard errors, taken from the
+  hotel CTD's real samples (not split by cause here). Combined medians: K_T
+  ×0.092, Γ 0.3926 → 0.2687, K_ρ ×0.128.
+- The table above is still the 92938ae set's.
+
+With every new default switched back and the old top-trim mean, the new
+engine reproduced the 92938ae products bit for bit on seven test sets
+(ARCTERX-2025 Wake VMP, SUNRISE 2022 Point Sur top-down and bottom-up,
+osu685, RIOT sl685, CASPER-West doug, Tanaka unit095), apart from two
+documented details (#290, #295). These differences are the intended changes.
+
 ## What changed from the 8748b90 set (2026-11-08)
 
 Rebuilt for #278 (PR #279): the per-profile files now store the fast FP07
@@ -235,7 +263,7 @@ The same 54 profiles and windows:
    already on the MR clock.
 5. `perturb run -c perturb.yaml -j 4` (~7 min, run with
    `HDF5_USE_FILE_LOCKING=FALSE` on SeaChest). These files were made on main
-   92938ae.
+   98108a0.
 
 ## Untested, and worth doing
 
